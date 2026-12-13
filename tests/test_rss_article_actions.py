@@ -109,9 +109,62 @@ def test_deleting_a_favourite_requires_confirmation(app):
 
     assert prompt.status_code == HTTPStatus.CONFLICT
     assert deleted.status_code == HTTPStatus.FOUND
+    assert deleted.headers['Location'] == '/rss#rss-feed-1'
     with sqlite3.connect(app.config['DATABASE']) as db:
         assert db.execute('SELECT deleted_at IS NOT NULL FROM rss_article_states '
                           'WHERE article_id=? AND user_id=1', (article_id,)).fetchone() == (1,)
+
+
+def test_article_deletion_returns_to_its_feed_heading(app):
+    client = signed_in(app)
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        article_id = db.execute('SELECT id FROM rss_articles ORDER BY id LIMIT 1').fetchone()[0]
+
+    page = client.get('/rss')
+    assert b'id="rss-feed-1"' in page.data
+    assert b'<strong>News</strong>' in page.data
+
+    response = client.post(f'/rss/articles/{article_id}/delete',
+                           data={'_csrf': csrf(client)})
+
+    assert response.status_code == HTTPStatus.FOUND
+    assert response.headers['Location'] == '/rss#rss-feed-1'
+
+
+def test_done_reading_deletion_returns_to_its_feed_heading(app):
+    client = signed_in(app)
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        article_id = db.execute('SELECT id FROM rss_articles ORDER BY id LIMIT 1').fetchone()[0]
+
+    response = client.post(f'/rss/articles/{article_id}/done-reading', data={
+        '_csrf': csrf(client), 'confirmed': '1', 'choice': 'delete',
+    })
+
+    assert response.status_code == HTTPStatus.FOUND
+    assert response.headers['Location'] == '/rss#rss-feed-1'
+
+
+def test_personal_article_deletion_returns_to_its_own_feed(app):
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.row_factory = sqlite3.Row
+        feed_id = db.execute(
+            "INSERT INTO rss_feeds(normalized_url,title,scope,owner_user_id,created_by) "
+            "VALUES('https://personal.example/rss','Personal news','personal',1,1)"
+        ).lastrowid
+        store_feed_articles(db, feed_id, [
+            {'title': 'Personal story', 'url': 'https://personal.example/story',
+             'summary': '', 'published': ''},
+        ])
+        article_id = db.execute(
+            'SELECT id FROM rss_articles WHERE feed_id=?', (feed_id,)
+        ).fetchone()['id']
+    client = signed_in(app)
+
+    assert f'id="rss-feed-{feed_id}"'.encode() in client.get('/rss').data
+    response = client.post(f'/rss/articles/{article_id}/delete',
+                           data={'_csrf': csrf(client)})
+
+    assert response.headers['Location'] == f'/rss#rss-feed-{feed_id}'
 
 
 def test_favourite_limit_is_enforced_per_user(app, monkeypatch):

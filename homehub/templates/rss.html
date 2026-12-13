@@ -19,7 +19,7 @@
   {% if personal_feeds %}
   <ul class="rss-feed-list">
     {% for feed in personal_feeds %}
-    <li><div><strong>{{ feed['title'] }}</strong><small>{{ feed['normalized_url'] }}</small>{% set status = refresh_status.get(feed['id']) %}{% if status and status['last_error'] %}<small class="rss-refresh-failure">Last refresh failed: {{ status['last_error'] }}{% if status['succeeded_at'] %} Last successful refresh: {{ status['succeeded_at'] }}.{% endif %}</small>{% elif status and status['succeeded_at'] %}<small class="rss-refresh-status">Last successful refresh: {{ status['succeeded_at'] }} ({{ status['articles_added'] }} new articles)</small>{% else %}<small class="rss-refresh-status">Waiting for first refresh.</small>{% endif %}</div>
+    <li id="rss-feed-{{ feed['id'] }}"><div><strong>{{ feed['title'] }}</strong><small>{{ feed['normalized_url'] }}</small>{% set status = refresh_status.get(feed['id']) %}{% if status and status['last_error'] %}<small class="rss-refresh-failure">Last refresh failed: {{ status['last_error'] }}{% if status['succeeded_at'] %} Last successful refresh: {{ status['succeeded_at'] }}.{% endif %}</small>{% elif status and status['succeeded_at'] %}<small class="rss-refresh-status">Last successful refresh: {{ status['succeeded_at'] }} ({{ status['articles_added'] }} new articles)</small>{% else %}<small class="rss-refresh-status">Waiting for first refresh.</small>{% endif %}</div>
     </li>
     {% for article in articles_by_feed.get(feed['id'], []) %}
     <li class="rss-article-row{% if article['is_read'] %} is-read{% endif %}">
@@ -53,7 +53,7 @@
   {% if household_feeds %}
   <ul class="rss-feed-list">
     {% for feed in household_feeds %}
-    <li><div><strong>{{ feed['title'] }}</strong>{% if feed['allow_lan'] and current_user['role'] == 'admin' %}<span class="chip amber">LAN approved</span>{% endif %}<small>{{ feed['normalized_url'] }}</small>{% set status = refresh_status.get(feed['id']) %}{% if status and status['last_error'] %}<small class="rss-refresh-failure">Last refresh failed: {{ status['last_error'] }}{% if status['succeeded_at'] %} Last successful refresh: {{ status['succeeded_at'] }}.{% endif %}</small>{% elif status and status['succeeded_at'] %}<small class="rss-refresh-status">Last successful refresh: {{ status['succeeded_at'] }} ({{ status['articles_added'] }} new articles)</small>{% else %}<small class="rss-refresh-status">Waiting for first refresh.</small>{% endif %}</div>
+    <li id="rss-feed-{{ feed['id'] }}"><div><strong>{{ feed['title'] }}</strong>{% if feed['allow_lan'] and current_user['role'] == 'admin' %}<span class="chip amber">LAN approved</span>{% endif %}<small>{{ feed['normalized_url'] }}</small>{% set status = refresh_status.get(feed['id']) %}{% if status and status['last_error'] %}<small class="rss-refresh-failure">Last refresh failed: {{ status['last_error'] }}{% if status['succeeded_at'] %} Last successful refresh: {{ status['succeeded_at'] }}.{% endif %}</small>{% elif status and status['succeeded_at'] %}<small class="rss-refresh-status">Last successful refresh: {{ status['succeeded_at'] }} ({{ status['articles_added'] }} new articles)</small>{% else %}<small class="rss-refresh-status">Waiting for first refresh.</small>{% endif %}</div>
     </li>
     {% for article in articles_by_feed.get(feed['id'], []) %}
     <li class="rss-article-row{% if article['is_read'] %} is-read{% endif %}">
