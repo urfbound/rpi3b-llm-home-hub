@@ -302,7 +302,8 @@ approves the completed change.
   feeds controls, and the bottom favourites card are implemented. Cleanup
   expires household articles after three days and personal articles after 90;
   personal storage evicts oldest unread, then oldest read until within 64 MB,
-  while favourites remain protected.
+  while favourites remain protected. Deleting an article, including through
+  Done reading, returns to its registered feed heading on the RSS page.
 - Future investigation: evaluate increasing RSS article retention while
   preserving at least 20% of the 10 GB app/data budget for other growth. Model
   low, medium, and high household usage across up to 32 accounts; measure
@@ -507,6 +508,22 @@ approves the completed change.
 
 ## Post-R1.0
 
+- Add a Home maintenance tracker for scheduled household work such as changing
+  air filters, inspections, and other recurring upkeep. Define task ownership,
+  recurrence and due-date behavior, completion history, reminders or notices,
+  Home/dashboard presentation, and authorization, privacy, validation, and
+  migration coverage.
+- Add a document vault for securely saving household documents, with indexing
+  optional per document. Define supported file types and size limits,
+  retention/deletion and backup behavior, private/shared access, index
+  lifecycle and storage budgets, and explicit opt-in, bounded read-only LLM
+  tool exposure with authorization and prompt-injection safeguards.
+- Extend the Home contact book with an emergency contact section. Define
+  emergency-contact fields, ordering and display behavior, household versus
+  private visibility, owner/admin management, deletion and account-lifecycle
+  rules, and responsive/light/dark presentation with authorization and privacy
+  tests.
+
 - Add Chat working-state bubbles: show `🧠...` while the model is reasoning and
   `🗣️...` while it is composing a response.
 - Add more read-only and proposal-based Chat tools, including RSS summaries and
@@ -514,6 +531,19 @@ approves the completed change.
   for confirmation and re-authorized by the server before applying it.
 - Allow users to navigate away from an in-progress Chat conversation while the
   server-side request continues, then return to see its status and response.
+
+- Investigate aggregating local flyer offers into the Lists tab so householders
+  can compare prices against items on shopping lists. Define source coverage,
+  freshness, parsing/normalization, outbound-access and privacy boundaries,
+  storage limits, and whether the feature can remain useful without an
+  always-on external service.
+- Add recurring shopping lists, including recurrence rules, generation or
+  rollover behavior, ownership/sharing, duplicate handling, completion state,
+  and authorization and migration coverage.
+- Allow shopping-list items to include web links, showing one link by default
+  and supporting additional links on request. Define safe-URL validation,
+  display and editing behavior, link privacy/sharing, and offline/server-
+  rendered fallbacks.
 
 ## Release gates
 

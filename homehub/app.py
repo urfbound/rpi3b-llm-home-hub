@@ -2061,7 +2061,7 @@ def create_app(test_config=None):
                           is_deleted=(choice == 'delete'))
         db.commit()
         flash('Marked as read.' if choice == 'keep' else 'Article removed after reading.')
-        return redirect(url_for('rss_page'))
+        return redirect(url_for('rss_page', _anchor=f"rss-feed-{article['feed_id']}"))
 
     @app.post('/rss/articles/<int:article_id>/delete')
     @login_required
@@ -2081,7 +2081,7 @@ def create_app(test_config=None):
             abort(HTTPStatus.CONFLICT, description='Confirm deleting this favourite article.')
         set_article_state(db, g.user['id'], article_id, is_deleted=True)
         db.commit()
-        return redirect(url_for('rss_page'))
+        return redirect(url_for('rss_page', _anchor=f"rss-feed-{article['feed_id']}"))
 
     @app.post('/rss/articles/<int:article_id>/favorite')
     @login_required
