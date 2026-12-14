@@ -111,8 +111,9 @@ def _api_headers(api_key=''):
     return headers
 
 
-def _stream_messages(response, *, kind, on_chunk=None):
+def _stream_response(response, *, kind, on_chunk=None):
     parts = []
+    tool_calls = {}
     used = 0
     finished = False
     last_notification = time.monotonic()
@@ -139,8 +140,22 @@ def _stream_messages(response, *, kind, on_chunk=None):
                     continue
                 delta = choices[0].get('delta') or {}
                 chunk = delta.get('content') or ''
+                for call in delta.get('tool_calls') or ():
+                    index = call.get('index', len(tool_calls))
+                    entry = tool_calls.setdefault(index, {
+                        'id': '', 'type': 'function',
+                        'function': {'name': '', 'arguments': ''},
+                    })
+                    if call.get('id'):
+                        entry['id'] = call['id']
+                    function = call.get('function') or {}
+                    entry['function']['name'] += function.get('name') or ''
+                    entry['function']['arguments'] += function.get('arguments') or ''
             else:
-                chunk = item.get('message', {}).get('content') or ''
+                message = item.get('message') or {}
+                chunk = message.get('content') or ''
+                for index, call in enumerate(message.get('tool_calls') or ()):
+                    tool_calls[index] = call
                 finished = bool(item.get('done'))
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise ChatProviderError('The model returned an invalid stream.') from exc
@@ -159,7 +174,11 @@ def _stream_messages(response, *, kind, on_chunk=None):
     answer = ''.join(parts)
     if on_chunk and answer[:65536] != last_preview:
         on_chunk(answer[:65536])
-    return answer.strip()
+    return {'content': answer.strip(), 'tool_calls': list(tool_calls.values())}
+
+
+def _stream_messages(response, *, kind, on_chunk=None):
+    return _stream_response(response, kind=kind, on_chunk=on_chunk)['content']
 
 
 class ChatProvider:
@@ -197,8 +216,7 @@ class OllamaProvider(ChatProvider):
             opener = _open_remote if self.allow_remote else urlopen
             with opener(request, timeout=OLLAMA_CHAT_TIMEOUT_SECONDS) as response:
                 if on_chunk is not None:
-                    return {'content': _stream_messages(response, kind='ollama', on_chunk=on_chunk),
-                            'tool_calls': []}
+                    return _stream_response(response, kind='ollama', on_chunk=on_chunk)
                 result = json.loads(response.read(CHAT_RESPONSE_BYTES_MAXIMUM))
         except (OSError, URLError, TimeoutError, ValueError) as exc:
             raise ChatProviderError('Ollama could not complete the request.') from exc
@@ -213,9 +231,9 @@ class OllamaProvider(ChatProvider):
     def complete(self, model, messages, *, on_chunk=None):
         return self._request(model, messages, on_chunk=on_chunk)['content'].strip()
 
-    def complete_message(self, model, messages, tools=None):
+    def complete_message(self, model, messages, tools=None, *, on_chunk=None):
         """Return a validated assistant message, optionally with tool calls."""
-        return self._request(model, messages, tools)
+        return self._request(model, messages, tools, on_chunk=on_chunk)
 
 
 class OpenAICompatibleProvider(ChatProvider):
@@ -237,8 +255,7 @@ class OpenAICompatibleProvider(ChatProvider):
         try:
             with _open_remote(request, timeout=OLLAMA_CHAT_TIMEOUT_SECONDS) as response:
                 if on_chunk is not None:
-                    return {'content': _stream_messages(response, kind='openai', on_chunk=on_chunk),
-                            'tool_calls': []}
+                    return _stream_response(response, kind='openai', on_chunk=on_chunk)
                 result = json.loads(response.read(CHAT_RESPONSE_BYTES_MAXIMUM))
         except (OSError, URLError, TimeoutError, ValueError) as exc:
             raise ChatProviderError('The agent API could not complete the request.') from exc
@@ -256,8 +273,8 @@ class OpenAICompatibleProvider(ChatProvider):
     def complete(self, model, messages, *, on_chunk=None):
         return self._request(model, messages, on_chunk=on_chunk)['content'].strip()
 
-    def complete_message(self, model, messages, tools=None):
-        return self._request(model, messages, tools)
+    def complete_message(self, model, messages, tools=None, *, on_chunk=None):
+        return self._request(model, messages, tools, on_chunk=on_chunk)
 
 
 class ChatRequestQueue:

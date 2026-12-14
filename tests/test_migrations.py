@@ -433,7 +433,7 @@ def test_v15_upgrade_adds_chat_storage_without_losing_household_data(tmp_path):
         assert {'id', 'owner_user_id', 'title', 'is_pinned', 'created_at', 'updated_at'} <= {
             row[1] for row in db.execute('PRAGMA table_info(chat_conversations)')}
         assert {'id', 'conversation_id', 'position', 'prompt', 'response', 'model',
-                'created_at'} <= {
+                'created_at', 'submitted_at', 'completed_at'} <= {
                     row[1] for row in db.execute('PRAGMA table_info(chat_pairs)')}
         assert db.execute('SELECT title FROM events').fetchone() == ('Dinner',)
         assert db.execute('PRAGMA foreign_key_check').fetchall() == []

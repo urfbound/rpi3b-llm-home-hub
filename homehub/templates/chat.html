@@ -22,7 +22,7 @@
       {% if conversation.owner_user_id == current_user['id'] and chat_enabled %}<div class="chat-header-actions"><form method="post" action="{{ url_for('toggle_chat_pin', conversation_id=conversation.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="quiet">{{ 'Unpin chat' if conversation.is_pinned else 'Pin chat' }}</button></form></div>{% endif %}
     </header>
     <div class="chat-messages" aria-live="polite">
-      {% if pairs %}{% for pair in pairs %}<article class="chat-pair"><div class="chat-message user-message"><p class="chat-prompt preserve">{{ pair.prompt }}</p><small>You · {{ pair.created_at }}</small></div><div class="chat-message assistant-message"><p class="chat-assistant-label">Home Hub assistant</p><p class="preserve">{{ pair.response }}</p><small>Model · {{ pair.model }} · {{ pair.created_at }}</small></div></article>{% endfor %}
+      {% if pairs %}{% for pair in pairs %}<article class="chat-pair"><div class="chat-message user-message"><p class="chat-prompt preserve">{{ pair.prompt }}</p><small>Sent · <time datetime="{{ pair.submitted_at or pair.created_at }}">{{ (pair.submitted_at or pair.created_at)|chat_timestamp }}</time></small></div><div class="chat-message assistant-message"><p class="chat-assistant-label">Home Hub assistant</p><p class="preserve">{{ pair.response }}</p><small>Model · {{ pair.model }} · Received · <time datetime="{{ pair.completed_at or pair.created_at }}">{{ (pair.completed_at or pair.created_at)|chat_timestamp }}</time></small></div></article>{% endfor %}
       {% else %}<p class="empty-state">Ask a short question to begin. Model answers may take a few minutes.</p>{% endif %}
     </div>
     {% if conversation.owner_user_id == current_user['id'] and chat_enabled %}
