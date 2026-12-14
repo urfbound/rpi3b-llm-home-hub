@@ -230,6 +230,29 @@ def test_openai_stream_accepts_standard_sse_data_and_empty_usage_event(monkeypat
     assert result == 'Ready'
 
 
+def test_openai_tool_stream_preserves_tool_calls_and_partial_text(monkeypatch):
+    class StreamingResponse(FakeResponse):
+        def __iter__(self):
+            return iter([
+                b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1",'
+                b'"function":{"name":"get_household_lists","arguments":"{}"}}]}}]}\n',
+                b'data: {"choices":[{"delta":{"content":"The list is ready."}}]}\n',
+                b'data: [DONE]\n',
+            ])
+
+    monkeypatch.setattr('homehub.chat._open_remote',
+                        lambda request, timeout: StreamingResponse(None))
+    chunks = []
+    result = OpenAICompatibleProvider('http://192.168.1.7:8000').complete_message(
+        'agent', [{'role': 'user', 'content': 'Show my list'}],
+        [{'type': 'function', 'function': {'name': 'get_household_lists'}}],
+        on_chunk=chunks.append)
+    assert result['content'] == 'The list is ready.'
+    assert result['tool_calls'][0]['function']['name'] == 'get_household_lists'
+    assert result['tool_calls'][0]['function']['arguments'] == '{}'
+    assert chunks[-1] == 'The list is ready.'
+
+
 def test_remote_http_client_refuses_cross_host_redirect():
     from homehub.chat import _NoRedirectHandler
     assert _NoRedirectHandler().redirect_request(

@@ -322,6 +322,8 @@ CREATE TABLE IF NOT EXISTS chat_pairs (
  response TEXT NOT NULL,
  model TEXT NOT NULL CHECK(length(model)<=128),
  created_at TEXT NOT NULL,
+ submitted_at TEXT,
+ completed_at TEXT,
  UNIQUE(conversation_id,position)
 );
 CREATE INDEX IF NOT EXISTS chat_pairs_conversation_order
@@ -732,6 +734,17 @@ def temporary_password_page(username, password, change_required):
     response.headers['Cache-Control'] = 'no-store'
     return response
 
+def format_chat_timestamp(value):
+    """Render stored UTC chat timestamps in a compact server-local form."""
+    if not value:
+        return ''
+    try:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        local = parsed.astimezone()
+        return local.strftime('%b %d, %Y at %I:%M %p').replace(' 0', ' ')
+    except (TypeError, ValueError):
+        return str(value)
+
 def initialize_database(db_path):
     """Upgrade the prototype schema without replacing household data."""
     existed = db_path.exists() and db_path.stat().st_size > 0
@@ -805,6 +818,12 @@ def initialize_database(db_path):
             ):
                 if column not in event_columns:
                     db.execute(f'ALTER TABLE events ADD COLUMN {column} {definition}')
+            chat_pair_columns = {row[1] for row in db.execute('PRAGMA table_info(chat_pairs)')}
+            for column in ('submitted_at', 'completed_at'):
+                if column not in chat_pair_columns:
+                    db.execute(f'ALTER TABLE chat_pairs ADD COLUMN {column} TEXT')
+            db.execute('UPDATE chat_pairs SET submitted_at=created_at WHERE submitted_at IS NULL')
+            db.execute('UPDATE chat_pairs SET completed_at=created_at WHERE completed_at IS NULL')
             rss_columns = {row[1] for row in db.execute('PRAGMA table_info(rss_feeds)')}
             if 'allow_lan' not in rss_columns:
                 db.execute('ALTER TABLE rss_feeds ADD COLUMN allow_lan INTEGER NOT NULL DEFAULT 0 '
@@ -1242,6 +1261,7 @@ def lists_page_location(**query):
 
 def create_app(test_config=None):
     app = Flask(__name__)
+    app.jinja_env.filters['chat_timestamp'] = format_chat_timestamp
     # The supported deployment places exactly one Caddy proxy in front of
     # loopback-only Waitress. Trust only its rightmost client address value.
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1)
@@ -1327,6 +1347,8 @@ def create_app(test_config=None):
                             job['model'], messages,
                             tool_definitions if tool_calls_used < limits.CHAT_TOOL_CALLS_PER_REQUEST_MAXIMUM
                             else None,
+                            on_chunk=lambda text: app.extensions['homehub_chat_queue'].update_partial(
+                                job['id'], text),
                         )
                     if isinstance(tool_response, str):
                         tool_response = {'content': tool_response, 'tool_calls': []}
@@ -1404,17 +1426,18 @@ def create_app(test_config=None):
                     'SELECT COALESCE(MAX(position),-1)+1 FROM chat_pairs WHERE conversation_id=?',
                     (conversation['id'],),
                 ).fetchone()[0]
-                now = datetime.now(timezone.utc).isoformat()
+                completed_at = datetime.now(timezone.utc).isoformat()
                 db.execute(
-                    'INSERT INTO chat_pairs(conversation_id,position,prompt,response,model,created_at) '
-                    'VALUES(?,?,?,?,?,?)',
-                    (conversation['id'], position, job['prompt'], response, job['model'], now),
+                    'INSERT INTO chat_pairs(conversation_id,position,prompt,response,model,created_at,submitted_at,completed_at) '
+                    'VALUES(?,?,?,?,?,?,?,?)',
+                    (conversation['id'], position, job['prompt'], response, job['model'],
+                     completed_at, job['submitted_at'], completed_at),
                 )
                 title = conversation['title']
                 if title == 'New chat':
                     title = job['prompt'][:limits.LIST_TITLE_MAXIMUM].strip() or 'New chat'
                 db.execute('UPDATE chat_conversations SET title=?,updated_at=? WHERE id=?',
-                           (title, now, conversation['id']))
+                           (title, completed_at, conversation['id']))
             return True
 
     app.extensions['homehub_chat_queue'] = ChatRequestQueue(process_chat_job)
@@ -2556,7 +2579,7 @@ def create_app(test_config=None):
                              limits.CHAT_PAIRS_PER_CHAT_DEFAULT)
         if conversation:
             pairs = db.execute(
-                'SELECT prompt,response,model,created_at FROM chat_pairs '
+                'SELECT prompt,response,model,created_at,submitted_at,completed_at FROM chat_pairs '
                 'WHERE conversation_id=? ORDER BY position,id', (conversation['id'],),
             ).fetchall()
         return render_template(
@@ -2650,6 +2673,7 @@ def create_app(test_config=None):
             'provider': setting_text(db, 'chat_provider', 'local_ollama'),
             'endpoint': setting_text(db, 'chat_endpoint'),
             'prompt': prompt,
+            'submitted_at': datetime.now(timezone.utc).isoformat(),
             'pair_limit': pair_limit,
             'is_admin': g.user['role'] == 'admin',
             'confirm_drop_oldest': request.form.get('confirm_drop_oldest') == '1',
@@ -3084,14 +3108,13 @@ def create_app(test_config=None):
         if not user:
             abort(HTTPStatus.NOT_FOUND)
         password = temporary_password()
-        db.execute('UPDATE users SET password_hash=?, must_change_password=?, '
+        db.execute('UPDATE users SET password_hash=?, must_change_password=1, '
                    'session_version=session_version+1 WHERE id=?',
-                   (PH.hash(password), int(user['account_kind'] == 'person'), user_id))
+                   (PH.hash(password), user_id))
         db.commit()
         if user_id == g.user['id']:
             session.clear()
-        return temporary_password_page(user['username'], password,
-                                       user['account_kind'] == 'person')
+        return temporary_password_page(user['username'], password, True)
 
     @app.post('/admin/accounts/<int:user_id>/delete')
     @admin_required

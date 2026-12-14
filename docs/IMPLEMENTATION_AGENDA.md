@@ -98,6 +98,43 @@ approves the completed change.
   occupied Wumpus room exposed a map offset bug that displaced the following
   numbered room; the local fix has a failing-then-passing regression test and
   still needs deployment and live recheck.
+- **Live LXC release QA checkpoint (2026-12-14):** The deployed revision was
+  checked in three account contexts. The admin round confirmed the updated RSS
+  article anchors, temporary personal-feed add/remove, clean Home rendering,
+  the calendar description counter, Chat breadcrumb removal, and the Wumpus
+  room/map presentation; temporary RSS data was removed. The non-admin `test`
+  round confirmed that Admin is absent and `/admin/accounts` returns 403,
+  shared chores, calendar, lists, Games, Weather, and house-wide RSS are
+  readable, another user's event has no edit/delete controls, and temporary
+  private contact, list/item, recipe, calendar-event, and sticky-note
+  create/read/delete flows work. All temporary non-admin entries were removed.
+  The non-admin Chat round confirmed private-chat access, model discovery
+  (`lfm3:latest`), and a completed short response. A longer request initially
+  exposed no streamed partial text and remained in the running state for more
+  than two minutes before completing; record this as a live streaming defect.
+  Chat prompt and response timestamps were identical raw ISO timestamps from
+  completion, so separate submitted/completed timestamps and a readable local
+  display are needed. The house-wide account round has started: it can view the
+  household Home surface and its account menu offers Change password, but an
+  admin-reset account is not prompted or forced to choose a new password.
+  Record this as a house-wide reset-required-flow defect. No existing
+  production records were changed or deleted; backup checks remain deferred.
+- **Live LXC QA follow-up defects (2026-12-14):** Chat response streaming
+  visibly buffers until completion (and may remain in `running` for an extended
+  period with empty `partial_text`). Chat history currently assigns the same
+  completion-time timestamp to both sides of a prompt/response pair and shows
+  it as a difficult-to-read raw ISO value. A house-wide account whose password
+  was reset by an admin is not shown a reset-required prompt; although the
+  account can reach the ordinary Change password page, it has no forced reset
+  path.
+- **Pre-R1 fixes prepared (2026-12-14):** Chat now preserves separate
+  submitted/completed timestamps, renders them as readable local times, and
+  streams ordinary final text through tool-capable provider requests while
+  preserving streamed tool-call assembly. Existing chat rows are migrated
+  from `created_at`. Admin password resets now force both person and
+  house-wide accounts through the password-change flow. Focused and full
+  automated suites pass; deploy and recheck this revision on the LXC before
+  tagging R1.
 - **Live design follow-up (2026-11-23):** `feature/live-design-polish` fixes the
   narrow calendar weekday labels, collapses the account/logout controls,
   restores a dashboard-focused Home page, and corrects primary button contrast

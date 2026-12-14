@@ -90,12 +90,19 @@ def test_chat_request_saves_prompt_answer_model_and_updates_title(app):
     assert b'Local answer' in page.data
     assert b'Model \xc2\xb7' in page.data
     assert b'gemma3:270m' in page.data
+    assert b'Sent \xc2\xb7' in page.data
+    assert b'Received \xc2\xb7' in page.data
     with sqlite3.connect(app.config['DATABASE']) as db:
         assert db.execute('SELECT title FROM chat_conversations WHERE id=1').fetchone() == (
             'How is dinner going?',)
         assert db.execute(
-            'SELECT prompt,response,model FROM chat_pairs WHERE conversation_id=1'
-        ).fetchone() == ('How is dinner going?', 'Local answer', 'gemma3:270m')
+            'SELECT prompt,response,model,submitted_at,completed_at FROM chat_pairs '
+            'WHERE conversation_id=1'
+        ).fetchone()[:3] == ('How is dinner going?', 'Local answer', 'gemma3:270m')
+        submitted_at, completed_at = db.execute(
+            'SELECT submitted_at,completed_at FROM chat_pairs WHERE conversation_id=1'
+        ).fetchone()
+        assert submitted_at and completed_at and submitted_at <= completed_at
 
 
 def test_chat_conversation_includes_busy_status_and_disable_controls(app):

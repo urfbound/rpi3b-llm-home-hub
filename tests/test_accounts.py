@@ -161,6 +161,25 @@ def test_reset_revokes_sessions(app):
     assert db_rows(app, 'SELECT must_change_password FROM users WHERE id=?', (user_id,)) == [(1,)]
 
 
+def test_reset_forces_house_wide_account_to_change_password(app):
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.execute('INSERT INTO users(username,display_name,password_hash,role,account_kind) '
+                   'VALUES(?,?,?,?,?)',
+                   ('house', 'House-wide', PH.hash('old house password'), 'user', 'house'))
+        house_id = db.execute("SELECT id FROM users WHERE username='house'").fetchone()[0]
+
+    admin = app.test_client()
+    sign_in(admin)
+    response = post(admin, f'/admin/accounts/{house_id}/reset-password')
+    assert response.status_code == HTTPStatus.OK
+    temporary = re.search(rb'<code>([^<]+)</code>', response.data).group(1).decode()
+    assert b'asked to choose a new password' in response.data
+
+    house = app.test_client()
+    assert sign_in(house, 'house', temporary).headers['Location'].endswith('/account/password')
+    assert house.get('/').headers['Location'].endswith('/account/password')
+
+
 @pytest.mark.parametrize('choice', ['transfer', 'delete'])
 def test_removal_handles_owned_content(app, choice):
     with sqlite3.connect(app.config['DATABASE']) as db:
