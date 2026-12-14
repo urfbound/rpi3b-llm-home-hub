@@ -545,42 +545,62 @@ approves the completed change.
 
 ## Post-R1.0
 
-- Add a Home maintenance tracker for scheduled household work such as changing
+R1 shipped as `v0.1.0`. The items below are planned, not completed. Work on one
+item at a time in this order, starting with the Chat suite:
+
+| Priority | Task order | Workstream |
+| --- | --- | --- |
+| 1 | F4 → F5 → F6 → F7 → F2 → F8 | Chat suite, then Documents and Lists research |
+| 2 | F1 | Home maintenance |
+| 3 | F3 → F9 → F10 | Home contacts, then Lists |
+
+### Chat suite
+
+- **F4 — Working-state bubbles:** Show `🧠...` while the model is reasoning and
+  `🗣️...` while it is composing a response.
+- **F5 — Resume an in-progress conversation:** Let users navigate away while
+  the server-side request continues, then return to see its status and response.
+- **F6 — RSS summaries (read-only):** Summarize articles the requesting user
+  can already access.
+- **F7 — Recipe-to-shopping-list proposals:** Propose adding ingredients from
+  a day's recipes to a shopping list. Show the proposal for confirmation and
+  re-authorize the write on the server before applying it.
+
+### Documents
+
+- **F2 — Document vault (optional Chat integration):** Securely save household
+  documents, with indexing optional per document. Define supported file types
+  and size limits, retention/deletion and backup behavior, private/shared
+  access, and index lifecycle and storage budgets. Any Chat tool access is
+  explicitly opt-in, bounded, and read-only, with authorization and
+  prompt-injection safeguards.
+
+### Home
+
+- **F1 — Maintenance tracker:** Schedule household work such as changing
   air filters, inspections, and other recurring upkeep. Define task ownership,
   recurrence and due-date behavior, completion history, reminders or notices,
   Home/dashboard presentation, and authorization, privacy, validation, and
   migration coverage.
-- Add a document vault for securely saving household documents, with indexing
-  optional per document. Define supported file types and size limits,
-  retention/deletion and backup behavior, private/shared access, index
-  lifecycle and storage budgets, and explicit opt-in, bounded read-only LLM
-  tool exposure with authorization and prompt-injection safeguards.
-- Extend the Home contact book with an emergency contact section. Define
+- **F3 — Emergency contacts:** Extend the Home contact book. Define
   emergency-contact fields, ordering and display behavior, household versus
   private visibility, owner/admin management, deletion and account-lifecycle
   rules, and responsive/light/dark presentation with authorization and privacy
   tests.
 
-- Add Chat working-state bubbles: show `🧠...` while the model is reasoning and
-  `🗣️...` while it is composing a response.
-- Add more read-only and proposal-based Chat tools, including RSS summaries and
-  adding a day's recipes to a shopping list. Any write proposal must be shown
-  for confirmation and re-authorized by the server before applying it.
-- Allow users to navigate away from an in-progress Chat conversation while the
-  server-side request continues, then return to see its status and response.
+### Lists
 
-- Investigate aggregating local flyer offers into the Lists tab so householders
-  can compare prices against items on shopping lists. Define source coverage,
+- **F8 — Local flyer feasibility:** Investigate aggregating offers in Lists
+  so householders can compare prices against list items. Define source coverage,
   freshness, parsing/normalization, outbound-access and privacy boundaries,
   storage limits, and whether the feature can remain useful without an
   always-on external service.
-- Add recurring shopping lists, including recurrence rules, generation or
+- **F9 — Recurring shopping lists:** Define recurrence rules, generation or
   rollover behavior, ownership/sharing, duplicate handling, completion state,
   and authorization and migration coverage.
-- Allow shopping-list items to include web links, showing one link by default
-  and supporting additional links on request. Define safe-URL validation,
-  display and editing behavior, link privacy/sharing, and offline/server-
-  rendered fallbacks.
+- **F10 — Shopping-list item links:** Show one web link by default and support
+  additional links on request. Define safe-URL validation, display and editing
+  behavior, link privacy/sharing, and offline and server-rendered fallbacks.
 
 ## Release gates
 

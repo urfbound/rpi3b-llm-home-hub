@@ -510,6 +510,12 @@ See [the implementation agenda](IMPLEMENTATION_AGENDA.md) for the full
 workstream list, current status, dependencies, deferred work, and release
 gates.
 
+After R1, the Chat suite comes first: working-state bubbles, resuming running
+requests, RSS summaries, and recipe-to-shopping-list proposals. The document
+vault and flyer feasibility research follow in the same priority tier.
+See the [post-R1 queue](IMPLEMENTATION_AGENDA.md#post-r10) for the full order
+and individual task scope.
+
 ## Open design reviews
 
 - [Account administration preview](design/account-admin-preview.html): approved
