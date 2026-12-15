@@ -161,7 +161,7 @@ def test_chat_data_tool_interface_has_no_write_or_arbitrary_sql_methods(app):
     assert {tool['function']['name'] for tool in tools.definitions()} == {
         'get_household_lists', 'get_calendar_events', 'get_household_recipes',
         'get_weather_forecast', 'get_my_chat_history', 'get_home_hub_datetime',
-        'summarize_rss', 'propose_recipe_shopping',
+        'summarize_rss', 'propose_recipe_shopping', 'search_document_vault',
     }
 
 
@@ -182,7 +182,7 @@ def test_tool_catalog_covers_requested_apps_and_chat_history(app):
     assert names == {
         'get_household_lists', 'get_calendar_events', 'get_household_recipes',
         'get_weather_forecast', 'get_my_chat_history', 'get_home_hub_datetime',
-        'summarize_rss', 'propose_recipe_shopping',
+        'summarize_rss', 'propose_recipe_shopping', 'search_document_vault',
     }
     assert all('game' not in name.casefold() for name in names)
 

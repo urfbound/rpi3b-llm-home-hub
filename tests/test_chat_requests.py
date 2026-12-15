@@ -656,7 +656,7 @@ def test_enabled_chat_data_tools_are_scoped_and_model_receives_bounded_result(ap
     assert {tool['function']['name'] for tool in calls[0][1]} == {
         'get_household_lists', 'get_calendar_events', 'get_household_recipes',
         'get_weather_forecast', 'get_my_chat_history', 'get_home_hub_datetime',
-        'summarize_rss', 'propose_recipe_shopping',
+        'summarize_rss', 'propose_recipe_shopping', 'search_document_vault',
     }
     serialized_tool_result = calls[1][0][-1]['content']
     assert 'Groceries' in serialized_tool_result and 'Bread' in serialized_tool_result

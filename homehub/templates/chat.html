@@ -156,7 +156,18 @@
           preview.textContent = data.partial_text || '';
           preview.hidden = !data.partial_text;
         }
-        else if (data.status === 'complete') { location.replace(conversationUrl); return; }
+        else if (data.status === 'complete') {
+          if (typeof data.vault_answer === 'string') {
+            preview.textContent = data.vault_answer;
+            preview.hidden = false;
+            setStatus('Private document answer · not saved in chat history');
+            requestId = '';
+            setBusy(false);
+          } else {
+            location.replace(conversationUrl);
+          }
+          return;
+        }
         else if (data.status === 'failed') {
           preview.hidden = true;
           preview.textContent = '';

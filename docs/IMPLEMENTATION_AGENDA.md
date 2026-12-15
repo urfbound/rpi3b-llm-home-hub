@@ -614,12 +614,18 @@ with the Chat suite:
 
 ### Documents
 
-- **F2 — Document vault (optional Chat integration):** Securely save household
-  documents, with indexing optional per document. Define supported file types
-  and size limits, retention/deletion and backup behavior, private/shared
-  access, and index lifecycle and storage budgets. Any Chat tool access is
-  explicitly opt-in, bounded, and read-only, with authorization and
-  prompt-injection safeguards.
+- **F2 — Document vault (implemented locally):** Open from Home. PDF and UTF-8
+  text downloads are limited to 8 MiB each, 64 MiB and 128 files per owner, and
+  256 MiB and 512 files per installation. Documents are owner-only by default
+  (no admin override) or explicitly shared with the household. Text indexing
+  is per document, covers the first 64 KiB, and can be removed by its owner.
+  The v26 upgrade stores documents and indexes in SQLite, included in normal
+  backups. Account removal deletes its vault records rather than transferring
+  them; files retained in older backups remain until those backups are pruned.
+  App-layer encryption is not added; protect the host and backup files.
+  Chat access is a separate opt-in for indexed text. It uses up to three
+  authorized excerpts in a tool-free model call, does not save the answer in
+  Chat history, and rechecks access before returning the short-lived answer.
 
 ### Home
 

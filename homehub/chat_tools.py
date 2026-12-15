@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 
 from . import constants as limits
+from .document_vault import CHAT_TOOL as DOCUMENT_VAULT_TOOL
 from .rss import safe_article_url
 from .rss_store import articles_for_user
 
@@ -41,6 +42,17 @@ class ChatToolError(ValueError):
 
 
 _TOOL_DEFINITIONS = [
+    {
+        'type': 'function',
+        'function': {
+            'name': DOCUMENT_VAULT_TOOL,
+            'description': 'Answer a question from visible, explicitly opted-in vault text. This ends the turn.',
+            'parameters': {
+                'type': 'object', 'properties': {'query': {'type': 'string', 'maxLength': 80}},
+                'required': ['query'], 'additionalProperties': False,
+            },
+        },
+    },
     {
         'type': 'function',
         'function': {
