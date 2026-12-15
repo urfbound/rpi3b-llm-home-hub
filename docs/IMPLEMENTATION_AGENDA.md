@@ -642,17 +642,89 @@ with the Chat suite:
 
 ### Lists
 
-- **F8 — Local flyer feasibility:** Investigate aggregating offers in Lists
-  so householders can compare prices against list items. Define source coverage,
-  freshness, parsing/normalization, outbound-access and privacy boundaries,
-  storage limits, and whether the feature can remain useful without an
-  always-on external service.
+- **F8 — Local flyer feasibility (research complete):** Link out to official
+  flyers or pilot manually reviewed offers first. Automatic store-level offer
+  ingestion remains unproven without a participating provider. See findings
+  below; no acquisition or price-comparison feature was enabled.
 - **F9 — Recurring shopping lists:** Define recurrence rules, generation or
   rollover behavior, ownership/sharing, duplicate handling, completion state,
   and authorization and migration coverage.
 - **F10 — Shopping-list item links:** Show one web link by default and support
   additional links on request. Define safe-URL validation, display and editing
   behavior, link privacy/sharing, and offline and server-rendered fallbacks.
+
+#### F8 feasibility findings (2026-12-14)
+
+Ontario is a representative test region, not a household location setting.
+No account, postal code, private list, or credentials were sent during this
+check.
+
+| Source | Evidence | Fit for Home Hub |
+| --- | --- | --- |
+| [Flipp FlyerKit](https://api.flipp.com/flyerkit/v3.0/documentation) | Documented merchant-scoped token, publication and item validity windows, store or postal-code selection, localized sale text and prices. Its [consumer app terms](https://corp.flipp.com/terms-of-use/) restrict scraping and reuse of app content. | Best structured candidate with provider authorization covering the selected merchants and local caching. No credentials, household coverage, access terms, or price were verified. Do not use consumer-app endpoints as a substitute. |
+| Retailer flyers: [Food Basics](https://www.foodbasics.ca/flyer), [FreshCo](https://www.freshco.com/flyer) | Food Basics shows a selected store. FreshCo's public page exposes a flyer viewer, not a stable bulk offer contract. | Useful link-outs. Use official store pages or retailer-provided feeds, not blind HTML scraping, embedded images, or OCR in the app. |
+| [aubaine.ca Ontario weekly basket](https://aubaine.ca/en/weekly-grocery-basket/ontario) | Its publisher offers the basket export under CC BY 4.0, with source and reading-week attribution. On December 14 its [CSV](https://aubaine.ca/en/weekly-grocery-basket/ontario.csv) returned 87,730 bytes and 672 rows for 58 banners and 20 reference categories, but the reported window ended December 9. Rows aggregate matches by banner and reference category; they have no store ID, individual offer URL, or consistent pack size. | Optional dated regional benchmark, not a live local offer feed. Do not use its mixed package medians for same-product comparisons or promote expired rows as offers. |
+
+**Implementation recommendation:** Start with curated retailer/store links
+and, if worthwhile, a locally reviewed manual offer import. This works without
+any Home Hub outbound access or an external service. For automatic acquisition,
+pilot one authorized structured source across the household's chosen stores.
+Choose a store identifier over an address or full postal code where supported.
+Fetch public offer batches with an admin opt-in and a short-lived periodic
+runner; do all matching locally. Do not send list text, account identifiers,
+loyalty details, or model prompts to the source. Accept only the configured
+source, bound requests and response sizes, and do not ingest remote HTML or
+load external tracking images. Keep a last-good snapshot on failure and
+show the checked time and validity window; expiry still hides offers from
+current comparisons. A starting budget of 5,000 normalized records or 10 MiB
+per installation, whichever is reached first, is reasonable for a text-only
+pilot. Prune expired records and measure database and backup growth.
+
+Each offer should retain its merchant, store or region, exact advertised
+product and variant, package count and quantity, currency/price, start and
+expiry, qualifiers, and source link. Normalize only known quantities so that
+per-pound, per-kilogram, per-package and multibuy offers stay distinct.
+Membership, coupons and minimum quantities must remain visible. Match known
+identifiers or exact normalized products first; present looser text matches
+as suggestions, not price claims. A missing offer means unknown, not zero or
+out of stock. See the [Competition Bureau grocery market study](https://competition-bureau.canada.ca/en/how-we-foster-competition/education-and-outreach/canada-needs-more-grocery-competition)
+for the distinction between flyer prices and comparable unit prices.
+
+A pilot should verify current dated prices against the source over multiple
+weekly changeovers, missing/expired editions, comparable package sizes,
+membership and multibuy pricing, and outbound-off behavior. Until an authorized
+source passes that check, do not label any automatic result a local price.
+
+##### Store-level pilot investigation
+
+- **Dated shelf-price candidate:** Downloaded and inspected
+  [Vynn's public Ontario evaluation sample](https://vynn.ai/data). Its 11,265
+  bytes contained 42 observations from 11 retailer-confirmed stores, dated
+  October 7–19, 2026. Eight observations were marked promotional, 39 had a UPC,
+  and 30 had a unit price. The export did not contain an offer expiry field.
+  Vynn's [column guide](https://vynn.ai/data) distinguishes a retailer-confirmed
+  store from a requested store and an observed promotion flag from an inferred
+  one. A dated observation is not an active flyer offer. The
+  [published terms](https://vynn.ai/terms) limit the sample to evaluation and
+  put live data under separate agreements. No sample rows are bundled in Home
+  Hub; access and permission for household display, caching and backups are
+  still unverified.
+- **Benchmark candidate:** [GroceryPulse](https://grocerypulse.ca/methodology)
+  offers licensed per-observation data, but its index is based on a weekly
+  50-item basket. The publisher reports having corrected results where a
+  retailer silently returned the wrong store. This is a concrete reason to
+  reject fallback store IDs, even when the requested ID appears in a record.
+  Its [public comparison terms](https://grocerypulse.ca/terms) describe
+  city/banner medians, not store prices.
+- **Pilot decision:** Use a documented, authorized flyer feed such as FlyerKit
+  for active offers. Start with two explicitly selected store IDs and compare
+  against their official flyers over two weekly changeovers. For each result,
+  verify store identity, start/end date, product and package, displayed price
+  and qualifiers, and source link. Keep missing or mismatched rows out of
+  automatic comparisons; never infer an expiry from the collection date.
+  Without store-specific authorized access, stop at official links and
+  manually reviewed prices. Do not request accounts, trials, or quotes until
+  the household chooses stores and an acceptable provider.
 
 ## Release gates
 
