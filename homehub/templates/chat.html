@@ -1,6 +1,7 @@
 {% extends 'base.html' %}
 {% block content %}
 <div class="page-heading"><div><p class="eyebrow">Private household assistant</p><h1>Chat</h1><p class="muted">Responses may take a few minutes. Prompts are sent to the configured agent node.</p></div><span class="chip">{{ chat_model_location }} enabled</span></div>
+{% if digest_pending %}<p class="callout">Scheduled RSS digests run first. One new Chat message can wait.</p>{% endif %}
 <div class="chat-layout">
   <aside class="panel chat-history-panel">
     <div class="chat-history-head"><div><h2>Your chats</h2><p class="muted">{{ conversations|length }} / {{ chat_history_maximum }} · {{ conversations|selectattr('is_pinned')|list|length }} / {{ pinned_maximum }} pinned</p></div>
@@ -15,6 +16,9 @@
       </li>{% endfor %}
     </ul>{% else %}<p class="empty-state">Start a private chat when you are ready.</p>{% endif %}
     <p class="chat-history-disclosure">Admins can review and delete chat histories. The house-wide account cannot use Chat.</p>
+    {% if not show_digests and conversation and conversation.owner_user_id == current_user['id'] and chat_enabled %}
+    <a href="{{ url_for('chat_page') }}#rss-digests">RSS digest settings</a>
+    {% endif %}
   </aside>
   <section class="panel chat-conversation-panel" aria-label="Chat conversation">
     {% if conversation %}
@@ -22,54 +26,130 @@
       {% if conversation.owner_user_id == current_user['id'] and chat_enabled %}<div class="chat-header-actions"><form method="post" action="{{ url_for('toggle_chat_pin', conversation_id=conversation.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="quiet">{{ 'Unpin chat' if conversation.is_pinned else 'Pin chat' }}</button></form></div>{% endif %}
     </header>
     <div class="chat-messages" aria-live="polite">
-      {% if pairs %}{% for pair in pairs %}<article class="chat-pair"><div class="chat-message user-message"><p class="chat-prompt preserve">{{ pair.prompt }}</p><small>Sent · <time datetime="{{ pair.submitted_at or pair.created_at }}">{{ (pair.submitted_at or pair.created_at)|chat_timestamp }}</time></small></div><div class="chat-message assistant-message"><p class="chat-assistant-label">Home Hub assistant</p><p class="preserve">{{ pair.response }}</p><small>Model · {{ pair.model }} · Received · <time datetime="{{ pair.completed_at or pair.created_at }}">{{ (pair.completed_at or pair.created_at)|chat_timestamp }}</time></small></div></article>{% endfor %}
+      {% if pairs %}{% for pair in pairs %}
+      <article class="chat-pair">
+        <div class="chat-message user-message"><p class="chat-prompt preserve">{{ pair.prompt }}</p><small>Sent · <time datetime="{{ pair.submitted_at or pair.created_at }}">{{ (pair.submitted_at or pair.created_at)|chat_timestamp }}</time></small></div>
+        <div class="chat-message assistant-message">
+          <p class="chat-assistant-label">Home Hub assistant</p>
+          <p class="preserve">{{ pair.response }}</p>
+          {% if pair.rss_sources %}
+          <small>Based on cached RSS excerpts, not full publisher pages.</small>
+          <ol aria-label="RSS summary sources">
+            {% for source in pair.rss_sources %}
+            <li>{% if source.url %}<a href="{{ source.url }}" rel="noreferrer">{{ source.title }}</a>{% else %}{{ source.title }} (no link available){% endif %}</li>
+            {% endfor %}
+          </ol>
+          {% endif %}
+          <small>Model · {{ pair.model }} · Received · <time datetime="{{ pair.completed_at or pair.created_at }}">{{ (pair.completed_at or pair.created_at)|chat_timestamp }}</time></small>
+        </div>
+      </article>
+      {% endfor %}
       {% else %}<p class="empty-state">Ask a short question to begin. Model answers may take a few minutes.</p>{% endif %}
     </div>
     {% if conversation.owner_user_id == current_user['id'] and chat_enabled %}
+    {% set pending = latest_request and latest_request.status in ('queued', 'running') %}
     <form id="chat-prompt-form" method="post" action="{{ url_for('send_chat_prompt', conversation_id=conversation.id) }}" class="chat-prompt-form">
       <input type="hidden" name="_csrf" value="{{ csrf_token }}">
       {% if confirm_pair_drop %}<label class="callout"><input type="checkbox" name="confirm_drop_oldest" value="1" required> This chat has reached its history limit. Sending another prompt will remove the oldest prompt-and-response pair.</label>{% endif %}
-      <label for="chat-prompt">Your prompt<textarea id="chat-prompt" name="prompt" rows="3" maxlength="{{ prompt_maximum }}" placeholder="Ask a short question…" required></textarea></label>
-      <div class="chat-submit-row"><small id="chat-prompt-count">0 / {{ prompt_maximum }} characters</small><div><small>Responses may take a few minutes.</small> <button id="chat-send-button" class="primary">Send</button></div></div>
-      <p id="chat-request-status" class="muted" role="status" aria-live="polite"><span id="chat-request-status-text"></span><span id="chat-request-ellipsis" class="chat-working-ellipsis" aria-hidden="true" hidden>...</span></p>
+      <label for="chat-prompt">Your prompt<textarea id="chat-prompt" name="prompt" rows="3" maxlength="{{ prompt_maximum }}" placeholder="Ask a short question…" required{% if pending %} disabled{% endif %}></textarea></label>
+      <div class="chat-submit-row"><small id="chat-prompt-count">0 / {{ prompt_maximum }} characters</small><div><small>Responses may take a few minutes.</small> <button id="chat-send-button" class="primary"{% if pending %} disabled{% endif %}>Send</button></div></div>
+      <p id="chat-request-status" class="muted" role="status" aria-live="polite"><span id="chat-request-bubble"><span id="chat-request-phase-icon" aria-hidden="true"></span><span id="chat-request-status-text">{% if pending %}{{ 'Your request is queued.' if latest_request.status == 'queued' else 'Your request is running.' }}{% elif latest_request %}{{ latest_request.error }}{% endif %}</span><span id="chat-request-ellipsis" class="chat-working-ellipsis" aria-hidden="true" hidden>...</span></span></p>
       <p id="chat-stream-preview" class="preserve" aria-live="polite" hidden></p>
+      {% if pending %}<noscript><a href="{{ url_for('view_chat', conversation_id=conversation.id) }}">Refresh to check for a response</a></noscript>{% endif %}
     </form>
     {% elif conversation.owner_user_id == current_user['id'] %}<p class="chat-readonly-note">Chat is currently disabled by an administrator.</p>
     {% else %}<p class="chat-readonly-note">This is a read-only admin view. Only {{ conversation.display_name }} can send prompts.</p>{% endif %}
     {% else %}<div class="chat-empty-conversation"><h2>Choose a chat or start a new one</h2><p class="muted">Your conversations are private to your account.</p></div>{% endif %}
   </section>
 </div>
+{% if show_digests %}
+<section class="panel" id="rss-digests" aria-labelledby="rss-digests-title">
+  <h2 id="rss-digests-title">Private RSS digests</h2>
+  {% if can_schedule_digest or digest_settings %}
+  <form method="post" action="{{ url_for('update_digest_settings') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <label><input type="checkbox" name="enabled" value="1"{% if digest_settings and digest_settings.enabled_since and can_schedule_digest %} checked{% endif %}{% if not can_schedule_digest %} disabled{% endif %}> Generate a daily digest</label>
+    <label>Local time <input type="time" name="time" required value="{{ digest_settings.local_time if digest_settings else digest_default_time }}"></label>
+    <label>Include articles pulled
+      <select name="window">
+        <option value="since_last">Since the last successful digest</option>
+        <option value="today"{% if digest_settings and digest_settings.window == 'today' %} selected{% endif %}>Since local midnight</option>
+      </select>
+    </label>
+    <p class="muted">Cached excerpts from your private feeds are sent to the configured Chat model. Home Hub does not visit publishers to prepare a digest.</p>
+    <button type="submit">Save digest settings</button>
+  </form>
+  {% endif %}
+  {% if not can_schedule_digest %}<p class="muted">Add a private RSS feed to enable daily digests.</p>{% endif %}
+  {% for digest in digests %}
+  <details{% if loop.first %} open{% endif %}>
+    <summary>{{ digest.local_date }}</summary>
+    {% if digest.sections %}
+      <p class="muted">Based on cached RSS excerpts · {{ digest.model }}</p>
+      {% for section in digest.sections %}
+      <p class="preserve">{{ section.text }}</p>
+      <ol aria-label="RSS digest sources">
+        {% for source in section.sources %}
+        <li>{% if source.url %}<a href="{{ source.url }}" rel="noreferrer">{{ source.title }}</a>{% else %}{{ source.title }} (no link available){% endif %}</li>
+        {% endfor %}
+      </ol>
+      {% endfor %}
+      {% if digest.has_more %}<p class="muted">This digest reached its 20-article limit.</p>{% endif %}
+    {% else %}
+    <p>No new private RSS articles in this window.</p>
+    {% endif %}
+  </details>
+  {% endfor %}
+</section>
+{% endif %}
 {% if conversation and conversation.owner_user_id == current_user['id'] and chat_enabled %}<style>.chat-working-ellipsis[hidden]{display:none}</style><script src="{{ url_for('static', filename='chat-ui.js') }}"></script><script>
 (() => {
   const form = document.getElementById('chat-prompt-form');
   const prompt = document.getElementById('chat-prompt');
   const sendButton = document.getElementById('chat-send-button');
   const count = document.getElementById('chat-prompt-count');
+  const bubble = document.getElementById('chat-request-bubble');
+  const phaseIcon = document.getElementById('chat-request-phase-icon');
   const statusText = document.getElementById('chat-request-status-text');
   const ellipsis = document.getElementById('chat-request-ellipsis');
   const preview = document.getElementById('chat-stream-preview');
   const max = {{ prompt_maximum }};
-  let requestId = {{ request.args.get('request_id', '')|tojson }};
-  const setStatus = (message, working = false) =>
+  const conversationUrl = {{ url_for('view_chat', conversation_id=conversation.id)|tojson }};
+  let requestId = {{ (latest_request.id if pending else '')|tojson }};
+  const setStatus = (message, working = false, icon = '') => {
+    if (phaseIcon.textContent !== icon) phaseIcon.textContent = icon;
+    statusText.classList.toggle('visually-hidden', Boolean(icon));
+    bubble.classList.toggle('chat-message', working);
     window.HomeHubChatUI.setWorkingStatus(statusText, ellipsis, message, working);
+  };
   const setBusy = busy => window.HomeHubChatUI.setBusy(prompt, sendButton, busy);
   prompt.addEventListener('input', () => { count.textContent = `${prompt.value.length} / ${max} characters`; });
   const poll = () => {
     if (!requestId) return;
     fetch(`/chat/requests/${encodeURIComponent(requestId)}`, {headers: {'Accept': 'application/json'}})
-      .then(response => response.ok ? response.json() : Promise.reject())
+      .then(response => {
+        if (response.redirected || response.status === 404) {
+          location.replace(response.redirected ? response.url : conversationUrl);
+          return null;
+        }
+        if (!response.ok) throw new Error();
+        return response.json();
+      })
       .then(data => {
+        if (!data) return;
         if (data.status === 'queued') {
           preview.hidden = true;
           preview.textContent = '';
-          setStatus(`Waiting in queue · position ${data.queue_position}`);
+          setStatus(data.waiting_for_digest ? 'Queued behind scheduled RSS digests.'
+            : `Waiting in queue · position ${data.queue_position}`);
         }
         else if (data.status === 'running') {
-          setStatus('Your model is working', true);
+          const { icon, label } = window.HomeHubChatUI.runningPresentation(data.working_phase);
+          setStatus(label, true, icon);
           preview.textContent = data.partial_text || '';
           preview.hidden = !data.partial_text;
         }
-        else if (data.status === 'complete') { setStatus('Response ready.'); setBusy(false); location.reload(); return; }
+        else if (data.status === 'complete') { location.replace(conversationUrl); return; }
         else if (data.status === 'failed') {
           preview.hidden = true;
           preview.textContent = '';
@@ -90,7 +170,7 @@
     setStatus('Adding your request to the queue');
     fetch(form.action, {method: 'POST', body: formData, headers: {'X-Requested-With': 'XMLHttpRequest'}})
       .then(async response => {
-        if (response.status === 202) return response.json();
+        if (response.status === 202 || response.status === 409) return response.json();
         if (response.redirected) { location.href = response.url; return null; }
         const error = await response.json().catch(() => ({}));
         throw new Error(error.error || 'The request could not be queued. Check the form or try again.');
@@ -99,6 +179,9 @@
         requestId = data.request_id;
         poll();
       }).catch(error => { setStatus(error.message); setBusy(false); });
+  });
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) location.replace(conversationUrl);
   });
   if (requestId) { setBusy(true); poll(); }
 })();

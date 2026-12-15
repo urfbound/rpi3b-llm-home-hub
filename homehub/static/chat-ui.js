@@ -11,11 +11,19 @@
   }
 
   function setWorkingStatus(textElement, ellipsisElement, message, working) {
-    textElement.textContent = message;
+    if (textElement.textContent !== message) textElement.textContent = message;
     ellipsisElement.hidden = !working;
   }
 
-  const api = { beginSubmission, setBusy, setWorkingStatus };
+  function runningPresentation(phase) {
+    switch (phase) {
+      case 'reasoning': return { icon: '🧠', label: 'Reasoning' };
+      case 'composing': return { icon: '🗣️', label: 'Composing response' };
+      default: return { icon: '', label: 'Working' };
+    }
+  }
+
+  const api = { beginSubmission, runningPresentation, setBusy, setWorkingStatus };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.HomeHubChatUI = api;
 })();

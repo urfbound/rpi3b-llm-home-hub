@@ -545,42 +545,106 @@ approves the completed change.
 
 ## Post-R1.0
 
-- Add a Home maintenance tracker for scheduled household work such as changing
+R1 shipped as `v0.1.0`. Work on one item at a time in this order, starting
+with the Chat suite:
+
+| Priority | Task order | Workstream |
+| --- | --- | --- |
+| 1 | F4 → F5 → F6 → scheduled digests → F7 → F2 → F8 | Chat suite, then Documents and Lists research |
+| 2 | F1 | Home maintenance |
+| 3 | F3 → F9 → F10 | Home contacts, then Lists |
+
+### Chat suite
+
+- **F4 — Working-state bubbles (implemented locally):** Keep queue position
+  separate. Show Working… until a stream reports reasoning (`🧠...`) or starts
+  sending a reply (`🗣️...`). Do not expose or save structured reasoning text.
+  Automated coverage exercises both adapters and the status display. Live
+  LXC verification with Ollama and `lfm3:latest` remains: confirm the visible
+  status during a reply and that only the final answer appears in history.
+- **F5 — Resume an in-progress conversation (implemented locally):** Reopen
+  or refresh an owned conversation to reattach to its queued or running
+  request. Chat does not submit a second prompt while that request is pending.
+  Finished answers are saved normally. Pending requests live in the running
+  app process and are not replayed after a restart. Live browser verification
+  remains: leave a running conversation, reopen it, and confirm that the
+  status resumes and exactly one answer is saved.
+- **F6 — On-demand RSS summaries (implemented locally):** With read-only Chat
+  tools enabled, summarize up to five recent cached articles from household
+  feeds and the requester's personal feeds, excluding articles they deleted.
+  Do not refresh feeds or fetch publisher pages. Label the answer as based on
+  cached excerpts and attach numbered links from the cache, not the model.
+  Run summarization with no tools, chat history, or other household context;
+  never pass those saved summaries back into model context or the Chat history
+  tool. The v23 upgrade preserves existing messages. Live provider verification
+  remains.
+- **F7 — Recipe-to-shopping-list proposals:** Propose adding ingredients from
+  a day's recipes to a shopping list. Show the proposal for confirmation and
+  re-authorize the write on the server before applying it.
+
+#### F6 follow-up — Scheduled private RSS digests (implemented locally)
+
+- In Chat settings, each eligible person with private RSS feeds has a daily
+  digest toggle, a local time defaulting to **10:00**, and a window selector.
+  Keep automatic processing opt-in because cached excerpts are sent to the
+  configured agent. Summarize only that person's private feeds, not household
+  feeds or other users' feeds. Save digests for the owner to view in Chat.
+- Default window: articles first pulled after that user's last successful
+  digest cutoff, up to this run's fixed cutoff. On the first run, start when
+  scheduling was enabled. Alternative: local midnight to the current run's
+  cutoff. Use the household deployment's configured local timezone for
+  scheduling and day boundaries, and UTC for stored cutoffs. Run at most once
+  per local date on DST transitions; do not advance the cutoff for failed runs.
+- The Home Hub service checks schedules once a minute. An active interactive
+  reply can finish, then due digests run sequentially on the configured Chat
+  model. Existing queued requests stay in place; during the digest batch, one
+  interactive message can wait in the normal queue. After the batch, including
+  on failure, interactive processing and the configured queue limit resume.
+- The isolated summarizer processes up to 20 articles per digest in calls of
+  at most five articles each. Incremental digests carry over articles past
+  this limit; calendar-day digests stay within the selected date and disclose
+  when capped. A verified v24 migration adds private settings and digest history
+  (seven runs per account). Digest results and checkpoints commit together;
+  a failed run is retried after ten minutes while it is still due. The server
+  rechecks account, settings, and feed visibility before saving. Live LXC
+  verification remains: check the first scheduled run, a queued Chat message,
+  and the owner-only digest with the configured Ollama model.
+
+### Documents
+
+- **F2 — Document vault (optional Chat integration):** Securely save household
+  documents, with indexing optional per document. Define supported file types
+  and size limits, retention/deletion and backup behavior, private/shared
+  access, and index lifecycle and storage budgets. Any Chat tool access is
+  explicitly opt-in, bounded, and read-only, with authorization and
+  prompt-injection safeguards.
+
+### Home
+
+- **F1 — Maintenance tracker:** Schedule household work such as changing
   air filters, inspections, and other recurring upkeep. Define task ownership,
   recurrence and due-date behavior, completion history, reminders or notices,
   Home/dashboard presentation, and authorization, privacy, validation, and
   migration coverage.
-- Add a document vault for securely saving household documents, with indexing
-  optional per document. Define supported file types and size limits,
-  retention/deletion and backup behavior, private/shared access, index
-  lifecycle and storage budgets, and explicit opt-in, bounded read-only LLM
-  tool exposure with authorization and prompt-injection safeguards.
-- Extend the Home contact book with an emergency contact section. Define
+- **F3 — Emergency contacts:** Extend the Home contact book. Define
   emergency-contact fields, ordering and display behavior, household versus
   private visibility, owner/admin management, deletion and account-lifecycle
   rules, and responsive/light/dark presentation with authorization and privacy
   tests.
 
-- Add Chat working-state bubbles: show `🧠...` while the model is reasoning and
-  `🗣️...` while it is composing a response.
-- Add more read-only and proposal-based Chat tools, including RSS summaries and
-  adding a day's recipes to a shopping list. Any write proposal must be shown
-  for confirmation and re-authorized by the server before applying it.
-- Allow users to navigate away from an in-progress Chat conversation while the
-  server-side request continues, then return to see its status and response.
+### Lists
 
-- Investigate aggregating local flyer offers into the Lists tab so householders
-  can compare prices against items on shopping lists. Define source coverage,
+- **F8 — Local flyer feasibility:** Investigate aggregating offers in Lists
+  so householders can compare prices against list items. Define source coverage,
   freshness, parsing/normalization, outbound-access and privacy boundaries,
   storage limits, and whether the feature can remain useful without an
   always-on external service.
-- Add recurring shopping lists, including recurrence rules, generation or
+- **F9 — Recurring shopping lists:** Define recurrence rules, generation or
   rollover behavior, ownership/sharing, duplicate handling, completion state,
   and authorization and migration coverage.
-- Allow shopping-list items to include web links, showing one link by default
-  and supporting additional links on request. Define safe-URL validation,
-  display and editing behavior, link privacy/sharing, and offline/server-
-  rendered fallbacks.
+- **F10 — Shopping-list item links:** Show one web link by default and support
+  additional links on request. Define safe-URL validation, display and editing
+  behavior, link privacy/sharing, and offline and server-rendered fallbacks.
 
 ## Release gates
 

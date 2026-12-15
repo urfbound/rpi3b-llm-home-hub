@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { beginSubmission, setBusy, setWorkingStatus } = require('../homehub/static/chat-ui.js');
+const { beginSubmission, runningPresentation, setBusy, setWorkingStatus } = require('../homehub/static/chat-ui.js');
 
 test('a queued or running request disables the prompt and send button', () => {
   const prompt = { disabled: false };
@@ -56,4 +56,11 @@ test('working status controls the animated ellipsis class accessibly', () => {
   assert.equal(ellipsis.hidden, false);
   setWorkingStatus(text, ellipsis, 'Response ready.', false);
   assert.equal(ellipsis.hidden, true);
+});
+
+test('working bubbles use distinct symbols, accessible labels, and a neutral fallback', () => {
+  assert.deepEqual(runningPresentation('reasoning'), { icon: '🧠', label: 'Reasoning' });
+  assert.deepEqual(runningPresentation('composing'), { icon: '🗣️', label: 'Composing response' });
+  assert.deepEqual(runningPresentation('working'), { icon: '', label: 'Working' });
+  assert.deepEqual(runningPresentation(undefined), { icon: '', label: 'Working' });
 });

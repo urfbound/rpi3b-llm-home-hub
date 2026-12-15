@@ -152,16 +152,22 @@ def _article_url(entry, feed_url, atom):
         link = _child_text(entry, {'link'})
     if not link:
         return None
-    absolute = urljoin(feed_url, link.strip())
+    return safe_article_url(urljoin(feed_url, link.strip()))
+
+
+def safe_article_url(value):
+    """Allow cached publisher links, never script URLs or URL credentials."""
+    if not isinstance(value, str) or '\\' in value or any(ord(c) < 32 for c in value):
+        return None
     try:
-        parsed = urlsplit(absolute)
+        parsed = urlsplit(value)
     except ValueError:
         return None
     if parsed.scheme.lower() not in ('http', 'https') or not parsed.hostname:
         return None
     if parsed.username or parsed.password:
         return None
-    return absolute
+    return value
 
 
 def parse_feed(document, feed_url):
