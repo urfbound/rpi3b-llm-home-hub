@@ -578,9 +578,11 @@ with the Chat suite:
   never pass those saved summaries back into model context or the Chat history
   tool. The v23 upgrade preserves existing messages. Live provider verification
   remains.
-- **F7 — Recipe-to-shopping-list proposals:** Propose adding ingredients from
-  a day's recipes to a shopping list. Show the proposal for confirmation and
-  re-authorize the write on the server before applying it.
+- **F7 — Recipe-to-shopping-list proposals (implemented locally):** Chat
+  proposes ingredients from the day's visible calendar recipes, using the
+  existing recipe serving and snapshot rules. The owner chooses a destination
+  and explicitly confirms. The server rechecks source permissions and
+  destination sharing, rejects stale proposals, and applies each at most once.
 
 #### F6 follow-up — Scheduled private RSS digests (implemented locally)
 

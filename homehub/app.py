@@ -28,7 +28,8 @@ from . import constants as limits
 from .chat import (ChatAlreadyPending, ChatProviderError, ChatQueueFull, ChatRequestQueue,
                    OllamaProvider, OpenAICompatibleProvider, list_ollama_models,
                    list_openai_models, validate_chat_endpoint)
-from .chat_tools import ChatDataTools, ChatToolError, RSS_SUMMARY_TOOL, rss_summary_input
+from .chat_tools import (ChatDataTools, ChatToolError, RECIPE_SHOPPING_PROPOSAL_TOOL,
+                         RSS_SUMMARY_TOOL, rss_summary_input)
 from .backups import (BackupError, backup_filename, calendar_bundle_path, create_backup,
                       default_backup_directory, delete_backup, list_backups,
                       prune_backups, restore_backup, validate_backup_directory)
@@ -326,6 +327,7 @@ CREATE TABLE IF NOT EXISTS chat_pairs (
  submitted_at TEXT,
  completed_at TEXT,
  rss_sources TEXT,
+ shopping_proposal TEXT,
  UNIQUE(conversation_id,position)
 );
 CREATE INDEX IF NOT EXISTS chat_pairs_conversation_order
@@ -822,7 +824,7 @@ def initialize_database(db_path):
                 if column not in event_columns:
                     db.execute(f'ALTER TABLE events ADD COLUMN {column} {definition}')
             chat_pair_columns = {row[1] for row in db.execute('PRAGMA table_info(chat_pairs)')}
-            for column in ('submitted_at', 'completed_at', 'rss_sources'):
+            for column in ('submitted_at', 'completed_at', 'rss_sources', 'shopping_proposal'):
                 if column not in chat_pair_columns:
                     db.execute(f'ALTER TABLE chat_pairs ADD COLUMN {column} TEXT')
             db.execute('UPDATE chat_pairs SET submitted_at=created_at WHERE submitted_at IS NULL')
@@ -1076,6 +1078,51 @@ def can_view_recipe(db, user, recipe):
         (recipe['id'], user['id']),
     ).fetchone() is not None
 
+
+def shopping_recipe_items(db, recipe, servings):
+    ingredients = db.execute(
+        'SELECT quantity,unit,name,note FROM recipe_ingredients WHERE recipe_id=? ORDER BY position',
+        (recipe['id'],),
+    ).fetchall()
+    if ingredients:
+        return recipe_item_snapshots(ingredients, recipe['default_servings'], servings)
+    return [line.strip() for line in recipe['ingredients'].splitlines() if line.strip()]
+
+
+def recipe_shopping_preview(db, user, day):
+    rows = db.execute(
+        'SELECT r.*,e.id AS event_id,e.recipe_servings,e.visibility AS event_visibility '
+        'FROM events e JOIN recipes r ON r.id=e.recipe_id WHERE e.event_date=? '
+        "AND (? OR e.visibility='shared' OR e.created_by=? OR EXISTS "
+        '(SELECT 1 FROM event_participants p WHERE p.event_id=e.id AND p.user_id=?)) '
+        "AND (? OR r.visibility='shared' OR r.created_by=? OR EXISTS "
+        '(SELECT 1 FROM recipe_access a WHERE a.recipe_id=r.id AND a.user_id=?)) '
+        'ORDER BY e.all_day DESC,e.start_time,e.id LIMIT ?',
+        (day, user['role'] == 'admin', user['id'], user['id'],
+         user['role'] == 'admin', user['id'], user['id'], limits.CHAT_TOOL_RESULT_ROWS_MAXIMUM + 1),
+    ).fetchall()
+    groups = []
+    total = 0
+    for row in rows:
+        servings = row['recipe_servings'] or row['default_servings']
+        items = shopping_recipe_items(db, row, servings)
+        total += len(items)
+        if total > limits.CHAT_TOOL_RESULT_ROWS_MAXIMUM or any(
+            len(item) > limits.LIST_ITEM_TEXT_MAXIMUM for item in items
+        ):
+            raise ValueError('The ingredients exceed the shopping proposal limits.')
+        if items:
+            groups.append({'event': row['event_id'], 'recipe': row['id'], 'title': row['title'],
+                           'servings': servings, 'items': items,
+                           'private': row['visibility'] == 'private' or row['event_visibility'] == 'private'})
+    if len(rows) > limits.CHAT_TOOL_RESULT_ROWS_MAXIMUM:
+        raise ValueError('The number of recipes exceeds the shopping proposal limit.')
+    return groups
+
+
+def shopping_preview_hash(groups):
+    return hashlib.sha256(json.dumps(groups, ensure_ascii=False).encode('utf-8')).hexdigest()
+
 def event_recipe_values(db, user, form, values, existing_recipe_id=None):
     raw_recipe_id = form.get('recipe_id', '').strip()
     if not raw_recipe_id and existing_recipe_id:
@@ -1318,7 +1365,8 @@ def create_app(test_config=None):
                 raise ChatProviderError('This chat was deleted before the request completed.')
             pair_limit = job['pair_limit']
             prior_pairs = db.execute(
-                'SELECT prompt,response FROM chat_pairs WHERE conversation_id=? AND rss_sources IS NULL '
+                'SELECT prompt,response FROM chat_pairs WHERE conversation_id=? '
+                'AND rss_sources IS NULL AND shopping_proposal IS NULL '
                 'ORDER BY position DESC,id DESC LIMIT ?',
                 (conversation['id'], pair_limit),
             ).fetchall()
@@ -1333,6 +1381,7 @@ def create_app(test_config=None):
             messages.append({'role': 'user', 'content': job['prompt']})
             completion = app.config.get('CHAT_COMPLETION')
             rss_sources = None
+            shopping_proposal = None
             provider = chat_provider(job.get('provider', 'local_ollama'), job.get('endpoint', ''))
             queue = app.extensions['homehub_chat_queue']
 
@@ -1375,6 +1424,35 @@ def create_app(test_config=None):
                         raise ChatProviderError('The model exceeded the Chat tool-call limit.')
                     on_phase('working')
                     functions = [call.get('function') for call in calls if isinstance(call, dict)]
+                    recipe_call = next((function for function in functions if isinstance(function, dict)
+                                        and function.get('name') == RECIPE_SHOPPING_PROPOSAL_TOOL), None)
+                    if recipe_call is not None:
+                        arguments = recipe_call.get('arguments', {})
+                        try:
+                            if isinstance(arguments, str):
+                                arguments = json.loads(arguments)
+                            if not isinstance(arguments, dict) or set(arguments) != {'date'}:
+                                raise ValueError
+                            day = arguments['date']
+                            if not isinstance(day, str) or date.fromisoformat(day).isoformat() != day:
+                                raise ValueError
+                        except ValueError as exc:
+                            raise ChatProviderError('Use a calendar date in YYYY-MM-DD format.') from exc
+                        db = get_db()
+                        owner = db.execute(
+                            "SELECT * FROM users WHERE id=? AND active=1 AND account_kind='person'",
+                            (job['owner_id'],),
+                        ).fetchone()
+                        if not owner:
+                            raise ChatProviderError('This account cannot prepare a shopping proposal.')
+                        groups = recipe_shopping_preview(db, owner, day)
+                        if groups:
+                            shopping_proposal = {'day': day, 'hash': shopping_preview_hash(groups),
+                                                 'token': secrets.token_urlsafe(18), 'applied': False}
+                            response = 'Review the calendar ingredients and choose a shopping list. Nothing has been added yet.'
+                        else:
+                            response = 'No visible calendar recipes with ingredients were found for that date.'
+                        break
                     rss_call = next((function for function in functions if isinstance(function, dict)
                                      and function.get('name') == RSS_SUMMARY_TOOL), None)
                     if rss_call is not None:
@@ -1463,10 +1541,12 @@ def create_app(test_config=None):
                 completed_at = datetime.now(timezone.utc).isoformat()
                 db.execute(
                     'INSERT INTO chat_pairs(conversation_id,position,prompt,response,model,'
-                    'created_at,submitted_at,completed_at,rss_sources) VALUES(?,?,?,?,?,?,?,?,?)',
+                    'created_at,submitted_at,completed_at,rss_sources,shopping_proposal) '
+                    'VALUES(?,?,?,?,?,?,?,?,?,?)',
                     (conversation['id'], position, job['prompt'], response, job['model'],
                      completed_at, job['submitted_at'], completed_at,
-                     json.dumps(rss_sources) if rss_sources is not None else None),
+                     json.dumps(rss_sources) if rss_sources is not None else None,
+                     json.dumps(shopping_proposal) if shopping_proposal is not None else None),
                 )
                 title = conversation['title']
                 if title == 'New chat':
@@ -2730,12 +2810,15 @@ def create_app(test_config=None):
                              limits.CHAT_PAIRS_PER_CHAT_DEFAULT)
         if conversation:
             pairs = [dict(pair) for pair in db.execute(
-                'SELECT prompt,response,model,created_at,submitted_at,completed_at,rss_sources FROM chat_pairs '
+                'SELECT id,prompt,response,model,created_at,submitted_at,completed_at,'
+                'rss_sources,shopping_proposal FROM chat_pairs '
                 'WHERE conversation_id=? ORDER BY position,id', (conversation['id'],),
             )]
             for pair in pairs:
                 if pair['rss_sources'] is not None:
                     pair['rss_sources'] = json.loads(pair['rss_sources'])
+                if pair['shopping_proposal'] is not None:
+                    pair['shopping_proposal'] = json.loads(pair['shopping_proposal'])
         response = make_response(render_template(
             'chat.html', conversations=conversations, conversation=conversation,
             pairs=pairs, pair_limit=pair_limit, latest_request=latest_request,
@@ -2906,6 +2989,69 @@ def create_app(test_config=None):
         if status['waiting_for_digest']:
             data['waiting_for_digest'] = True
         response = jsonify(data)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @app.route('/chat/shopping-proposals/<int:pair_id>/<token>', methods=['GET', 'POST'])
+    @login_required
+    def review_shopping_proposal(pair_id, token):
+        require_chat_user()
+        db = get_db()
+
+        def destination_value(target):
+            access = [row[0] for row in db.execute(
+                'SELECT user_id FROM list_access WHERE list_id=? ORDER BY user_id', (target['id'],),
+            )]
+            details = json.dumps([token, g.user['id'], dict(target), access], sort_keys=True)
+            key = login_key(app.config['SECRET_KEY'], 'shopping-proposal-destination', details)
+            return f'{target["id"]}:{key}'
+
+        with db:
+            if request.method == 'POST':
+                db.execute('BEGIN IMMEDIATE')
+            row = db.execute(
+                'SELECT p.conversation_id,p.shopping_proposal FROM chat_pairs p '
+                'JOIN chat_conversations c ON c.id=p.conversation_id '
+                'WHERE p.id=? AND c.owner_user_id=?', (pair_id, g.user['id']),
+            ).fetchone()
+            if not row or row['shopping_proposal'] is None:
+                abort(HTTPStatus.NOT_FOUND)
+            proposal = json.loads(row['shopping_proposal'])
+            if token != proposal['token']:
+                abort(HTTPStatus.NOT_FOUND)
+            if proposal['applied'] or not setting(db, 'chat_data_tools_enabled', limits.CHAT_DATA_TOOLS_DEFAULT):
+                abort(HTTPStatus.CONFLICT, description='This shopping proposal is no longer available.')
+            try:
+                groups = recipe_shopping_preview(db, g.user, proposal['day'])
+            except ValueError:
+                abort(HTTPStatus.CONFLICT, description='The recipes changed. Ask Chat for a new proposal.')
+            if shopping_preview_hash(groups) != proposal['hash']:
+                abort(HTTPStatus.CONFLICT, description='The recipes changed. Ask Chat for a new proposal.')
+            if request.method == 'POST':
+                if request.form.get('confirm') != '1':
+                    abort(HTTPStatus.BAD_REQUEST, description='Confirm the proposed shopping items.')
+                selected = request.form.get('list_id', '')
+                target = visible_list(db, g.user, selected.partition(':')[0])
+                if target['kind'] != 'shopping':
+                    abort(HTTPStatus.NOT_FOUND)
+                if selected != destination_value(target):
+                    abort(HTTPStatus.CONFLICT, description='The shopping list changed. Review it again.')
+                items = [item for group in groups for item in group['items']]
+                db.executemany(
+                    'INSERT INTO shopping_items(text,created_by,list_id,updated_at) '
+                    'VALUES(?,?,?,CURRENT_TIMESTAMP)',
+                    ((item, g.user['id'], target['id']) for item in items),
+                )
+                proposal['applied'] = True
+                db.execute('UPDATE chat_pairs SET shopping_proposal=? WHERE id=?',
+                           (json.dumps(proposal), pair_id))
+                flash(f'{len(items)} ingredients copied to {target["title"]}.')
+                return redirect(url_for('view_chat', conversation_id=row['conversation_id']))
+        response = make_response(render_template(
+            'chat_shopping_proposal.html', day=proposal['day'], groups=groups,
+            targets=[(target, destination_value(target)) for target in visible_lists(db, g.user, kind='shopping')],
+            conversation_id=row['conversation_id'],
+        ))
         response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -4039,17 +4185,7 @@ def create_app(test_config=None):
         target = visible_list(db, g.user, request.form.get('list_id'))
         if target['kind'] != 'shopping':
             abort(HTTPStatus.NOT_FOUND)
-        ingredients = db.execute(
-            'SELECT quantity,unit,name,note FROM recipe_ingredients '
-            'WHERE recipe_id=? ORDER BY position', (recipe_id,)
-        ).fetchall()
-        if ingredients:
-            snapshots = recipe_item_snapshots(
-                ingredients, recipe['default_servings'], servings
-            )
-        else:
-            snapshots = [line.strip() for line in recipe['ingredients'].splitlines()
-                         if line.strip()]
+        snapshots = shopping_recipe_items(db, recipe, servings)
         if not snapshots or any(len(text) > limits.LIST_ITEM_TEXT_MAXIMUM for text in snapshots):
             abort(HTTPStatus.BAD_REQUEST, description='Recipe ingredients must each fit within 240 characters to copy.')
         with db:

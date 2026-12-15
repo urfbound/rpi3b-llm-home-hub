@@ -1,5 +1,6 @@
 from http import HTTPStatus
 import json
+import re
 import sqlite3
 import time
 from threading import Event
@@ -562,6 +563,63 @@ def test_rss_summary_is_local_scoped_and_never_enters_tool_enabled_context(app, 
     assert 'Prior private response' in json.dumps(history)
 
 
+def test_chat_recipe_proposal_requires_review_and_rechecks_sources_and_target(app):
+    app.config['CHAT_COMPLETION_WITH_TOOLS'] = lambda _model, _messages, _tools: {
+        'content': 'Do not use model-written ingredients',
+        'tool_calls': [{'function': {'name': 'propose_recipe_shopping',
+                                     'arguments': {'date': '2026-12-14'}}}],
+    }
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.execute("INSERT INTO app_settings VALUES('chat_data_tools_enabled','1')")
+        for index, (owner, event_scope, recipe_scope) in enumerate(
+            [(2, 'shared', 'shared'), (3, 'private', 'shared'), (3, 'shared', 'private')], 1,
+        ):
+            db.execute('INSERT INTO recipes(id,title,created_by,visibility,default_servings) VALUES(?,?,?,?,2)',
+                       (index, f'Recipe {index}', owner, recipe_scope))
+            db.execute('INSERT INTO recipe_ingredients(recipe_id,position,quantity,unit,name) VALUES(?,0,?,?,?)',
+                       (index, '1', 'cup', f'Ingredient {index}'))
+            db.execute(
+                "INSERT INTO events(title,event_date,created_by,visibility,recipe_id,recipe_servings) "
+                "VALUES('Meal','2026-12-14',?,?,?,4)", (owner, event_scope, index),
+            )
+        db.execute("INSERT INTO household_lists(kind,title,visibility,created_by) VALUES('shopping','Bob list','private',3)")
+        own_list, private_list = [row[0] for row in db.execute('SELECT id FROM household_lists ORDER BY id')]
+    alice = sign_in(app, 'alice', 'alice chat password')
+    bob = sign_in(app, 'bob', 'bob chat password')
+
+    def proposal_url():
+        queued = submit(alice, 'Add that day to shopping')
+        wait_for_request(alice, queued.get_json()['request_id'])
+        page = alice.get('/chat/1').data
+        return re.findall(rb'href="(/chat/shopping-proposals/[^"]+)"', page)[-1].decode()
+
+    def apply(url, list_id, **extra):
+        page = alice.get(url)
+        choice = re.search(rb'value="(' + str(list_id).encode() + rb':[a-f0-9]+)"', page.data)
+        return alice.post(url, data={
+            '_csrf': csrf(alice), 'list_id': choice[1].decode() if choice else list_id, **extra,
+        })
+
+    first = proposal_url()
+    page = alice.get(first)
+    assert b'2 cup Ingredient 1' in page.data
+    assert b'Ingredient 2' not in page.data and b'Ingredient 3' not in page.data
+    assert bob.get(first).status_code == HTTPStatus.NOT_FOUND
+    assert apply(first, own_list).status_code == HTTPStatus.BAD_REQUEST
+    assert apply(first, private_list, confirm='1').status_code == HTTPStatus.NOT_FOUND
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert not db.execute('SELECT text FROM shopping_items').fetchall()
+        db.execute("UPDATE recipe_ingredients SET name='Updated ingredient' WHERE recipe_id=1")
+    assert apply(first, own_list, confirm='1').status_code == HTTPStatus.CONFLICT
+    updated = proposal_url()
+    assert apply(updated, own_list, confirm='1').status_code == HTTPStatus.FOUND
+    assert apply(updated, own_list, confirm='1').status_code == HTTPStatus.CONFLICT
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT text,created_by,list_id FROM shopping_items').fetchall() == [
+            ('2 cup Updated ingredient', 2, own_list),
+        ]
+
+
 def test_enabled_chat_data_tools_are_scoped_and_model_receives_bounded_result(app):
     calls = []
 
@@ -597,7 +655,8 @@ def test_enabled_chat_data_tools_are_scoped_and_model_receives_bounded_result(ap
 
     assert {tool['function']['name'] for tool in calls[0][1]} == {
         'get_household_lists', 'get_calendar_events', 'get_household_recipes',
-        'get_weather_forecast', 'get_my_chat_history', 'get_home_hub_datetime', 'summarize_rss',
+        'get_weather_forecast', 'get_my_chat_history', 'get_home_hub_datetime',
+        'summarize_rss', 'propose_recipe_shopping',
     }
     serialized_tool_result = calls[1][0][-1]['content']
     assert 'Groceries' in serialized_tool_result and 'Bread' in serialized_tool_result
