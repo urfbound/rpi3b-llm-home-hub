@@ -695,6 +695,37 @@ weekly changeovers, missing/expired editions, comparable package sizes,
 membership and multibuy pricing, and outbound-off behavior. Until an authorized
 source passes that check, do not label any automatic result a local price.
 
+##### Store-level pilot investigation
+
+- **Dated shelf-price candidate:** Downloaded and inspected
+  [Vynn's public Ontario evaluation sample](https://vynn.ai/data). Its 11,265
+  bytes contained 42 observations from 11 retailer-confirmed stores, dated
+  October 7–19, 2026. Eight observations were marked promotional, 39 had a UPC,
+  and 30 had a unit price. The export did not contain an offer expiry field.
+  Vynn's [column guide](https://vynn.ai/data) distinguishes a retailer-confirmed
+  store from a requested store and an observed promotion flag from an inferred
+  one. A dated observation is not an active flyer offer. The
+  [published terms](https://vynn.ai/terms) limit the sample to evaluation and
+  put live data under separate agreements. No sample rows are bundled in Home
+  Hub; access and permission for household display, caching and backups are
+  still unverified.
+- **Benchmark candidate:** [GroceryPulse](https://grocerypulse.ca/methodology)
+  offers licensed per-observation data, but its index is based on a weekly
+  50-item basket. The publisher reports having corrected results where a
+  retailer silently returned the wrong store. This is a concrete reason to
+  reject fallback store IDs, even when the requested ID appears in a record.
+  Its [public comparison terms](https://grocerypulse.ca/terms) describe
+  city/banner medians, not store prices.
+- **Pilot decision:** Use a documented, authorized flyer feed such as FlyerKit
+  for active offers. Start with two explicitly selected store IDs and compare
+  against their official flyers over two weekly changeovers. For each result,
+  verify store identity, start/end date, product and package, displayed price
+  and qualifiers, and source link. Keep missing or mismatched rows out of
+  automatic comparisons; never infer an expiry from the collection date.
+  Without store-specific authorized access, stop at official links and
+  manually reviewed prices. Do not request accounts, trials, or quotes until
+  the household chooses stores and an acceptable provider.
+
 ## Release gates
 
 - Test-first workflow: write a failing behavior test before implementation,
