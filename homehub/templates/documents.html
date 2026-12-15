@@ -1,0 +1,52 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="page-heading"><div><h1>Document vault</h1><p>Save and find household documents.</p></div></div>
+<section class="panel">
+  <form method="get">
+    <label for="document-search">Find a document</label>
+    <input type="search" id="document-search" name="q" maxlength="80" value="{{ query }}">
+    <button>Search</button>
+  </form>
+  <ul>
+    {% for doc in documents %}
+    <li>
+      <a href="{{ url_for('download_document', document_id=doc.id) }}">{{ doc.filename }}</a>
+      <small>{{ doc.visibility }} · {{ doc.size }} bytes</small>
+      {% if doc.owner_id == current_user['id'] and current_user['account_kind'] == 'person' %}
+      <details>
+        <summary>Manage {{ doc.filename }}</summary>
+        <form method="post" action="{{ url_for('update_document', document_id=doc.id) }}">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <label>Access <select name="visibility"><option value="private">Only me</option><option value="shared"{% if doc.visibility == 'shared' %} selected{% endif %}>Household</option></select></label>
+          {% if doc.media_type == 'text/plain' %}
+          <label><input type="checkbox" name="index" value="1"{% if doc.indexed %} checked{% endif %}> Index text</label>
+          <label><input type="checkbox" name="chat" value="1"{% if doc.chat_enabled %} checked{% endif %}> Allow Chat to read excerpts from the index</label>
+          {% endif %}
+          <button>Save settings</button>
+        </form>
+        <form method="post" action="{{ url_for('delete_document', document_id=doc.id) }}">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <label><input type="checkbox" name="confirm" value="1" required> Delete this document from the vault</label>
+          <button>Delete document</button>
+        </form>
+      </details>
+      {% endif %}
+    </li>
+    {% else %}<li>No matching documents.</li>{% endfor %}
+  </ul>
+</section>
+{% if current_user['account_kind'] == 'person' %}
+<section class="panel">
+  <h2>Upload a document</h2>
+  <form method="post" action="{{ url_for('upload_document') }}" enctype="multipart/form-data">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <label>File <input type="file" name="file" accept=".pdf,.txt" required></label>
+    <label>Access <select name="visibility"><option value="private">Only me</option><option value="shared">Household</option></select></label>
+    <label><input type="checkbox" name="index" value="1"> Index text</label>
+    <label><input type="checkbox" name="chat" value="1"> Allow Chat to read excerpts from the index</label>
+    <p class="muted">PDF or UTF-8 text, up to 8 MiB. Search indexes the first 64 KiB of opted-in text files. Allowing Chat sends matching excerpts to the configured model when requested.</p>
+    <button class="primary">Upload</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

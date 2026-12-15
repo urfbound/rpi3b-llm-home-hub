@@ -1,0 +1,26 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="page-heading"><div><h1>Review shopping proposal</h1><p>Calendar recipes for {{ day }}</p></div></div>
+<section class="panel">
+  <ul>
+    {% for group in groups %}
+    <li>{{ group.title }} · {{ group.servings }} servings
+      <ul>{% for item in group['items'] %}<li>{{ item }}</li>{% endfor %}</ul>
+    </li>
+    {% endfor %}
+  </ul>
+  {% if targets %}
+  <form method="post">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <label for="proposal-list">Shopping list</label>
+    <select id="proposal-list" name="list_id" required>
+      <option value="">Choose a list</option>
+      {% for target, value in targets %}<option value="{{ value }}">{{ target.title }} ({{ target.visibility }})</option>{% endfor %}
+    </select>
+    <label><input type="checkbox" name="confirm" value="1" required> Add these ingredients. Anyone with access to the selected list can see them.</label>
+    <button class="primary">Add ingredients</button>
+  </form>
+  {% else %}<p>No shopping lists are available.</p>{% endif %}
+  <p><a href="{{ url_for('view_chat', conversation_id=conversation_id) }}">Back to Chat</a></p>
+</section>
+{% endblock %}

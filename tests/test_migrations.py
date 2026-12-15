@@ -447,6 +447,23 @@ def test_v15_upgrade_adds_chat_storage_without_losing_household_data(tmp_path):
                           "AND name='chat_conversations'").fetchone() is None
 
 
+def test_v25_upgrade_creates_empty_vault_without_replacing_users(tmp_path):
+    path = tmp_path / 'v25.sqlite3'
+    create_app(config(path))
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO users(username,password_hash,role) VALUES('owner','hash','user')")
+        db.execute('DROP TABLE IF EXISTS vault_documents')
+        db.execute('PRAGMA user_version=25')
+
+    create_app(config(path))
+
+    with sqlite3.connect(path) as db:
+        assert db.execute('PRAGMA user_version').fetchone() == (LATEST_SCHEMA_VERSION,)
+        assert db.execute('SELECT username FROM users').fetchone() == ('owner',)
+        assert db.execute('SELECT COUNT(*) FROM vault_documents').fetchone() == (0,)
+    assert len(list(tmp_path.glob('v25.pre-v*-*.sqlite3'))) == 1
+
+
 def test_v23_upgrade_adds_private_digest_tables(tmp_path):
     path = tmp_path / 'v23.sqlite3'
     create_app(config(path))

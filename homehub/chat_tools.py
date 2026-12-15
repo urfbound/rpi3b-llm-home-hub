@@ -5,11 +5,13 @@ from pathlib import Path
 import sqlite3
 
 from . import constants as limits
+from .document_vault import CHAT_TOOL as DOCUMENT_VAULT_TOOL
 from .rss import safe_article_url
 from .rss_store import articles_for_user
 
 
 RSS_SUMMARY_TOOL = 'summarize_rss'
+RECIPE_SHOPPING_PROPOSAL_TOOL = 'propose_recipe_shopping'
 RSS_SUMMARY_ARTICLE_LIMIT = 5
 
 
@@ -40,6 +42,29 @@ class ChatToolError(ValueError):
 
 
 _TOOL_DEFINITIONS = [
+    {
+        'type': 'function',
+        'function': {
+            'name': DOCUMENT_VAULT_TOOL,
+            'description': 'Answer a question from visible, explicitly opted-in vault text. This ends the turn.',
+            'parameters': {
+                'type': 'object', 'properties': {'query': {'type': 'string', 'maxLength': 80}},
+                'required': ['query'], 'additionalProperties': False,
+            },
+        },
+    },
+    {
+        'type': 'function',
+        'function': {
+            'name': RECIPE_SHOPPING_PROPOSAL_TOOL,
+            'description': ('Prepare a confirmation page for adding ingredients from recipes '
+                            'linked to calendar events on a date. This does not change any list.'),
+            'parameters': {
+                'type': 'object', 'properties': {'date': {'type': 'string', 'format': 'date'}},
+                'required': ['date'], 'additionalProperties': False,
+            },
+        },
+    },
     {
         'type': 'function',
         'function': {
@@ -440,7 +465,7 @@ class ChatDataTools:
             pairs = db.execute(
                 'SELECT substr(prompt,1,?) AS prompt,'
                 'substr(response,1,?) AS response,created_at '
-                'FROM chat_pairs WHERE conversation_id=? AND rss_sources IS NULL '
+                'FROM chat_pairs WHERE conversation_id=? AND rss_sources IS NULL AND shopping_proposal IS NULL '
                 'ORDER BY position DESC,id DESC LIMIT ?',
                 (limits.CHAT_HISTORY_TEXT_MAXIMUM + 1,
                  limits.CHAT_HISTORY_TEXT_MAXIMUM + 1,

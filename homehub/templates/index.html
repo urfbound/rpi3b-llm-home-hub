@@ -4,6 +4,7 @@
   <p class="eyebrow">{% if page_mode == 'home' %}Your household{% elif page_mode == 'lists' %}Around the house{% elif page_mode == 'recipes' %}The kitchen{% else %}Plans together{% endif %}</p>
   <h1>{% if page_mode == 'lists' %}Lists{% elif page_mode == 'recipes' %}Recipes{% elif page_mode == 'calendar' %}Calendar{% else %}Today at home{% endif %}</h1>
   <p>{% if page_mode == 'home' %}A quick look at what matters around the house.{% elif page_mode == 'lists' %}Everything to pick up and everything to get done, in one place.{% elif page_mode == 'recipes' %}Browse household favorites and add something new.{% else %}See what's coming up for everyone.{% endif %}</p>
+  {% if page_mode == 'home' %}<div class="intro-actions"><a class="button" href="{{ url_for('documents_page') }}">Document vault</a></div>{% endif %}
   {% if page_mode == 'calendar' %}<div class="intro-actions">
     {% if current_user['account_kind'] != 'house' %}<a class="button primary" href="{{ url_for('new_event') }}">New event</a>{% endif %}
     <a class="button" href="{{ url_for('export_calendar') }}">Download calendar (.ics)</a>
