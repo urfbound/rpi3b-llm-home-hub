@@ -1,6 +1,7 @@
 """Small clients for local Ollama and trusted remote agent APIs."""
 import ipaddress
 import json
+import logging
 import time
 from threading import Condition, Thread
 from urllib.error import URLError
@@ -23,6 +24,10 @@ class ChatProviderError(Exception):
 
 class ChatQueueFull(Exception):
     """Raised when the configured waiting-request limit has been reached."""
+
+
+class ChatAlreadyPending(Exception):
+    """The conversation already has a queued or running request."""
 
 
 class _NoRedirectHandler(HTTPRedirectHandler):
@@ -111,13 +116,14 @@ def _api_headers(api_key=''):
     return headers
 
 
-def _stream_response(response, *, kind, on_chunk=None):
+def _stream_response(response, *, kind, on_chunk=None, on_phase=None):
     parts = []
     tool_calls = {}
     used = 0
     finished = False
     last_notification = time.monotonic()
     last_preview = ''
+    phase = 'working'
     for raw in response:
         used += len(raw)
         if used > CHAT_RESPONSE_BYTES_MAXIMUM:
@@ -140,6 +146,7 @@ def _stream_response(response, *, kind, on_chunk=None):
                     continue
                 delta = choices[0].get('delta') or {}
                 chunk = delta.get('content') or ''
+                reasoning = delta.get('reasoning_content') or delta.get('reasoning')
                 for call in delta.get('tool_calls') or ():
                     index = call.get('index', len(tool_calls))
                     entry = tool_calls.setdefault(index, {
@@ -154,6 +161,7 @@ def _stream_response(response, *, kind, on_chunk=None):
             else:
                 message = item.get('message') or {}
                 chunk = message.get('content') or ''
+                reasoning = message.get('thinking')
                 for index, call in enumerate(message.get('tool_calls') or ()):
                     tool_calls[index] = call
                 finished = bool(item.get('done'))
@@ -161,9 +169,18 @@ def _stream_response(response, *, kind, on_chunk=None):
             raise ChatProviderError('The model returned an invalid stream.') from exc
         if not isinstance(chunk, str):
             raise ChatProviderError('The model returned invalid text.')
+        started_composing = False
+        if on_phase and phase != 'composing':
+            if chunk.strip():
+                phase = 'composing'
+                started_composing = True
+                on_phase(phase)
+            elif phase == 'working' and isinstance(reasoning, str) and reasoning:
+                phase = 'reasoning'
+                on_phase(phase)
         if chunk:
             parts.append(chunk)
-            if on_chunk and time.monotonic() - last_notification >= 0.2:
+            if on_chunk and (started_composing or time.monotonic() - last_notification >= 0.2):
                 last_preview = ''.join(parts)[:65536]
                 on_chunk(last_preview)
                 last_notification = time.monotonic()
@@ -195,13 +212,13 @@ class OllamaProvider(ChatProvider):
         self.base_url = validate_chat_endpoint(base_url, local_only=not allow_remote)
         self.allow_remote = allow_remote
 
-    def _request(self, model, messages, tools=None, on_chunk=None):
+    def _request(self, model, messages, tools=None, *, on_chunk=None, on_phase=None):
         if not isinstance(model, str) or not model.strip() or len(model) > 128:
             raise ChatProviderError('Choose a valid installed model.')
         payload = {
             'model': model,
             'messages': messages,
-            'stream': on_chunk is not None,
+            'stream': on_chunk is not None or on_phase is not None,
         }
         if not self.allow_remote:
             payload['keep_alive'] = 0
@@ -215,8 +232,9 @@ class OllamaProvider(ChatProvider):
         try:
             opener = _open_remote if self.allow_remote else urlopen
             with opener(request, timeout=OLLAMA_CHAT_TIMEOUT_SECONDS) as response:
-                if on_chunk is not None:
-                    return _stream_response(response, kind='ollama', on_chunk=on_chunk)
+                if payload['stream']:
+                    return _stream_response(response, kind='ollama',
+                                            on_chunk=on_chunk, on_phase=on_phase)
                 result = json.loads(response.read(CHAT_RESPONSE_BYTES_MAXIMUM))
         except (OSError, URLError, TimeoutError, ValueError) as exc:
             raise ChatProviderError('Ollama could not complete the request.') from exc
@@ -228,12 +246,12 @@ class OllamaProvider(ChatProvider):
             raise ChatProviderError('Ollama returned invalid tool calls.')
         return message
 
-    def complete(self, model, messages, *, on_chunk=None):
-        return self._request(model, messages, on_chunk=on_chunk)['content'].strip()
+    def complete(self, model, messages, *, on_chunk=None, on_phase=None):
+        return self._request(model, messages, on_chunk=on_chunk, on_phase=on_phase)['content'].strip()
 
-    def complete_message(self, model, messages, tools=None, *, on_chunk=None):
+    def complete_message(self, model, messages, tools=None, *, on_chunk=None, on_phase=None):
         """Return a validated assistant message, optionally with tool calls."""
-        return self._request(model, messages, tools, on_chunk=on_chunk)
+        return self._request(model, messages, tools, on_chunk=on_chunk, on_phase=on_phase)
 
 
 class OpenAICompatibleProvider(ChatProvider):
@@ -243,10 +261,11 @@ class OpenAICompatibleProvider(ChatProvider):
         self.base_url = validate_chat_endpoint(base_url)
         self.api_key = api_key
 
-    def _request(self, model, messages, tools=None, on_chunk=None):
+    def _request(self, model, messages, tools=None, *, on_chunk=None, on_phase=None):
         if not isinstance(model, str) or not model.strip() or len(model) > 128:
             raise ChatProviderError('Choose a valid available model.')
-        payload = {'model': model, 'messages': messages, 'stream': on_chunk is not None}
+        payload = {'model': model, 'messages': messages,
+                   'stream': on_chunk is not None or on_phase is not None}
         if tools is not None:
             payload['tools'] = tools
         request = Request(self.base_url + '/v1/chat/completions',
@@ -254,8 +273,9 @@ class OpenAICompatibleProvider(ChatProvider):
                           headers=_api_headers(self.api_key), method='POST')
         try:
             with _open_remote(request, timeout=OLLAMA_CHAT_TIMEOUT_SECONDS) as response:
-                if on_chunk is not None:
-                    return _stream_response(response, kind='openai', on_chunk=on_chunk)
+                if payload['stream']:
+                    return _stream_response(response, kind='openai',
+                                            on_chunk=on_chunk, on_phase=on_phase)
                 result = json.loads(response.read(CHAT_RESPONSE_BYTES_MAXIMUM))
         except (OSError, URLError, TimeoutError, ValueError) as exc:
             raise ChatProviderError('The agent API could not complete the request.') from exc
@@ -270,11 +290,11 @@ class OpenAICompatibleProvider(ChatProvider):
         return {'content': message.get('content') or '',
                 'tool_calls': message.get('tool_calls', [])}
 
-    def complete(self, model, messages, *, on_chunk=None):
-        return self._request(model, messages, on_chunk=on_chunk)['content'].strip()
+    def complete(self, model, messages, *, on_chunk=None, on_phase=None):
+        return self._request(model, messages, on_chunk=on_chunk, on_phase=on_phase)['content'].strip()
 
-    def complete_message(self, model, messages, tools=None, *, on_chunk=None):
-        return self._request(model, messages, tools, on_chunk=on_chunk)
+    def complete_message(self, model, messages, tools=None, *, on_chunk=None, on_phase=None):
+        return self._request(model, messages, tools, on_chunk=on_chunk, on_phase=on_phase)
 
 
 class ChatRequestQueue:
@@ -289,9 +309,17 @@ class ChatRequestQueue:
         self._completed = []
         self._sequence = 0
         self._worker = None
+        self._digest = None
 
     def enqueue(self, job, *, max_waiting):
         with self._condition:
+            chat_key = job.get('chat_key')
+            if chat_key is not None:
+                latest = self._latest_job(chat_key)
+                if latest and latest['status'] in ('queued', 'running'):
+                    raise ChatAlreadyPending(latest['id'])
+            if self._digest is not None:
+                max_waiting = min(max_waiting, 1)
             if len(self._pending) >= max_waiting:
                 raise ChatQueueFull
             self._sequence += 1
@@ -299,11 +327,35 @@ class ChatRequestQueue:
             job_id = queued['id']
             self._tracked[job_id] = queued
             self._pending.append(queued)
-            if self._worker is None or not self._worker.is_alive():
-                self._worker = Thread(target=self._run, name='homehub-chat-worker', daemon=True)
-                self._worker.start()
+            self._ensure_worker()
             self._condition.notify_all()
             return job_id
+
+    def _ensure_worker(self):
+        if self._worker is None:
+            self._worker = Thread(target=self._run, name='homehub-chat-worker', daemon=True)
+            self._worker.start()
+
+    def schedule_digest(self, run):
+        with self._condition:
+            if self._digest is None:
+                self._digest = run
+                self._ensure_worker()
+
+    def digest_pending(self):
+        with self._condition:
+            return self._digest is not None
+
+    def _latest_job(self, chat_key):
+        return next((job for job in reversed(self._tracked.values())
+                     if job.get('chat_key') == chat_key), None)
+
+    def latest_for_chat(self, chat_key):
+        with self._condition:
+            job = self._latest_job(chat_key)
+            if job and job['status'] != 'complete':
+                return {key: job[key] for key in ('id', 'status', 'error')}
+            return None
 
     def _ordered_pending(self):
         return sorted(self._pending, key=lambda job: (not job['is_admin'], job['sequence']))
@@ -311,31 +363,45 @@ class ChatRequestQueue:
     def _run(self):
         while True:
             with self._condition:
-                while not self._pending:
-                    self._active = None
+                digest = self._digest
+                if digest is None and not self._pending:
                     self._worker = None
                     self._condition.notify_all()
                     return
-                job = self._ordered_pending()[0]
-                self._pending.remove(job)
-                self._active = job
-                job['status'] = 'running'
-                self._condition.notify_all()
-            try:
-                job['result'] = self._processor(job)
-                job['status'] = 'complete'
-            except Exception as exc:  # Keep one failed model call from stopping the queue.
-                job['status'] = 'failed'
-                job['error'] = str(exc)[:256] or 'The model request failed.'
-            finally:
-                with self._condition:
-                    self._active = None
-                    job.pop('partial_text', None)
-                    self._completed.append(job['id'])
-                    while len(self._completed) > 256:
-                        expired_id = self._completed.pop(0)
-                        self._tracked.pop(expired_id, None)
+                if digest is None:
+                    job = self._ordered_pending()[0]
+                    self._pending.remove(job)
+                    self._active = job
+                    job['status'] = 'running'
                     self._condition.notify_all()
+            if digest is not None:
+                try:
+                    digest()
+                except Exception:
+                    logging.getLogger(__name__).error('Scheduled RSS digest batch failed.')
+                finally:
+                    with self._condition:
+                        self._digest = None
+                        self._condition.notify_all()
+                continue
+            try:
+                result = self._processor(job)
+                error = ''
+                status = 'complete'
+            except Exception as exc:  # Keep one failed model call from stopping the queue.
+                result = None
+                error = str(exc)[:256] or 'The model request failed.'
+                status = 'failed'
+            with self._condition:
+                job.update(result=result, status=status, error=error)
+                self._active = None
+                job.pop('partial_text', None)
+                job.pop('working_phase', None)
+                self._completed.append(job['id'])
+                while len(self._completed) > 256:
+                    expired_id = self._completed.pop(0)
+                    self._tracked.pop(expired_id, None)
+                self._condition.notify_all()
 
     def status(self, job_id):
         with self._condition:
@@ -343,17 +409,22 @@ class ChatRequestQueue:
             if job is None:
                 return None
             position = None
-            if job['status'] == 'running':
+            status = job['status']
+            running = status == 'running'
+            if running:
                 position = 0
-            elif job['status'] == 'queued':
+            elif status == 'queued':
                 position = next((index for index, queued in enumerate(
                     self._ordered_pending(), start=1) if queued['id'] == job_id), None)
             return {
                 'id': job['id'], 'owner_id': job.get('owner_id'),
                 'conversation_id': job.get('conversation_id'),
-                'status': job['status'], 'queue_position': position,
+                'chat_key': job.get('chat_key'),
+                'status': status, 'queue_position': position,
                 'result': job.get('result'), 'error': job.get('error', ''),
-                'partial_text': job.get('partial_text', ''),
+                'partial_text': job.get('partial_text', '') if running else '',
+                'working_phase': job.get('working_phase', 'working') if running else None,
+                'waiting_for_digest': status == 'queued' and self._digest is not None,
             }
 
     def update_partial(self, job_id, text):
@@ -362,6 +433,14 @@ class ChatRequestQueue:
             if job is not None and job['status'] == 'running':
                 job['partial_text'] = text[:65536]
 
+    def update_phase(self, job_id, phase):
+        with self._condition:
+            job = self._tracked.get(job_id)
+            if job is not None and job['status'] == 'running':
+                job['working_phase'] = phase
+                if phase == 'working':
+                    job.pop('partial_text', None)
+
     def position(self, job_id):
         details = self.status(job_id)
         return details['queue_position'] if details else None
@@ -369,4 +448,5 @@ class ChatRequestQueue:
     def wait_idle(self, timeout):
         with self._condition:
             return self._condition.wait_for(
-                lambda: not self._pending and self._active is None, timeout=timeout)
+                lambda: not self._pending and self._active is None and self._digest is None,
+                timeout=timeout)

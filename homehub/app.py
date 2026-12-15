@@ -11,7 +11,7 @@ import sqlite3
 import threading
 import time
 import click
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from fractions import Fraction
@@ -25,10 +25,10 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError
 from . import constants as limits
-from .chat import (ChatProviderError, ChatQueueFull, ChatRequestQueue,
+from .chat import (ChatAlreadyPending, ChatProviderError, ChatQueueFull, ChatRequestQueue,
                    OllamaProvider, OpenAICompatibleProvider, list_ollama_models,
                    list_openai_models, validate_chat_endpoint)
-from .chat_tools import ChatDataTools, ChatToolError
+from .chat_tools import ChatDataTools, ChatToolError, RSS_SUMMARY_TOOL, rss_summary_input
 from .backups import (BackupError, backup_filename, calendar_bundle_path, create_backup,
                       default_backup_directory, delete_backup, list_backups,
                       prune_backups, restore_backup, validate_backup_directory)
@@ -40,6 +40,7 @@ from .rss import (DEFAULT_RSS_REFRESH_MINUTES, MAX_RSS_REFRESH_MINUTES,
                   MIN_RSS_REFRESH_MINUTES, RSSFeedError, validate_feed_url)
 from .rss_store import RSSArticleError, articles_for_user, set_article_state
 from .rss_scheduler import refresh_feed_now
+from . import rss_digest
 from .games import games, SCHEMA as GAMES_SCHEMA, upgrade_multigame_schema
 
 PH = PasswordHasher(memory_cost=16384, time_cost=2, parallelism=1)
@@ -324,6 +325,7 @@ CREATE TABLE IF NOT EXISTS chat_pairs (
  created_at TEXT NOT NULL,
  submitted_at TEXT,
  completed_at TEXT,
+ rss_sources TEXT,
  UNIQUE(conversation_id,position)
 );
 CREATE INDEX IF NOT EXISTS chat_pairs_conversation_order
@@ -509,6 +511,7 @@ CREATE TABLE IF NOT EXISTS chore_completions (
  PRIMARY KEY(chore_id,user_id)
 );
 {GAMES_SCHEMA}
+{rss_digest.SCHEMA}
 """
 
 def get_db():
@@ -819,7 +822,7 @@ def initialize_database(db_path):
                 if column not in event_columns:
                     db.execute(f'ALTER TABLE events ADD COLUMN {column} {definition}')
             chat_pair_columns = {row[1] for row in db.execute('PRAGMA table_info(chat_pairs)')}
-            for column in ('submitted_at', 'completed_at'):
+            for column in ('submitted_at', 'completed_at', 'rss_sources'):
                 if column not in chat_pair_columns:
                     db.execute(f'ALTER TABLE chat_pairs ADD COLUMN {column} TEXT')
             db.execute('UPDATE chat_pairs SET submitted_at=created_at WHERE submitted_at IS NULL')
@@ -1287,7 +1290,7 @@ def create_app(test_config=None):
     system_monitor = {'cpu_counters': None, 'lock': threading.Lock()}
     app.extensions['homehub_system_monitor'] = system_monitor
     maintenance = threading.Condition()
-    request_state = {'active': 0, 'restoring': False}
+    request_state = {'active': 0, 'restoring': False, 'restore_epoch': 0}
 
     def chat_provider(kind, endpoint):
         if kind == 'remote_ollama':
@@ -1308,14 +1311,14 @@ def create_app(test_config=None):
             g.app_db_path = str(db_path)
             db = get_db()
             conversation = db.execute(
-                'SELECT id,owner_user_id,title FROM chat_conversations WHERE id=? AND owner_user_id=?',
-                (job['conversation_id'], job['owner_id']),
+                'SELECT id,owner_user_id,title FROM chat_conversations '
+                'WHERE id=? AND owner_user_id=? AND created_at=?', job['chat_key'],
             ).fetchone()
             if conversation is None:
                 raise ChatProviderError('This chat was deleted before the request completed.')
             pair_limit = job['pair_limit']
             prior_pairs = db.execute(
-                'SELECT prompt,response FROM chat_pairs WHERE conversation_id=? '
+                'SELECT prompt,response FROM chat_pairs WHERE conversation_id=? AND rss_sources IS NULL '
                 'ORDER BY position DESC,id DESC LIMIT ?',
                 (conversation['id'], pair_limit),
             ).fetchall()
@@ -1329,7 +1332,16 @@ def create_app(test_config=None):
                                  {'role': 'assistant', 'content': pair['response']}))
             messages.append({'role': 'user', 'content': job['prompt']})
             completion = app.config.get('CHAT_COMPLETION')
+            rss_sources = None
             provider = chat_provider(job.get('provider', 'local_ollama'), job.get('endpoint', ''))
+            queue = app.extensions['homehub_chat_queue']
+
+            def on_chunk(text):
+                queue.update_partial(job['id'], text)
+
+            def on_phase(phase):
+                queue.update_phase(job['id'], phase)
+
             if data_tools_enabled:
                 data_tools = ChatDataTools(db_path, job['owner_id'])
                 tool_completion = app.config.get('CHAT_COMPLETION_WITH_TOOLS')
@@ -1347,8 +1359,7 @@ def create_app(test_config=None):
                             job['model'], messages,
                             tool_definitions if tool_calls_used < limits.CHAT_TOOL_CALLS_PER_REQUEST_MAXIMUM
                             else None,
-                            on_chunk=lambda text: app.extensions['homehub_chat_queue'].update_partial(
-                                job['id'], text),
+                            on_chunk=on_chunk, on_phase=on_phase,
                         )
                     if isinstance(tool_response, str):
                         tool_response = {'content': tool_response, 'tool_calls': []}
@@ -1362,6 +1373,29 @@ def create_app(test_config=None):
                         break
                     if tool_calls_used >= limits.CHAT_TOOL_CALLS_PER_REQUEST_MAXIMUM:
                         raise ChatProviderError('The model exceeded the Chat tool-call limit.')
+                    on_phase('working')
+                    functions = [call.get('function') for call in calls if isinstance(call, dict)]
+                    rss_call = next((function for function in functions if isinstance(function, dict)
+                                     and function.get('name') == RSS_SUMMARY_TOOL), None)
+                    if rss_call is not None:
+                        arguments = rss_call.get('arguments', {})
+                        try:
+                            if isinstance(arguments, str):
+                                arguments = json.loads(arguments)
+                            articles = data_tools.call(RSS_SUMMARY_TOOL, arguments)
+                        except ValueError as exc:
+                            raise ChatProviderError('Chat could not read cached RSS articles.') from exc
+                        rss_sources, summary_messages = rss_summary_input(articles)
+                        # Do not give feed content to the tool-enabled conversation.
+                        if not articles:
+                            response = 'No cached RSS articles are available to summarize.'
+                        elif completion is not None:
+                            response = completion(job['model'], summary_messages)
+                        else:
+                            response = provider.complete(
+                                job['model'], summary_messages, on_chunk=on_chunk, on_phase=on_phase,
+                            )
+                        break
                     assistant_message = dict(tool_response)
                     assistant_message['role'] = 'assistant'
                     messages.append(assistant_message)
@@ -1396,17 +1430,17 @@ def create_app(test_config=None):
                 else:
                     response = provider.complete(
                         job['model'], messages,
-                        on_chunk=lambda text: app.extensions['homehub_chat_queue'].update_partial(
-                            job['id'], text),
+                        on_chunk=on_chunk, on_phase=on_phase,
                     )
             if not isinstance(response, str) or not response.strip():
                 raise ChatProviderError('The model returned an empty response.')
             response = response.strip()
             db = get_db()
             with db:
+                db.execute('BEGIN IMMEDIATE')
                 conversation = db.execute(
-                    'SELECT id,title FROM chat_conversations WHERE id=? AND owner_user_id=?',
-                    (job['conversation_id'], job['owner_id']),
+                    'SELECT id,title FROM chat_conversations '
+                    'WHERE id=? AND owner_user_id=? AND created_at=?', job['chat_key'],
                 ).fetchone()
                 if conversation is None:
                     raise ChatProviderError('This chat was deleted before the response was saved.')
@@ -1428,10 +1462,11 @@ def create_app(test_config=None):
                 ).fetchone()[0]
                 completed_at = datetime.now(timezone.utc).isoformat()
                 db.execute(
-                    'INSERT INTO chat_pairs(conversation_id,position,prompt,response,model,created_at,submitted_at,completed_at) '
-                    'VALUES(?,?,?,?,?,?,?,?)',
+                    'INSERT INTO chat_pairs(conversation_id,position,prompt,response,model,'
+                    'created_at,submitted_at,completed_at,rss_sources) VALUES(?,?,?,?,?,?,?,?,?)',
                     (conversation['id'], position, job['prompt'], response, job['model'],
-                     completed_at, job['submitted_at'], completed_at),
+                     completed_at, job['submitted_at'], completed_at,
+                     json.dumps(rss_sources) if rss_sources is not None else None),
                 )
                 title = conversation['title']
                 if title == 'New chat':
@@ -1440,7 +1475,104 @@ def create_app(test_config=None):
                            (title, completed_at, conversation['id']))
             return True
 
-    app.extensions['homehub_chat_queue'] = ChatRequestQueue(process_chat_job)
+    chat_queue = ChatRequestQueue(process_chat_job)
+    app.extensions['homehub_chat_queue'] = chat_queue
+
+    class DigestInterrupted(Exception):
+        pass
+
+    @contextmanager
+    def digest_database(epoch):
+        # Serialize short DB operations with restore, but never hold the lock
+        # (or a database connection) while waiting for the model.
+        with maintenance:
+            if request_state['restoring'] or epoch != request_state['restore_epoch']:
+                raise DigestInterrupted
+            with app.app_context():
+                g.app_db_path = str(db_path)
+                db = get_db()
+                with db:
+                    yield db
+
+    def digest_now():
+        clock = app.config.get('RSS_DIGEST_CLOCK')
+        return clock() if clock else datetime.now(timezone.utc)
+
+    def current_schedules(db, instant):
+        model = setting_text(db, 'chat_model')
+        if not model or not setting(db, 'chat_enabled', limits.CHAT_ENABLED_DEFAULT):
+            return []
+        return rss_digest.due_schedules(db, instant, setting_text(db, 'weather_timezone'))
+
+    def run_user_digest(epoch, instant, schedule):
+        user_id = schedule['user_id']
+        cutoff = rss_digest.utc_stamp(instant)
+        with digest_database(epoch) as db:
+            db.execute('BEGIN IMMEDIATE')
+            if schedule not in current_schedules(db, instant):
+                return
+            lower, lower_id = rss_digest.digest_window(db, schedule)
+            articles = rss_digest.private_articles(db, user_id, lower, lower_id, cutoff)
+            model = setting_text(db, 'chat_model')
+            provider_kind = setting_text(db, 'chat_provider', 'local_ollama')
+            endpoint = setting_text(db, 'chat_endpoint')
+        sections = []
+        if articles:
+            provider = chat_provider(provider_kind, endpoint)
+            completion = app.config.get('CHAT_COMPLETION')
+
+            def complete(messages):
+                with digest_database(epoch) as db:
+                    if (schedule not in current_schedules(db, instant)
+                            or articles != rss_digest.private_articles(db, user_id, lower, lower_id, cutoff)):
+                        raise ValueError('The digest snapshot is no longer available.')
+                if completion is not None:
+                    return completion(model, messages)
+                return provider.complete(model, messages)
+
+            sections = rss_digest.summarize_articles(articles[:rss_digest.MAX_ARTICLES], complete)
+        with digest_database(epoch) as db:
+            db.execute('BEGIN IMMEDIATE')
+            if schedule not in current_schedules(db, instant):
+                return
+            if articles != rss_digest.private_articles(db, user_id, lower, lower_id, cutoff):
+                # Feed membership or the visible snapshot changed during generation.
+                return
+            rss_digest.save_digest(db, schedule, articles, sections, model, cutoff)
+
+    digest_retry_after = {}
+
+    def digest_tick(instant=None):
+        instant = instant if instant is not None else digest_now()
+        if chat_queue.digest_pending():
+            return
+        with maintenance:
+            epoch = request_state['restore_epoch']
+        try:
+            with digest_database(epoch) as db:
+                due = current_schedules(db, instant)
+        except DigestInterrupted:
+            return
+        for user_id in list(digest_retry_after):
+            if digest_retry_after[user_id] <= instant:
+                del digest_retry_after[user_id]
+        due = [schedule for schedule in due if schedule['user_id'] not in digest_retry_after]
+        if not due:
+            return
+
+        def run_batch():
+            for schedule in due:
+                try:
+                    run_user_digest(epoch, instant, schedule)
+                except DigestInterrupted:
+                    return
+                except Exception:
+                    digest_retry_after[schedule['user_id']] = max(instant, digest_now()) + timedelta(minutes=10)
+                    app.logger.warning('Scheduled RSS digest failed; it can retry after ten minutes.')
+
+        chat_queue.schedule_digest(run_batch)
+
+    app.extensions['homehub_rss_digest_tick'] = digest_tick
 
     @app.before_request
     def enter_request():
@@ -1455,6 +1587,7 @@ def create_app(test_config=None):
             if request_state['restoring']:
                 abort(HTTPStatus.CONFLICT, description='Another restore is already in progress.')
             request_state['restoring'] = True
+            request_state['restore_epoch'] += 1
             while request_state['active'] > 1:
                 maintenance.wait()
 
@@ -2563,9 +2696,27 @@ def create_app(test_config=None):
             abort(HTTPStatus.NOT_FOUND)
         return conversation
 
-    def render_chat_shell(conversation=None):
+    def chat_key(conversation):
+        # SQLite can assign a deleted chat's ID to a new conversation.
+        return (conversation['id'], conversation['owner_user_id'], conversation['created_at'])
+
+    def render_chat_shell(conversation=None, *, show_digests=False):
         db = get_db()
         owner_id = conversation['owner_user_id'] if conversation else g.user['id']
+        latest_request = None
+        if conversation and owner_id == g.user['id']:
+            latest_request = app.extensions['homehub_chat_queue'].latest_for_chat(chat_key(conversation))
+        digest_settings = None
+        digests = []
+        can_schedule_digest = False
+        if show_digests:
+            can_schedule_digest = rss_digest.has_private_feeds(db, owner_id)
+            digest_settings = db.execute('SELECT * FROM rss_digest_settings WHERE user_id=?',
+                                         (owner_id,)).fetchone()
+            digests = [dict(row, sections=json.loads(row['sections'])) for row in db.execute(
+                'SELECT * FROM rss_digests WHERE user_id=? ORDER BY local_date DESC',
+                (owner_id,),
+            )]
         conversations = db.execute(
             'SELECT c.id,c.title,c.is_pinned,c.created_at,c.updated_at,'
             '(SELECT COUNT(*) FROM chat_pairs p WHERE p.conversation_id=c.id) AS pair_count '
@@ -2578,13 +2729,19 @@ def create_app(test_config=None):
         pair_limit = setting(db, 'chat_pairs_per_chat',
                              limits.CHAT_PAIRS_PER_CHAT_DEFAULT)
         if conversation:
-            pairs = db.execute(
-                'SELECT prompt,response,model,created_at,submitted_at,completed_at FROM chat_pairs '
+            pairs = [dict(pair) for pair in db.execute(
+                'SELECT prompt,response,model,created_at,submitted_at,completed_at,rss_sources FROM chat_pairs '
                 'WHERE conversation_id=? ORDER BY position,id', (conversation['id'],),
-            ).fetchall()
-        return render_template(
+            )]
+            for pair in pairs:
+                if pair['rss_sources'] is not None:
+                    pair['rss_sources'] = json.loads(pair['rss_sources'])
+        response = make_response(render_template(
             'chat.html', conversations=conversations, conversation=conversation,
-            pairs=pairs, pair_limit=pair_limit,
+            pairs=pairs, pair_limit=pair_limit, latest_request=latest_request,
+            show_digests=show_digests, digest_settings=digest_settings, digests=digests,
+            can_schedule_digest=can_schedule_digest, digest_pending=chat_queue.digest_pending(),
+            digest_default_time=rss_digest.DEFAULT_TIME,
             chat_enabled=setting(db, 'chat_enabled', limits.CHAT_ENABLED_DEFAULT),
             confirm_pair_drop=bool(conversation and len(pairs) >= pair_limit),
             prompt_maximum=limits.CHAT_PROMPT_MAXIMUM,
@@ -2592,7 +2749,9 @@ def create_app(test_config=None):
             pinned_maximum=limits.CHAT_PINNED_MAXIMUM,
             chat_model_location=('Local model' if setting_text(db, 'chat_provider', 'local_ollama')
                                  == 'local_ollama' else 'Remote model'),
-        )
+        ))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
 
     @app.get('/chat')
     @login_required
@@ -2605,7 +2764,35 @@ def create_app(test_config=None):
             'ORDER BY c.is_pinned DESC,c.updated_at DESC,c.id DESC LIMIT 1',
             (g.user['id'],),
         ).fetchone()
-        return render_chat_shell(conversation)
+        return render_chat_shell(conversation, show_digests=True)
+
+    @app.post('/chat/digest-settings')
+    @login_required
+    def update_digest_settings():
+        require_chat_user()
+        db = get_db()
+        enabled = request.form.get('enabled') == '1'
+        local_time = request.form.get('time', '')
+        window = request.form.get('window', '')
+        if not re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', local_time) \
+                or window not in ('since_last', 'today'):
+            abort(HTTPStatus.BAD_REQUEST, description='Choose a valid digest time and article window.')
+        user_id = g.user['id']
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            if enabled and not rss_digest.has_private_feeds(db, user_id):
+                abort(HTTPStatus.BAD_REQUEST, description='Add a private RSS feed before enabling digests.')
+            db.execute(
+                'INSERT INTO rss_digest_settings(user_id,enabled_since,local_time,window,revision) '
+                'VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET '
+                'enabled_since=CASE WHEN excluded.enabled_since IS NULL THEN NULL '
+                'ELSE COALESCE(rss_digest_settings.enabled_since,excluded.enabled_since) END, '
+                'local_time=excluded.local_time,window=excluded.window,revision=excluded.revision',
+                (user_id, rss_digest.utc_stamp(digest_now()) if enabled else None,
+                 local_time, window, secrets.token_urlsafe(18)),
+            )
+        flash('RSS digest settings saved.')
+        return redirect(url_for('chat_page') + '#rss-digests')
 
     @app.post('/chat/new')
     @login_required
@@ -2669,6 +2856,7 @@ def create_app(test_config=None):
             'id': job_id,
             'owner_id': g.user['id'],
             'conversation_id': conversation_id,
+            'chat_key': chat_key(conversation),
             'model': model,
             'provider': setting_text(db, 'chat_provider', 'local_ollama'),
             'endpoint': setting_text(db, 'chat_endpoint'),
@@ -2686,16 +2874,21 @@ def create_app(test_config=None):
                 max_waiting=setting(db, 'chat_max_queue_depth',
                                     limits.CHAT_MAX_QUEUE_DEPTH_DEFAULT),
             )
+        except ChatAlreadyPending as exc:
+            if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+                return jsonify(request_id=str(exc)), HTTPStatus.CONFLICT
+            return redirect(url_for('view_chat', conversation_id=conversation_id))
         except ChatQueueFull:
-            message = 'The Chat waiting queue is full. Try again shortly.'
+            message = ('One message can wait while RSS digests run. Try again after it starts.'
+                       if chat_queue.digest_pending()
+                       else 'The Chat waiting queue is full. Try again shortly.')
             if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
                 return jsonify(error=message), HTTPStatus.TOO_MANY_REQUESTS
             abort(HTTPStatus.TOO_MANY_REQUESTS,
                   description=message)
         if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
             return jsonify(request_id=job_id, status='queued'), HTTPStatus.ACCEPTED
-        return redirect(url_for('view_chat', conversation_id=conversation_id,
-                                request_id=job_id))
+        return redirect(url_for('view_chat', conversation_id=conversation_id))
 
     @app.get('/chat/requests/<request_id>')
     @login_required
@@ -2705,9 +2898,16 @@ def create_app(test_config=None):
         if (status is None or (status['owner_id'] != g.user['id']
                                and g.user['role'] != 'admin')):
             abort(HTTPStatus.NOT_FOUND)
-        return jsonify(status=status['status'], queue_position=status['queue_position'],
-                       error=status['error'], conversation_id=status['conversation_id'],
-                       partial_text=status['partial_text'])
+        conversation = load_chat(status['conversation_id'])
+        if chat_key(conversation) != status['chat_key']:
+            abort(HTTPStatus.NOT_FOUND)
+        data = {key: status[key] for key in ('status', 'queue_position', 'error',
+                                            'conversation_id', 'partial_text', 'working_phase')}
+        if status['waiting_for_digest']:
+            data['waiting_for_digest'] = True
+        response = jsonify(data)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
 
     @app.post('/chat/<int:conversation_id>/pin')
     @login_required
@@ -4260,7 +4460,21 @@ def main():
     from waitress import serve
     app=create_app()
     host=os.environ.get('HOMEHUB_BIND', limits.APP_DEFAULT_HOST)
-    serve(app,host=host,port=int(os.environ.get('HOMEHUB_PORT', str(limits.APP_DEFAULT_PORT))),threads=2)
+    stop = threading.Event()
+
+    def schedule_digests():
+        while not stop.is_set():
+            try:
+                app.extensions['homehub_rss_digest_tick']()
+            except sqlite3.Error:
+                app.logger.warning('Could not check scheduled RSS digests.')
+            stop.wait(60)
+
+    threading.Thread(target=schedule_digests, name='homehub-rss-digest-clock', daemon=True).start()
+    try:
+        serve(app,host=host,port=int(os.environ.get('HOMEHUB_PORT', str(limits.APP_DEFAULT_PORT))),threads=2)
+    finally:
+        stop.set()
 
 if __name__=='__main__':
     main()

@@ -117,9 +117,9 @@ def set_article_state(db, user_id, article_id, *, is_read=None,
     )
 
 
-def articles_for_user(db, user_id):
+def articles_for_user(db, user_id, *, recent_limit=None):
     """List household and owned personal articles with isolated state."""
-    articles = [dict(row) for row in db.execute(
+    query = (
         'SELECT a.id,a.feed_id,a.title,a.url,a.summary,a.published,a.first_seen_at,'
         'f.title AS feed_title,f.scope,COALESCE(s.is_read,0) AS is_read,'
         'COALESCE(s.is_favorite,0) AS is_favorite '
@@ -127,9 +127,14 @@ def articles_for_user(db, user_id):
         'LEFT JOIN rss_article_states s ON s.article_id=a.id AND s.user_id=? '
         'WHERE s.deleted_at IS NULL AND (f.scope="household" OR '
         '(f.scope="personal" AND f.owner_user_id=?)) '
-        'ORDER BY f.sort_order,f.id,a.first_seen_at DESC,a.id DESC',
-        (user_id, user_id),
-    ).fetchall()]
+    )
+    params = (user_id, user_id)
+    if recent_limit is None:
+        query += 'ORDER BY f.sort_order,f.id,a.first_seen_at DESC,a.id DESC'
+    else:
+        query += 'ORDER BY a.first_seen_at DESC,a.id DESC LIMIT ?'
+        params += (recent_limit,)
+    articles = [dict(row) for row in db.execute(query, params)]
     for article in articles:
         article['is_read'] = bool(article['is_read'])
         article['is_favorite'] = bool(article['is_favorite'])

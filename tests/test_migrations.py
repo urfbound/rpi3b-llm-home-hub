@@ -447,6 +447,52 @@ def test_v15_upgrade_adds_chat_storage_without_losing_household_data(tmp_path):
                           "AND name='chat_conversations'").fetchone() is None
 
 
+def test_v23_upgrade_adds_private_digest_tables(tmp_path):
+    path = tmp_path / 'v23.sqlite3'
+    create_app(config(path))
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO users(username,password_hash,role) VALUES('owner','hash','user')")
+        db.execute('DROP TABLE IF EXISTS rss_digests')
+        db.execute('DROP TABLE IF EXISTS rss_digest_settings')
+        db.execute('PRAGMA user_version=23')
+
+    create_app(config(path))
+
+    with sqlite3.connect(path) as db:
+        assert db.execute('PRAGMA user_version').fetchone() == (LATEST_SCHEMA_VERSION,)
+        assert db.execute('SELECT username FROM users').fetchone() == ('owner',)
+        assert db.execute('SELECT COUNT(*) FROM rss_digest_settings').fetchone() == (0,)
+        assert db.execute('SELECT COUNT(*) FROM rss_digests').fetchone() == (0,)
+    assert len(list(tmp_path.glob('v23.pre-v*-*.sqlite3'))) == 1
+
+
+def test_v22_upgrade_preserves_conversation_pairs(tmp_path):
+    path = tmp_path / 'v22.sqlite3'
+    create_app(config(path))
+    with sqlite3.connect(path) as db:
+        columns = {row[1] for row in db.execute('PRAGMA table_info(chat_pairs)')}
+        if 'rss_sources' in columns:
+            db.execute('ALTER TABLE chat_pairs DROP COLUMN rss_sources')
+        db.execute("INSERT INTO users(username,password_hash,role) VALUES('owner','hash','user')")
+        db.execute(
+            "INSERT INTO chat_conversations(owner_user_id,created_at,updated_at) VALUES(1,'now','now')"
+        )
+        db.execute(
+            "INSERT INTO chat_pairs(conversation_id,position,prompt,response,model,created_at) "
+            "VALUES(1,0,'Question','Answer','model','now')"
+        )
+        db.execute('PRAGMA user_version=22')
+
+    create_app(config(path))
+
+    with sqlite3.connect(path) as db:
+        assert db.execute('PRAGMA user_version').fetchone()[0] > 22
+        assert db.execute('SELECT prompt,response,rss_sources FROM chat_pairs').fetchone() == (
+            'Question', 'Answer', None,
+        )
+    assert len(list(tmp_path.glob('v22.pre-v*-*.sqlite3'))) == 1
+
+
 def test_v20_upgrade_adds_contacts_and_sticky_notes_without_losing_users(tmp_path):
     path = tmp_path / 'v20.sqlite3'
     create_app(config(path))
