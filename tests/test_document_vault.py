@@ -1,5 +1,6 @@
 from http import HTTPStatus
 from io import BytesIO
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 import sqlite3
@@ -74,7 +75,119 @@ def test_vault_rejects_invalid_files_and_household_uploads(app):
                               ('invalid.pdf', b'<html>not a PDF</html>'),
                               ('invalid.txt', b'a\x00b')]:
         assert upload(alice, filename, payload).status_code == HTTPStatus.BAD_REQUEST
-    assert upload(alice, 'manual.pdf', b'%PDF-1.7\ncontent', index='1').status_code == HTTPStatus.BAD_REQUEST
+    assert upload(alice, 'manual.pdf', text_pdf('Filter'), index='1', chat='1').status_code == HTTPStatus.BAD_REQUEST
+
+
+def text_pdf(*pages):
+    """Build a small, real PDF with one text stream per page."""
+    refs = [4 + index * 2 for index in range(len(pages))]
+    objects = [
+        b'<< /Type /Catalog /Pages 2 0 R >>',
+        f'<< /Type /Pages /Count {len(pages)} /Kids [{" ".join(f"{ref} 0 R" for ref in refs)}] >>'.encode(),
+        b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ]
+    for ref, page in zip(refs, pages):
+        stream = f'BT /F1 12 Tf 50 700 Td ({page}) Tj ET'.encode()
+        objects.extend([
+            f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {ref + 1} 0 R >>'.encode(),
+            f'<< /Length {len(stream)} >>\nstream\n'.encode() + stream + b'\nendstream',
+        ])
+    data = b'%PDF-1.4\n'
+    offsets = [0]
+    for index, obj in enumerate(objects, 1):
+        offsets.append(len(data))
+        data += f'{index} 0 obj\n'.encode() + obj + b'\nendobj\n'
+    xref = len(data)
+    data += f'xref\n0 {len(offsets)}\n0000000000 65535 f \n'.encode()
+    data += b''.join(f'{offset:010d} 00000 n \n'.encode() for offset in offsets[1:])
+    return data + f'trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode()
+
+
+def index_next_pdf(app):
+    result = app.test_cli_runner().invoke(args=['index-documents'])
+    assert result.exit_code == 0, result.output
+
+
+def test_pdf_search_is_opt_in_page_cited_and_revocable(app):
+    alice = sign_in(app, 'alice', 'alice chat password')
+    bob = sign_in(app, 'bob', 'bob chat password')
+    admin = sign_in(app, 'admin', 'admin chat password')
+    assert upload(alice, 'manual.pdf', text_pdf('Safety information', 'Furnace takes a 16x25 filter'),
+                  index='1').status_code == HTTPStatus.FOUND
+    identity = doc_id(alice)
+    search = '/documents?q=furnace+filter'
+    assert b'manual.pdf' not in alice.get(search).data
+    index_next_pdf(app)
+    page = alice.get(search)
+    assert b'manual.pdf' in page.data and b'Page 2' in page.data and b'16x25' in page.data
+    assert b'16x25' not in bob.get(search).data and b'16x25' not in admin.get(search).data
+    for options in ({'visibility': 'shared', 'index': '1'}, {'visibility': 'shared'}):
+        assert alice.post(f'/documents/{identity}/settings', data={
+            '_csrf': csrf(alice), **options,
+        }).status_code == HTTPStatus.FOUND
+        assert (b'16x25' in bob.get(search).data) == ('index' in options)
+
+
+def test_pdf_without_text_keeps_original_and_reports_status(app):
+    alice = sign_in(app, 'alice', 'alice chat password')
+    pdf = text_pdf('')
+    assert upload(alice, 'scan.pdf', pdf, index='1').status_code == HTTPStatus.FOUND
+    identity = doc_id(alice)
+    index_next_pdf(app)
+    assert b'No extractable text' in alice.get('/documents').data
+    assert alice.get(f'/documents/{identity}/download').data == pdf
+
+
+def test_revoking_pdf_indexing_while_worker_runs_discards_the_result(app, monkeypatch):
+    from homehub import document_vault
+
+    alice = sign_in(app, 'alice', 'alice chat password')
+    assert upload(alice, 'manual.pdf', text_pdf('Furnace filter 16x25'), index='1').status_code == HTTPStatus.FOUND
+    identity = doc_id(alice)
+    run = document_vault.subprocess.run
+
+    def revoke_then_extract(*args, **kwargs):
+        def revoke():
+            assert alice.post(f'/documents/{identity}/settings', data={
+                '_csrf': csrf(alice), 'visibility': 'private',
+            }).status_code == HTTPStatus.FOUND
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            executor.submit(revoke).result()
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(document_vault.subprocess, 'run', revoke_then_extract)
+    index_next_pdf(app)
+    assert b'manual.pdf' not in alice.get('/documents?q=16x25').data
+
+
+def test_text_search_finds_terms_within_a_passage(app):
+    alice = sign_in(app, 'alice', 'alice chat password')
+    assert upload(alice, 'purchase.txt', b'Return eligible within 30 days of purchase.', index='1').status_code == HTTPStatus.FOUND
+    assert b'30 days' in alice.get('/documents?q=return+purchase').data
+    assert alice.get('/documents?q=%22%29+OR+%2A').status_code == HTTPStatus.OK
+
+
+def test_v26_indexed_text_remains_searchable_after_upgrade(app):
+    from homehub.app import initialize_database
+
+    alice = sign_in(app, 'alice', 'alice chat password')
+    assert upload(alice, 'legacy.txt', b'Warranty lasts two years from purchase.',
+                  index='1', chat='1').status_code == HTTPStatus.FOUND
+    path = Path(app.config['DATABASE'])
+    with sqlite3.connect(path) as db:
+        db.executescript('''
+            DROP TRIGGER IF EXISTS vault_passage_insert;
+            DROP TRIGGER IF EXISTS vault_passage_delete;
+            DROP TABLE IF EXISTS vault_passage_search;
+            DROP TABLE IF EXISTS vault_passages;
+            PRAGMA user_version=26;
+        ''')
+        if 'pdf_index_state' in {row[1] for row in db.execute('PRAGMA table_info(vault_documents)')}:
+            db.execute('ALTER TABLE vault_documents DROP COLUMN pdf_index_state')
+    initialize_database(path)
+    assert b'two years' in alice.get('/documents?q=warranty+purchase').data
+    assert b'checked> Allow Chat' in alice.get('/documents').data
 
 
 def test_vault_quota_and_verified_backup(app, monkeypatch, tmp_path):

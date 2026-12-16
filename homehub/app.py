@@ -847,6 +847,8 @@ def initialize_database(db_path):
                 default_list_id = default_list[0]
             db.execute('UPDATE shopping_items SET list_id=? WHERE list_id IS NULL',
                        (default_list_id,))
+            if 'pdf_index_state' not in {row[1] for row in db.execute('PRAGMA table_info(vault_documents)')}:
+                document_vault.upgrade_passages(db)
             if db.execute('PRAGMA foreign_key_check').fetchone():
                 raise RuntimeError('Database relationships failed verification')
             db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
@@ -3070,7 +3072,7 @@ def create_app(test_config=None):
         if len(query) > 80:
             abort(HTTPStatus.BAD_REQUEST, description='Search text must be at most 80 characters.')
         response = make_response(render_template(
-            'documents.html', documents=document_vault.visible_documents(get_db(), g.user['id'], query),
+            'documents.html', documents=document_vault.search_documents(get_db(), g.user['id'], query),
             query=query,
         ))
         response.headers['Cache-Control'] = 'no-store'
@@ -3085,16 +3087,18 @@ def create_app(test_config=None):
         db = get_db()
         try:
             filename, media_type, content = document_vault.validate_upload(uploaded)
-            visibility, index, chat_enabled = document_vault.options(request.form, media_type, content)
+            visibility, index, chat_enabled, index_pdf = document_vault.options(request.form, media_type, content)
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 document_vault.ensure_quota(db, g.user['id'], len(content))
-                db.execute(
+                inserted = db.execute(
                     'INSERT INTO vault_documents(revision,owner_id,filename,visibility,media_type,'
-                    'size,content,indexed_text,chat_enabled) VALUES(?,?,?,?,?,?,?,?,?)',
+                    'size,content,indexed_text,chat_enabled,pdf_index_state) VALUES(?,?,?,?,?,?,?,?,?,?)',
                     (secrets.token_urlsafe(18), g.user['id'], filename, visibility, media_type,
-                     len(content), content, index, chat_enabled),
+                     len(content), content, index, chat_enabled, 'queued' if index_pdf else None),
                 )
+                if index:
+                    document_vault.add_passages(db, inserted.lastrowid, [(None, index)])
         except document_vault.VaultFull as exc:
             abort(HTTPStatus.CONFLICT, description=str(exc))
         except document_vault.VaultError as exc:
@@ -3124,11 +3128,20 @@ def create_app(test_config=None):
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 row = owned_document(db, document_id)
-                visibility, index, chat_enabled = document_vault.options(request.form, row['media_type'], row['content'])
+                visibility, index, chat_enabled, index_pdf = document_vault.options(
+                    request.form, row['media_type'], row['content'])
+                pdf_state = row['pdf_index_state'] if index_pdf else None
+                if index_pdf and pdf_state not in ('ready', 'no_text'):
+                    pdf_state = 'queued'
                 db.execute(
-                    'UPDATE vault_documents SET revision=?,visibility=?,indexed_text=?,chat_enabled=? WHERE id=?',
-                    (secrets.token_urlsafe(18), visibility, index, chat_enabled, document_id),
+                    'UPDATE vault_documents SET revision=?,visibility=?,indexed_text=?,chat_enabled=?,'
+                    'pdf_index_state=? WHERE id=?',
+                    (secrets.token_urlsafe(18), visibility, index, chat_enabled, pdf_state, document_id),
                 )
+                if pdf_state != 'ready':
+                    db.execute('DELETE FROM vault_passages WHERE document_id=?', (document_id,))
+                    if index:
+                        document_vault.add_passages(db, document_id, [(None, index)])
         except document_vault.VaultError as exc:
             abort(HTTPStatus.BAD_REQUEST, description=str(exc))
         return redirect(url_for('documents_page'))
@@ -4721,6 +4734,13 @@ def create_app(test_config=None):
             lines.append('END:VEVENT')
         lines.append('END:VCALENDAR')
         return Response('\r\n'.join(lines)+'\r\n',mimetype='text/calendar',headers={'Content-Disposition':'attachment; filename="homehub.ics"'})
+
+    @app.cli.command('index-documents')
+    def index_documents():
+        """Process one opted-in PDF from the local document vault."""
+        g.app_db_path = str(db_path)
+        state = document_vault.index_next_pdf(get_db())
+        click.echo(f'PDF indexing: {state}.' if state else 'No PDF waiting for indexing.')
 
     @app.cli.command('create-admin')
     @click.option('--username', 'provided_username', default=None)

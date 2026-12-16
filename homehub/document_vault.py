@@ -1,7 +1,10 @@
 """Bounded document storage and scoped, optional text indexing."""
 
 from pathlib import PurePath
+import json
 import re
+import subprocess
+import sys
 
 from werkzeug.utils import secure_filename
 
@@ -26,6 +29,16 @@ CREATE TABLE IF NOT EXISTS vault_documents (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS vault_owner ON vault_documents(owner_id,id);
+CREATE TABLE IF NOT EXISTS vault_passages (
+    id INTEGER PRIMARY KEY,
+    document_id INTEGER NOT NULL REFERENCES vault_documents(id) ON DELETE CASCADE,
+    page INTEGER,
+    text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS vault_passages_document ON vault_passages(document_id);
+CREATE VIRTUAL TABLE IF NOT EXISTS vault_passage_search USING fts5(
+    text, content='vault_passages', content_rowid='id'
+);
 """
 
 
@@ -62,12 +75,60 @@ def options(form, media_type, content):
     visibility = form.get('visibility', 'private')
     indexed = form.get('index') == '1'
     chat_enabled = form.get('chat') == '1'
-    if visibility not in ('private', 'shared') or (indexed and media_type != 'text/plain'):
-        raise VaultError('Only UTF-8 text documents can be indexed.')
-    if chat_enabled and not indexed:
-        raise VaultError('Enable text indexing before allowing Chat access.')
-    text = content[:INDEX_LIMIT].decode('utf-8-sig', errors='ignore') if indexed else None
-    return visibility, text, int(chat_enabled)
+    if visibility not in ('private', 'shared'):
+        raise VaultError('Choose who can access the document.')
+    if chat_enabled and (not indexed or media_type != 'text/plain'):
+        raise VaultError('Chat access requires an indexed UTF-8 text file.')
+    text = None
+    if indexed and media_type == 'text/plain':
+        text = content[:INDEX_LIMIT].decode('utf-8-sig', errors='ignore')
+    return visibility, text, int(chat_enabled), indexed and media_type == 'application/pdf'
+
+
+def add_passages(db, document_id, pages):
+    for page, text in pages:
+        words = text.split()
+        for start in range(0, len(words), 100):
+            db.execute('INSERT INTO vault_passages(document_id,page,text) VALUES(?,?,?)',
+                       (document_id, page, ' '.join(words[start:start + 120])))
+
+
+def upgrade_passages(db):
+    db.execute("ALTER TABLE vault_documents ADD COLUMN pdf_index_state TEXT "
+               "CHECK(pdf_index_state IN ('queued','ready','no_text','failed'))")
+    db.execute('''CREATE TRIGGER vault_passage_insert AFTER INSERT ON vault_passages BEGIN
+        INSERT INTO vault_passage_search(rowid,text) VALUES(new.id,new.text);
+    END''')
+    db.execute('''CREATE TRIGGER vault_passage_delete AFTER DELETE ON vault_passages BEGIN
+        INSERT INTO vault_passage_search(vault_passage_search,rowid,text) VALUES('delete',old.id,old.text);
+    END''')
+    for document_id, text in db.execute('SELECT id,indexed_text FROM vault_documents WHERE indexed_text IS NOT NULL'):
+        add_passages(db, document_id, [(None, text)])
+
+
+def index_next_pdf(db):
+    row = db.execute("SELECT id,revision,content FROM vault_documents WHERE pdf_index_state='queued' "
+                     'ORDER BY id LIMIT 1').fetchone()
+    if row is None:
+        return None
+    try:
+        process = subprocess.run(
+            [sys.executable, '-m', 'homehub.pdf_text'], input=row['content'],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20, check=True,
+        )
+        pages = json.loads(process.stdout)
+        state = 'ready' if pages else 'no_text'
+    except (subprocess.SubprocessError, OSError, ValueError):
+        pages, state = [], 'failed'
+    with db:
+        updated = db.execute(
+            "UPDATE vault_documents SET pdf_index_state=? WHERE id=? AND revision=? AND pdf_index_state='queued'",
+            (state, row['id'], row['revision']),
+        )
+        if updated.rowcount:
+            add_passages(db, row['id'], pages)
+            return state
+    return 'discarded'
 
 
 def ensure_quota(db, owner_id, size):
@@ -90,13 +151,35 @@ def visible_documents(db, user_id, query='', *, for_chat=False):
         params.extend((query, query))
     where = ' AND '.join(filters)
     fields = ('id,revision,owner_id,filename,visibility,media_type,size,'
-              'indexed_text IS NOT NULL AS indexed,chat_enabled')
+              'indexed_text IS NOT NULL AS indexed,chat_enabled,pdf_index_state')
     if for_chat:
         fields += ',indexed_text'
     return db.execute(
         f'SELECT {fields} FROM vault_documents WHERE {where} ORDER BY id DESC'
         + (' LIMIT 3' if for_chat else ''), params,
     ).fetchall()
+
+
+def search_documents(db, user_id, query):
+    documents = {doc['id']: dict(doc) for doc in visible_documents(db, user_id, query)}
+    terms = re.findall(r'[^\W_]+', query)
+    if not terms:
+        return list(documents.values())
+    matches = db.execute('''
+        SELECT d.id,d.owner_id,d.filename,d.visibility,d.media_type,d.size,d.chat_enabled,
+               d.pdf_index_state,d.indexed_text IS NOT NULL AS indexed,p.page,
+               substr(snippet(vault_passage_search,0,'','',' … ',24),1,500) AS excerpt
+          FROM vault_passage_search
+          JOIN vault_passages p ON p.id=vault_passage_search.rowid
+          JOIN vault_documents d ON d.id=p.document_id
+         WHERE vault_passage_search MATCH ? AND (d.owner_id=? OR d.visibility='shared')
+         ORDER BY rank, p.id
+    ''', (' AND '.join(f'"{term}"' for term in terms), user_id))
+    ranked = {}
+    for match in matches:
+        ranked.setdefault(match['id'], dict(match))
+    ranked.update((key, value) for key, value in documents.items() if key not in ranked)
+    return list(ranked.values())
 
 
 def chat_sources(db, user_id, query):
