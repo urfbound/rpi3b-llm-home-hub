@@ -2,6 +2,8 @@ import json
 import subprocess
 import sys
 
+import pytest
+
 
 def test_text_normalizes_money_and_keeps_purchase_conditions():
     text = (
@@ -60,3 +62,31 @@ def test_html_accepts_nested_cards_selected_by_class():
     )
     assert review == []
     assert [(row['price_cents'], row['qualifier']) for row in offers] == [(250, 'Limit 2')]
+
+
+def test_html_cli_selects_one_edition_from_a_shared_viewer():
+    html = (
+        '<section id="dec-10"><div><div class="card"><b class="name">Red Grapes</b>'
+        '<span class="price">$2.99/kg</span></div></div></section>'
+        '<section id="dec-17"><div><div class="card"><b class="name">Green Grapes</b>'
+        '<span class="price">$1.99/kg</span></div></div></section>'
+    )
+    command = [sys.executable, '-m', 'homehub.flyer_parser', '--format', 'html', '--row-tag', 'div',
+               '--row-class', 'card', '--title-class', 'name', '--price-class', 'price',
+               '--source', 'https://example.test/flyer', '--store', 'Test store',
+               '--from-date', '2026-12-17', '--to-date', '2026-12-24', '--edition-id', 'dec-17']
+    result = subprocess.run(command, input=html, encoding='utf-8', capture_output=True, check=True)
+    assert [row['title'] for row in json.loads(result.stdout)['offers']] == ['Green Grapes']
+
+
+@pytest.mark.parametrize('html', [
+    '<section id="wrong"></section>',
+    '<section id="edition"></section><section id="edition"></section>',
+    '<section id="edition"><div></div>',
+    '<script><section id="edition"></section></script>',
+])
+def test_html_edition_scope_rejects_missing_duplicate_or_unclosed_container(html):
+    from homehub.flyer_parser import parse_html
+
+    with pytest.raises(ValueError, match='edition container'):
+        parse_html(html, row_tag='li', title_class='name', price_class='price', edition_id='edition')

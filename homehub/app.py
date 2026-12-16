@@ -3271,8 +3271,9 @@ def create_app(test_config=None):
         if len(query) > 300:
             abort(HTTPStatus.BAD_REQUEST)
         today = household_today(db).isoformat()
-        active, expired = flyers.comparison(db, owner, query, today) if query else ({}, set())
-        best = flyers.best_prices(row for rows in active.values() for row in rows)
+        active, expired = flyers.comparison(db, owner, query, today, keywords=True) if query else ({}, set())
+        best = flyers.comparison_winners(active)
+        editions, catalog = flyers.tracked_editions(db, owner, today)
         digest = None
         recipe_prices = None
         if list_id:
@@ -3318,6 +3319,7 @@ def create_app(test_config=None):
             'flyers.html', stores=stores, query=query, active=active, expired=expired, best=best,
             shopping_lists=visible_lists(db, g.user, kind='shopping'), digest=digest,
             list_id=list_id, store_limit=flyers.STORE_LIMIT,
+            editions=editions, catalog=catalog, today=today,
             store_names={store['id']: store['name'] for store in stores},
             recipe_prices=recipe_prices, missing_recipes=missing_recipes,
         ))
@@ -3392,6 +3394,7 @@ def create_app(test_config=None):
         response = make_response(render_template(
             'flyers_review.html', store=store, edition=edition, rows=rows, offers=offers,
             excluded=len(review), review=review, token=f'{current}.{signature(current)}',
+            edition_status=flyers.edition_status(*edition[1:], household_today(db).isoformat()),
         ))
         response.headers['Cache-Control'] = 'no-store'
         return response

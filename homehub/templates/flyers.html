@@ -8,7 +8,7 @@
 <section class="panel">
   <h2>Compare an item</h2>
   <form method="get">
-    <label>Advertised item name <input name="q" value="{{ query }}" maxlength="300" required></label>
+    <label>Product keywords <input name="q" value="{{ query }}" placeholder="e.g. seedless grapes" maxlength="300" required></label>
     <button>Compare</button>
   </form>
   {% if query %}
@@ -17,7 +17,7 @@
     <li><strong>{{ store.name }}</strong>
       {% if store.id in active %}
       <ul>{% for offer in active[store.id] %}
-      <li>{{ offer_line(offer) }}{% if offer.id in best %} · Lowest comparable unit price{% endif %}</li>
+      <li><strong>{{ offer.title }}</strong> · {{ offer_line(offer) }}{% if offer.id in best %} · Lowest comparable unit price{% endif %}</li>
       {% endfor %}</ul>
       {% elif store.id in expired %} · Only expired offers
       {% else %} · No current offer
@@ -25,8 +25,24 @@
     </li>
     {% else %}<li>Add a store before comparing offers.</li>{% endfor %}
   </ul>
-  <p class="muted">Exact item names only. Offers with conditions or multi-buy requirements are shown but not ranked.</p>
+  <p class="muted">Prices are ranked only among matching product names and compatible units. Offers with conditions or multi-buy requirements are shown but not ranked.</p>
   {% endif %}
+</section>
+<section class="panel" id="active-prices">
+  <h2>All active prices</h2>
+  {% if catalog %}
+  <p class="muted">Items are ordered by their lowest advertised price without conditions or multi-buy. Within an item, comparable offers are sorted by unit price within each unit type.</p>
+  <ul>
+    {% for title, offers, winners in catalog %}
+    <li><details>
+      <summary>{{ title }}</summary>
+      <ul>{% for offer in offers %}
+        <li><strong>{{ store_names[offer.store_id] }}</strong> · {{ offer_line(offer) }}{% if offer.id in winners %} · Lowest comparable unit price{% endif %}</li>
+      {% endfor %}</ul>
+    </details></li>
+    {% endfor %}
+  </ul>
+  {% else %}<p>No active prices imported.</p>{% endif %}
 </section>
 <section class="panel">
   <h2>Shopping-list deals</h2>
@@ -63,6 +79,17 @@
   <h2>Tracked stores <small>{{ stores|length }} / {{ store_limit }}</small></h2>
   <ul>{% for store in stores %}
     <li>{{ store.name }}
+      {% if editions.get(store.id) %}
+      <ul>{% for (source, start, end), offers in editions[store.id].items() %}
+        <li><details>
+          <summary>{{ 'Upcoming' if start > today else 'Current' }} edition · {{ start }} to {{ end }} · {{ offers|length }} offers</summary>
+          <p><a href="{{ source }}" rel="noreferrer">Source flyer</a></p>
+          <ul>{% for offer in offers %}
+            <li>{{ offer.title }} · {{ offer.advertised_price }}{% if offer.qualifier %} · {{ offer.qualifier }}{% endif %}</li>
+          {% endfor %}</ul>
+        </details></li>
+      {% endfor %}</ul>
+      {% else %}<small> · No current or upcoming edition imported</small>{% endif %}
       <form method="post" action="{{ url_for('flyer_remove_store', store_id=store.id) }}">
         <input type="hidden" name="_csrf" value="{{ csrf_token }}">
         <label><input type="checkbox" required> Remove this store and its offers</label>
@@ -87,6 +114,7 @@
     <label>Source URL <input type="url" name="source" maxlength="500" required></label>
     <label>From <input type="date" name="valid_from" required></label>
     <label>Through <input type="date" name="valid_to" required></label>
+    <p class="muted">Select the edition in the retailer’s viewer and use the dates printed on it. The same source URL can show more than one edition.</p>
     <label>Offers <textarea name="rows" rows="6" required aria-describedby="offer-format"></textarea></label>
     <p id="offer-format" class="muted">Paste one offer per line, with tabs between the item name, advertised price (e.g. $2.99 / kg), and optional conditions.</p>
     <button class="primary">Review offers</button>

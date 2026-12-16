@@ -912,6 +912,17 @@ and send ambiguous rows to review rather than guessing. Worded conditions
 and package descriptions stay attached; the parser does not infer whether a
 sale applies, a condition is met, or an item is comparable.
 
+At changeover, select the intended store and dated edition in the retailer's
+viewer before copying rows or saving HTML. The page URL can stay the same:
+No Frills showed both its December 10–16 edition and December 17–24 preview
+at the same URL on December 16. Use the dates printed on the selected
+edition, not the date you downloaded it. For HTML containing multiple
+editions, pass `--edition-id` with the selected offer container's exact HTML
+ID (without `#`); the parser rejects missing, duplicate or unclosed
+containers. If the viewer has no usable container ID or loads offers in a
+separate frame, save only the selected edition's offer HTML or paste rows
+from that edition instead. The parser does not switch tabs or fetch URLs.
+
 ```sh
 python -m homehub.flyer_parser --format html --row-tag li \
   --title-class itemtitle --price-class itemprice \
@@ -956,9 +967,23 @@ Use synthetic or otherwise authorized samples. A quick test is to add two
 stores and import `Apples<TAB>$2.00/kg` and `Apples<TAB>$1.20/lb` on dates
 including today, then compare `Apples` from Flyers or a shopping-list item.
 The kilogram offer should rank first, and expired offers should not rank.
+Direct comparisons and shopping-item comparison links accept product
+keywords in any order (for example, `grape` finds `Red Seedless Grapes`).
+Results show the advertised name and rank prices only within the same name
+and compatible units. Import review labels the edition current, upcoming,
+or expired, and tracked stores list their saved current and upcoming
+editions. The printed start and end dates are inclusive in the household
+time zone; previews start contributing offers only on their start date.
+The active-price card groups matching advertised names, sorts products by
+their lowest unconditional advertised price, and sorts comparable offers
+within a product and unit type by unit price. Tracked stores expose the
+offers in each current or upcoming edition. Expired editions are not shown
+there; storage and backup retention are unchanged pending a decision on
+whether to retain lightweight historical prices.
 Shopping-list deal and recipe estimate previews run locally on demand.
-Recipe estimates price only compatible, complete ingredient sets and are
-not checkout totals. The 16-store path is covered by tests. A Windows
+They still require exact item names; recipe estimates price only compatible,
+complete ingredient sets and are not checkout totals. The 16-store path is
+covered by tests. Before keyword search, a Windows
 in-memory SQLite smoke test with 4,800 synthetic rows measured about
 0.05 ms median for one indexed lookup and ranking, excluding Flask, disk,
 and network overhead. Target-host profiling and live-browser verification
@@ -989,7 +1014,11 @@ workflow is validated. Nothing contacts retailers or an agent from this tab.
   explains the suggestions without changing recipes or lists. Keep reports
   private to their requester and use permission-filtered, bounded inputs.
 - **Live integration remains pending.** [FlyerKit](https://api.flipp.com/flyerkit/v3.0/documentation)
-  requires merchant-scoped access arranged through Flipp;
+  requires merchant-scoped access arranged through Flipp. The API reference
+  does not establish pricing, self-serve access, or household-use rights.
+  A noncommercial project license would not grant rights to retailer data;
+  leave the project license unchanged unless a provider agreement warrants
+  revisiting it.
   [Vynn's terms](https://vynn.ai/terms) treat public samples as evaluation-only
   and put data products under separate agreements;
   [GroceryPulse's terms](https://grocerypulse.ca/terms) distinguish quoting

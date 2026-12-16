@@ -63,7 +63,7 @@ def parse_text(document):
 class OfferHTML(HTMLParser):
     """Extract named fields from independent list items, cards or table rows."""
 
-    def __init__(self, row_tag, row_class, field_classes):
+    def __init__(self, row_tag, row_class, field_classes, edition_id):
         super().__init__()
         self.row_tag = row_tag
         self.row_class = row_class
@@ -73,6 +73,10 @@ class OfferHTML(HTMLParser):
         self.fields = None
         self.capture = None
         self.ignored = None
+        self.edition_id = edition_id
+        self.editions_found = 0
+        self.edition_tag = None
+        self.edition_depth = 0
 
     def handle_starttag(self, tag, attrs):
         if self.ignored:
@@ -80,7 +84,18 @@ class OfferHTML(HTMLParser):
         if tag in ('script', 'style', 'template'):
             self.ignored = tag
             return
-        classes = (dict(attrs).get('class') or '').split()
+        attributes = dict(attrs)
+        if self.edition_id is not None:
+            if attributes.get('id') == self.edition_id:
+                self.editions_found += 1
+                if self.editions_found > 1:
+                    raise ValueError('Expected exactly one edition container with the selected ID')
+                self.edition_tag = tag
+            if tag == self.edition_tag and (self.edition_depth or attributes.get('id') == self.edition_id):
+                self.edition_depth += 1
+            if not self.edition_depth:
+                return
+        classes = (attributes.get('class') or '').split()
         if tag == self.row_tag and (self.depth or self.row_class is None or self.row_class in classes):
             self.depth += 1
             if self.depth == 1:
@@ -105,6 +120,13 @@ class OfferHTML(HTMLParser):
             if tag == self.ignored:
                 self.ignored = None
             return
+        if self.edition_id is not None:
+            if not self.edition_depth:
+                return
+            if tag == self.edition_tag:
+                self.edition_depth -= 1
+                if not self.edition_depth:
+                    self.edition_tag = None
         if self.in_row() and self.capture:
             field, element, depth = self.capture
             if tag == element:
@@ -123,18 +145,22 @@ class OfferHTML(HTMLParser):
                 self.fields = None
 
     def handle_data(self, data):
-        if self.capture and self.in_row() and not self.ignored:
+        if (self.capture and self.in_row() and not self.ignored
+                and (self.edition_id is None or self.edition_depth)):
             self.fields[self.capture[0]][-1].append(data)
 
     def in_row(self):
         return self.depth > 0 if self.row_class is not None else self.depth == 1
 
 
-def parse_html(document, *, row_tag, title_class, price_class, qualifier_class=None, row_class=None):
+def parse_html(document, *, row_tag, title_class, price_class, qualifier_class=None, row_class=None,
+               edition_id=None):
     parser = OfferHTML(row_tag, row_class, {'title': title_class, 'price': price_class,
-                                'qualifier': qualifier_class})
+                                            'qualifier': qualifier_class}, edition_id)
     parser.feed(document)
     parser.close()
+    if edition_id is not None and (parser.editions_found != 1 or parser.edition_depth):
+        raise ValueError('Expected one complete edition container with the selected ID')
     if parser.fields and any(parser.fields.values()):
         parser.rows.append([])
     return normalize_rows(parser.rows)
@@ -148,11 +174,14 @@ def main():
     cli.add_argument('--title-class')
     cli.add_argument('--price-class')
     cli.add_argument('--qualifier-class')
+    cli.add_argument('--edition-id', help='HTML ID of the selected edition container')
     cli.add_argument('--source', required=True, help='Original flyer URL, not fetched by this script')
     cli.add_argument('--store', required=True, help='Store or edition scope verified by the operator')
     cli.add_argument('--from-date', type=date.fromisoformat, required=True)
     cli.add_argument('--to-date', type=date.fromisoformat, required=True)
     options = cli.parse_args()
+    if options.edition_id is not None and (options.format != 'html' or not options.edition_id.strip()):
+        cli.error('--edition-id requires HTML format and a nonempty ID')
     source = urlsplit(options.source)
     if (source.scheme not in ('http', 'https') or not source.hostname
             or source.username is not None or source.password is not None):
@@ -169,11 +198,14 @@ def main():
     if options.format == 'html':
         if not options.title_class or not options.price_class:
             cli.error('HTML needs explicit title and price classes')
-        offers, review = parse_html(
-            text, row_tag=options.row_tag, title_class=options.title_class,
-            price_class=options.price_class, qualifier_class=options.qualifier_class,
-            row_class=options.row_class,
-        )
+        try:
+            offers, review = parse_html(
+                text, row_tag=options.row_tag, title_class=options.title_class,
+                price_class=options.price_class, qualifier_class=options.qualifier_class,
+                row_class=options.row_class, edition_id=options.edition_id,
+            )
+        except ValueError as error:
+            cli.error(str(error))
     else:
         offers, review = parse_text(text)
     print(json.dumps({

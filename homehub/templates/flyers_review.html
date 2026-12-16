@@ -2,7 +2,11 @@
 {% block content %}
 <div class="page-heading"><div><h1>Review flyer import</h1><p>{{ store.name }} · {{ edition[1] }} to {{ edition[2] }}</p></div></div>
 <section class="panel">
-  <p><a href="{{ edition[0] }}" rel="noreferrer">Check source flyer</a></p>
+  <p><strong>{{ edition_status }} edition</strong> · <a href="{{ edition[0] }}" rel="noreferrer">Check source flyer</a></p>
+  <p>Verify the store, dates and offers against the selected edition before saving.
+    {% if edition_status == 'Upcoming' %}These offers won’t appear in comparisons until {{ edition[1] }}.
+    {% elif edition_status == 'Expired' %}These offers won’t appear as current in comparisons.{% endif %}
+  </p>
   <p>{{ excluded }} row{{ '' if excluded == 1 else 's' }} excluded.</p>
   {% if review %}<p>Rows to correct: {{ review|map(attribute='row')|join(', ') }}.</p>{% endif %}
   <ul>{% for offer in offers %}<li>{{ offer.title }} · {{ offer.advertised_price }}{% if offer.qualifier %} · {{ offer.qualifier }}{% endif %}</li>{% else %}<li>No valid offers.</li>{% endfor %}</ul>
