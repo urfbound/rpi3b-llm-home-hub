@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="page-heading"><div><h1>Review flyer import</h1><p>{{ store.name }} · {{ edition[1] }} to {{ edition[2] }}</p></div></div>
+<section class="panel">
+  <p><a href="{{ edition[0] }}" rel="noreferrer">Check source flyer</a></p>
+  <p>{{ excluded }} row{{ '' if excluded == 1 else 's' }} excluded.</p>
+  {% if review %}<p>Rows to correct: {{ review|map(attribute='row')|join(', ') }}.</p>{% endif %}
+  <ul>{% for offer in offers %}<li>{{ offer.title }} · {{ offer.advertised_price }}{% if offer.qualifier %} · {{ offer.qualifier }}{% endif %}</li>{% else %}<li>No valid offers.</li>{% endfor %}</ul>
+  {% if offers %}
+  <form method="post">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="review" value="{{ token }}">
+    <input type="hidden" name="store_id" value="{{ store.id }}">
+    <input type="hidden" name="source" value="{{ edition[0] }}">
+    <input type="hidden" name="valid_from" value="{{ edition[1] }}">
+    <input type="hidden" name="valid_to" value="{{ edition[2] }}">
+    <textarea name="rows" hidden>{{ rows }}</textarea>
+    <button class="primary">Save reviewed edition</button>
+  </form>
+  {% endif %}
+  <p><a href="{{ url_for('flyers_page') }}">Back to Flyers</a></p>
+</section>
+{% endblock %}
