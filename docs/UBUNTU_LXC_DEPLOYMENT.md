@@ -27,6 +27,17 @@ same container. No local model runtime is needed for the planned setup.
 
 ## Remote Chat API
 
+**Admin → Chat settings** has a default model for Chat and optional overrides
+for RSS summaries and digests, answers from document excerpts, and poster
+event proposals. Leave an override blank to reuse the default. The distinct
+model limit is one unless the admin raises it (up to four). Home Hub validates
+the selected models against the configured provider when enabling Chat.
+This is not a RAM limit or an Ollama model-install limit. For the 8 GB CPU
+node, start with one configured model and one loaded Ollama model; set
+`OLLAMA_MAX_LOADED_MODELS=1` and `OLLAMA_NUM_PARALLEL=1` on the Ollama node,
+not on Home Hub. See the [Ollama concurrency
+settings](https://docs.ollama.com/faq#how-does-ollama-handle-concurrent-requests).
+
 For an installation without an inference server, set `HOMEHUB_INFERENCE=0`
 in `/etc/homehub/homehub.env` and restart Home Hub. Model discovery, Chat
 requests, and scheduled RSS digests stop; their settings and history stay
@@ -35,11 +46,64 @@ For a filename-only document vault, also set `HOMEHUB_DOCUMENT_INDEXING=0`.
 This pauses extraction and content search, including Chat access to indexed
 text. Originals, existing indexes, and pending opt-ins are retained.
 
-To process opted-in PDFs automatically, set
+To process opted-in document jobs automatically, set
 `HOMEHUB_SCHEDULE_DOCUMENT_INDEXING=1` in the service environment and restart.
-The app processes one queued PDF per background check (about once a minute),
+The app processes one queued document per background check (about once a minute),
 in a bounded subprocess. No additional daemon or inference server is needed.
 Leave this variable unset, or set it to `0`, for manual-only indexing.
+
+EPUB imports are local and need no extra system packages. The vault accepts
+unencrypted EPUBs with UTF-8 text sections (8 MiB per upload) and indexes
+up to 1 MiB of text from the first 128 sections in reading order. Source
+markup is never rendered and external resources are not fetched. PDFs and
+EPUBs can be searched without enabling Chat.
+
+For scanned PDFs, install the Ubuntu packages `poppler-utils`,
+`tesseract-ocr`, and `tesseract-ocr-eng` on the Home Hub LXC, then set
+`HOMEHUB_DOCUMENT_OCR=1` and restart. This adds local English OCR for up to
+the first four pages of opted-in PDFs that have no extractable text in the
+normal indexing window. The same worker handles scheduled and manual jobs.
+For an older scan marked “No extractable text,” save its document settings
+with **Index text** checked to queue it again. Leave OCR unset or set it to
+`0` to skip OCR while retaining embedded-text extraction and existing search
+results. Neither stage sends the document or images to an inference server.
+For the live smoke test, leave inference disabled and upload a two-page
+image-only test PDF with a distinctive printed phrase on page two. Enable
+**Index text**, allow a background check to run, and search for the phrase.
+Confirm **Page 2** displays for the owner but not another account. Compare
+peak memory and elapsed time while indexing with the idle service, then
+disable indexing and confirm that filename search and downloads still work.
+
+### Optional image OCR
+
+PNG and JPEG originals can be stored without OCR. For local English image
+search, install `tesseract-ocr` and `tesseract-ocr-eng` plus the optional
+Python `image-ocr` extra (Pillow) in the service virtual environment.
+For an existing standard install, add Pillow with
+`sudo /opt/homehub/.venv/bin/python -m pip install 'Pillow>=12,<13'`.
+Set `HOMEHUB_IMAGE_OCR=1` and restart. The same scheduled check or manual
+`index-documents` command processes opted-in images. This does not require
+Poppler or a model server. The worker accepts up to 16 megapixels for OCR
+and reduces the longest side to at most 1600 pixels. Turning the switch off
+pauses those jobs and hides OCR hits while keeping originals and indexes.
+
+To verify the feature on the LXC, opt a private PNG or JPEG with a distinctive
+printed phrase into indexing, then search for it as the owner and a second
+account. Disable image OCR, restart, and confirm the hit disappears and the
+original still downloads. Measure peak memory and elapsed time on a
+representative receipt or poster.
+
+### Optional poster event proposals
+
+Set `HOMEHUB_POSTER_EVENTS=1` and restart to enable the feature on an
+installation with document indexing, image OCR, and Chat enabled. On an
+indexed image you own, choose **Suggest calendar events** to send limited
+recognized text to the configured Chat model; Home Hub never sends the
+image. Use a poster with a spelled-out English date and year (or an ISO
+date). Compare the proposed dates and times to the poster, then use
+**Review in Calendar** to edit or save. Drafts are private by default,
+expire after ten minutes, and are not added to Chat history. Turning either
+inference or poster proposals off disables the action.
 
 In **Admin → Chat settings**, select either **Ollama on another node** or
 **OpenAI-compatible API on another node**. Enter an origin with scheme, host,

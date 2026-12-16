@@ -16,8 +16,8 @@ def upload(client, filename='instructions.txt', content=b'Boiler service code 41
     })
 
 
-def doc_id(client):
-    page = client.get('/documents').data
+def doc_id(client, collection='/documents'):
+    page = client.get(collection).data
     return int(re.findall(rb'/documents/(\d+)/download', page)[0])
 
 
@@ -223,8 +223,7 @@ def test_v26_indexed_text_remains_searchable_after_upgrade(app):
             DROP TABLE IF EXISTS vault_passages;
             PRAGMA user_version=26;
         ''')
-        if 'pdf_index_state' in {row[1] for row in db.execute('PRAGMA table_info(vault_documents)')}:
-            db.execute('ALTER TABLE vault_documents DROP COLUMN pdf_index_state')
+        db.execute('ALTER TABLE vault_documents DROP COLUMN index_state')
     initialize_database(path)
     assert b'two years' in alice.get('/documents?q=warranty+purchase').data
     assert b'checked> Allow Chat' in alice.get('/documents').data
@@ -245,6 +244,7 @@ def test_vault_quota_and_verified_backup(app, monkeypatch, tmp_path):
 def test_vault_chat_is_opt_in_isolated_and_revocable(app):
     with sqlite3.connect(app.config['DATABASE']) as db:
         db.execute("INSERT INTO app_settings VALUES('chat_data_tools_enabled','1')")
+        db.execute("INSERT INTO app_settings VALUES('chat_document_model','document-specialist')")
     alice = sign_in(app, 'alice', 'alice chat password')
     bob = sign_in(app, 'bob', 'bob chat password')
     admin = sign_in(app, 'admin', 'admin chat password')
@@ -261,7 +261,8 @@ def test_vault_chat_is_opt_in_isolated_and_revocable(app):
             {'function': {'name': 'search_document_vault', 'arguments': {'query': 'Boiler'}}},
         ]}
 
-    def summarize(_model, messages):
+    def summarize(model, messages):
+        assert model == 'document-specialist'
         isolated.append(messages)
         return '<b>Plain private reply</b>'
 

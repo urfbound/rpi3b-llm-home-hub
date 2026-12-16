@@ -54,6 +54,22 @@ def _check_database(connection: sqlite3.Connection) -> None:
         raise BackupError("The database relationship check failed.")
 
 
+def remove_ephemeral_from_snapshot(connection: sqlite3.Connection) -> None:
+    """Strip temporary intake and its old FTS segments from a copied database."""
+    columns = {row[1] for row in connection.execute('PRAGMA table_info(vault_documents)')}
+    if 'ephemeral' not in columns:
+        return
+    seen = connection.execute("SELECT 1 FROM app_settings WHERE key='ephemeral_vault_used'").fetchone()
+    if not seen:
+        return
+    connection.execute('PRAGMA foreign_keys=ON')
+    with connection:
+        connection.execute('DELETE FROM vault_documents WHERE ephemeral=1')
+        connection.execute("INSERT INTO vault_passage_search(vault_passage_search) VALUES('rebuild')")
+        connection.execute("DELETE FROM app_settings WHERE key='ephemeral_vault_used'")
+    connection.execute('VACUUM')
+
+
 def _temporary_path(directory: Path, prefix: str) -> Path:
     handle = tempfile.NamedTemporaryFile(prefix=prefix, suffix=".tmp", dir=directory,
                                          delete=False)
@@ -187,6 +203,7 @@ def create_backup(database: Path, directory: Path) -> Path:
             try:
                 source.backup(target)
                 target.commit()
+                remove_ephemeral_from_snapshot(target)
                 _check_database(target)
             finally:
                 target.close()

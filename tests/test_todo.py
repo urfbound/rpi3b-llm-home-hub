@@ -81,6 +81,45 @@ def test_list_rail_opens_selection_immediately(client):
     assert b'id="list-picker"' not in page
 
 
+def test_list_search_finds_titles_and_items_across_list_types(client):
+    sign_in(client)
+    db_path, _, list_id, item_id = setup_todo(client)
+    with sqlite3.connect(db_path) as db:
+        db.execute("INSERT INTO shopping_items(text,created_by,list_id) "
+                   "SELECT 'Sparkling water',1,id FROM household_lists WHERE is_default=1")
+    client.application.config['INFERENCE_ENABLED'] = False
+    page = client.get('/lists?kind=todo').data
+    assert b'action="/lists/search"' in page
+    result = client.get('/lists/search?q=WATER')
+    assert result.status_code == HTTPStatus.OK
+    assert result.headers['Cache-Control'] == 'no-store'
+    assert b'Water plants' in result.data and b'Sparkling water' in result.data
+    assert f'/lists?kind=todo&amp;list_id={list_id}#list-item-{item_id}'.encode() in result.data
+    assert f'id="list-item-{item_id}"'.encode() in client.get(f'/lists?kind=todo&list_id={list_id}').data
+    by_title = client.get('/lists/search?q=weekend').data
+    assert b'Weekend jobs' in by_title and b'Sparkling water' not in by_title
+    assert client.get('/lists/search?q=' + 'x' * 81).status_code == HTTPStatus.BAD_REQUEST
+
+
+def test_list_search_never_returns_items_from_lists_the_viewer_cannot_open(client):
+    db_path, bob_id, list_id, item_id = setup_todo(client, visibility='private')
+    bob = client.application.test_client()
+    sign_in(bob, 'bob', 'bob test password')
+    query = '/lists/search?q=water'
+    assert b'Water plants' not in bob.get(query).data
+    with sqlite3.connect(db_path) as db:
+        db.execute('INSERT INTO list_access(list_id,user_id) VALUES(?,?)', (list_id, bob_id))
+    assert b'Water plants' in bob.get(query).data
+    with sqlite3.connect(db_path) as db:
+        db.execute("UPDATE shopping_items SET text='Check seedlings' WHERE id=?", (item_id,))
+    assert b'Water plants' not in bob.get(query).data
+    assert b'Check seedlings' in bob.get('/lists/search?q=seedlings').data
+    with sqlite3.connect(db_path) as db:
+        db.execute('DELETE FROM list_access WHERE list_id=? AND user_id=?', (list_id, bob_id))
+    assert b'Check seedlings' not in bob.get('/lists/search?q=seedlings').data
+    assert bob.get(f'/lists?kind=todo&list_id={list_id}').status_code == HTTPStatus.NOT_FOUND
+
+
 @pytest.mark.parametrize('fields', [
     {'due_date': 'next Friday', 'assignee_id': ''},
     {'due_date': '', 'assignee_id': '99999'},

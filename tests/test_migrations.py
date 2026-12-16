@@ -10,6 +10,18 @@ def config(path):
     return {'TESTING': True, 'SECRET_KEY': 'test-secret', 'DATABASE': str(path)}
 
 
+def test_upgrade_repairs_pre_merge_v30_database_missing_flyers(tmp_path):
+    path = tmp_path / 'pre-merge.sqlite3'
+    create_app(config(path))
+    with sqlite3.connect(path) as db:
+        db.executescript('DROP TABLE flyer_offers; DROP TABLE flyer_stores; PRAGMA user_version=30;')
+    create_app(config(path))
+    with sqlite3.connect(path) as db:
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert {'flyer_stores', 'flyer_offers', 'vault_documents'} <= tables
+        assert db.execute('PRAGMA foreign_key_check').fetchall() == []
+
+
 def legacy_database(path):
     with sqlite3.connect(path) as db:
         db.executescript('''

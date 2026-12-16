@@ -49,7 +49,7 @@ def test_digest_uses_local_time_and_owned_cached_articles(app, window, monkeypat
     calls = []
 
     def complete(model, messages):
-        assert model == 'gemma3:270m'
+        assert model == 'rss-specialist'
         assert [message['role'] for message in messages] == ['system', 'user']
         calls.append(messages[1]['content'])
         return 'Private digest text'
@@ -57,6 +57,7 @@ def test_digest_uses_local_time_and_owned_cached_articles(app, window, monkeypat
     app.config['CHAT_COMPLETION'] = complete
     with sqlite3.connect(app.config['DATABASE']) as db:
         db.execute("INSERT INTO app_settings VALUES('weather_timezone','America/Toronto')")
+        db.execute("INSERT INTO app_settings VALUES('chat_rss_model','rss-specialist')")
     article(app, 1, instant(13, 16))
     article(app, 2, instant(14, 6))
     article(app, 3, instant(14, 7), owner=3)

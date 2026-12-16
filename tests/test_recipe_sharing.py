@@ -92,6 +92,41 @@ def test_private_recipe_is_visible_only_to_owner_allowlist_and_admin(app):
     assert admin.get(f'/recipes/{recipe_id}').status_code == HTTPStatus.OK
 
 
+def test_recipe_search_ranks_ingredient_matches_and_prefers_own_recipes(app):
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.executemany('INSERT INTO recipes(title,ingredients,instructions,created_by) VALUES(?,?,?,?)', [
+            ('My dinner', 'beans rice tomatoes', 'Start in a slow cooker.', 2),
+            ('House dinner', 'beans rice tomatoes', '', 1),
+            ('Quick snack', 'beans', '', 1),
+            ('Plain toast', 'bread', '', 1),
+        ])
+    bob = sign_in(app, 'bob')
+    app.config['INFERENCE_ENABLED'] = False
+    page = bob.get('/recipes?q=BEANS+rice+tomatoes').data
+    assert page.index(b'My dinner') < page.index(b'House dinner') < page.index(b'Quick snack')
+    assert b'Plain toast' not in page
+    mine = bob.get('/recipes?q=beans&scope=mine').data
+    assert b'My dinner' in mine and b'House dinner' not in mine
+    assert b'My dinner' in bob.get('/recipes?q=slow+cooker').data
+    assert bob.get('/recipes?q=' + 'a' * 81).status_code == HTTPStatus.BAD_REQUEST
+
+
+def test_recipe_search_uses_live_visibility_and_excludes_personal_notes(app):
+    recipe = seed_recipe(app, visibility='private')
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.execute('INSERT INTO recipe_access(recipe_id,user_id) VALUES(?,2)', (recipe,))
+        db.execute('INSERT INTO recipe_notes(recipe_id,user_id,note) VALUES(?,1,?)',
+                   (recipe, 'Private truffle trick'))
+    bob = sign_in(app, 'bob')
+    carol = sign_in(app, 'carol')
+    assert b'House soup' in bob.get('/recipes?q=beans+simmer').data
+    assert b'House soup' not in carol.get('/recipes?q=beans').data
+    assert b'House soup' not in bob.get('/recipes?q=truffle').data
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.execute('DELETE FROM recipe_access WHERE recipe_id=? AND user_id=2', (recipe,))
+    assert b'House soup' not in bob.get('/recipes?q=beans').data
+
+
 def test_recipe_creation_can_be_private_with_an_allowlist(app):
     alex = sign_in(app, 'alex')
     response = alex.post('/recipes', data={

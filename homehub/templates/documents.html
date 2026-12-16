@@ -1,10 +1,33 @@
 {% extends 'base.html' %}
+{% macro classify(selected_collection, selected_category, selected_tags) %}
+  <label>Collection<select name="collection">
+    {% if selected_collection == 'auto' %}<option value="auto" selected>Automatic (EPUBs become Resources)</option>{% endif %}
+    <option value="document"{% if selected_collection == 'document' %} selected{% endif %}>Documents</option>
+    <option value="resource"{% if selected_collection == 'resource' %} selected{% endif %}>Resources</option>
+  </select></label>
+  <label>Category<select name="category">
+    <option value="">Uncategorized</option>
+    {% for option in categories %}<option value="{{ option }}"{% if selected_category == option %} selected{% endif %}>{{ option|capitalize }}</option>{% endfor %}
+  </select></label>
+  <label>Tags (comma-separated)<input name="tags" maxlength="300" value="{{ selected_tags }}"></label>
+{% endmacro %}
 {% block content %}
-<div class="page-heading"><div><h1>Documents</h1><p>Save and find household documents.</p></div></div>
+<div class="page-heading"><div><h1>{{ 'Resources' if collection == 'resource' else 'Ephemeral documents' if ephemeral else 'Documents' }}</h1></div></div>
 <section class="panel">
+  <nav class="list-tabs" aria-label="Vault collections">
+    <a href="{{ url_for('documents_page', collection='document') }}"{% if collection == 'document' and not ephemeral %} aria-current="page"{% endif %}>Documents</a>
+    <a href="{{ url_for('documents_page', collection='document', temporary=1) }}"{% if ephemeral %} aria-current="page"{% endif %}>Ephemeral documents</a>
+    <a href="{{ url_for('documents_page', collection='resource') }}"{% if collection == 'resource' %} aria-current="page"{% endif %}>Resources</a>
+  </nav>
   <form method="get">
-    <label for="document-search">Find a document</label>
+    {% if ephemeral %}<input type="hidden" name="temporary" value="1">{% endif %}
+    <label for="document-search">Find in {{ 'Resources' if collection == 'resource' else 'Documents' }}</label>
     <input type="search" id="document-search" name="q" maxlength="80" value="{{ query }}">
+    <label>Category<select name="category">
+      <option value="">All categories</option>
+      {% for option in categories %}<option value="{{ option }}"{% if category == option %} selected{% endif %}>{{ option|capitalize }}</option>{% endfor %}
+    </select></label>
+    <label>Tag<input name="tag" maxlength="32" value="{{ tag }}"></label>
     <button>Search</button>
   </form>
   <ul>
@@ -12,28 +35,44 @@
     <li>
       <a href="{{ url_for('download_document', document_id=doc.id) }}">{{ doc.filename }}</a>
       <small>{{ doc.visibility }} · {{ doc.size }} bytes</small>
-      {% if doc.excerpt %}<p>{% if doc.page %}<strong>Page {{ doc.page }}:</strong> {% endif %}{{ doc.excerpt }}</p>{% endif %}
+      {% if doc.category or doc.tags %}<small>{% if doc.category %}{{ doc.category|capitalize }}{% endif %}{% if doc.category and doc.tags %} · {% endif %}{{ doc.tags|replace(',', ', ') }}</small>{% endif %}
+      {% set is_epub = doc.media_type == 'application/epub+zip' %}
+      {% set is_image = doc.media_type.startswith('image/') %}
+      {% if doc.excerpt %}<p>{% if is_image %}<strong>OCR text:</strong> {% elif doc.page %}<strong>{{ 'Section' if is_epub else 'Page' }} {{ doc.page }}:</strong> {% endif %}{{ doc.excerpt }}</p>{% endif %}
       {% if doc.owner_id == current_user['id'] and current_user['account_kind'] == 'person' %}
       <details>
         <summary>Manage {{ doc.filename }}</summary>
         <form method="post" action="{{ url_for('update_document', document_id=doc.id) }}">
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          {% if not doc.ephemeral %}
           <label>Access <select name="visibility"><option value="private">Only me</option><option value="shared"{% if doc.visibility == 'shared' %} selected{% endif %}>Household</option></select></label>
-          {% if indexing_enabled %}
-          <label><input type="checkbox" name="index" value="1"{% if doc.indexed or doc.pdf_index_state %} checked{% endif %}> Index text</label>
-          {% if doc.media_type == 'text/plain' %}
+          {{ classify(doc.collection, doc.category, doc.tags) }}
+          {% endif %}
+          {% if indexing_enabled and (not is_image or image_ocr_enabled) %}
+          <label><input type="checkbox" name="index" value="1"{% if doc.indexed or doc.index_state %} checked{% endif %}> Index text</label>
+          {% if doc.media_type == 'text/plain' and not doc.ephemeral %}
           <label><input type="checkbox" name="chat" value="1"{% if doc.chat_enabled %} checked{% endif %}> Allow Chat to read excerpts from the index</label>
           {% endif %}
-          {% if doc.pdf_index_state == 'queued' %}<p>Waiting for PDF indexing.</p>{% endif %}
-          {% if doc.pdf_index_state == 'no_text' %}<p>No extractable text in the indexed pages. Scans need OCR, which is not available yet.</p>{% endif %}
-          {% if doc.pdf_index_state == 'failed' %}<p>PDF indexing failed. Save settings to retry.</p>{% endif %}
+          {% if doc.index_state == 'queued' %}<p>Waiting for indexing.</p>{% endif %}
+          {% if doc.index_state == 'no_text' %}<p>{% if is_image %}No text recognized in the image. Save settings to retry.
+            {% else %}No extractable text in the indexed {{ 'sections' if is_epub else 'pages' }}.
+            {% if not is_epub %}{% if ocr_enabled %}Save settings to retry with OCR.{% else %}OCR is disabled on this installation.{% endif %}{% endif %}{% endif %}
+          </p>{% endif %}
+          {% if doc.index_state == 'failed' %}<p>Indexing failed. Save settings to retry.</p>{% endif %}
           {% endif %}
           <button>Save settings</button>
         </form>
+        {% if poster_events_enabled and ((is_image and image_ocr_enabled and doc.index_state == 'ready') or (doc.ephemeral and (doc.indexed or (doc.media_type == 'application/pdf' and doc.index_state == 'ready')))) %}
+        <form method="post" action="{{ url_for('request_poster_events', document_id=doc.id) }}">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <button>Suggest calendar events</button>
+          <small>Sends only extracted text to the configured Chat model. Nothing is added automatically.</small>
+        </form>
+        {% endif %}
         <form method="post" action="{{ url_for('delete_document', document_id=doc.id) }}">
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-          <label><input type="checkbox" name="confirm" value="1" required> Delete this document from the vault</label>
-          <button>Delete document</button>
+          <label><input type="checkbox" name="confirm" value="1" required> {{ 'Discard this temporary source' if doc.ephemeral else 'Delete this document from the vault' }}</label>
+          <button>{{ 'Discard source' if doc.ephemeral else 'Delete document' }}</button>
         </form>
       </details>
       {% endif %}
@@ -41,22 +80,62 @@
     {% else %}<li>No matching documents.</li>{% endfor %}
   </ul>
 </section>
+{% if collection == 'resource' and not query and not category and not tag %}
+<section class="panel">
+  <h2>Starter cooking references</h2>
+  <ul>
+    <li><a href="https://opentextbc.ca/basickitchenandfoodservicemanagement/">Basic Kitchen and Food Service Management</a></li>
+    <li><a href="https://opentextbc.ca/ingredients/">Understanding Ingredients for the Canadian Baker</a></li>
+    <li><a href="https://opentextbc.ca/modernpastryandplateddesserts/">Modern Pastry and Plated Dessert Techniques</a></li>
+  </ul>
+  <p>BC Cook Articulation Committee · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> except where noted. These links are not indexed; import an EPUB to search it locally.</p>
+</section>
+{% endif %}
 {% if current_user['account_kind'] == 'person' %}
+{% if ephemeral %}
+<section class="panel">
+  <h2>Capture or upload</h2>
+  <p>Temporary sources are private and excluded from Home Hub backups. Discard the original after checking your results.</p>
+  <form method="post" action="{{ url_for('upload_document') }}" enctype="multipart/form-data">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="temporary" value="1">
+    <label>Take a photo <input type="file" name="camera" accept="image/jpeg,image/png" capture="environment"></label>
+    <label>Or choose a file <input type="file" name="file" accept=".pdf,.txt,.png,.jpg,.jpeg"></label>
+    {% if indexing_enabled %}<label><input type="checkbox" name="index" value="1"> Index text{% if not image_ocr_enabled %} (not available for images){% endif %}</label>{% endif %}
+    <button>Save temporary source</button>
+  </form>
+</section>
+<section class="panel">
+  <h2>Paste email or other text</h2>
+  <form method="post" action="{{ url_for('upload_document') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="temporary" value="1">
+    {% if indexing_enabled %}<input type="hidden" name="index" value="1">{% endif %}
+    <label>Text<textarea name="pasted_text" rows="5" maxlength="16384" required></textarea></label>
+    <button>Save temporary text</button>
+  </form>
+</section>
+{% else %}
 <section class="panel">
   <h2>Upload a document</h2>
   <form method="post" action="{{ url_for('upload_document') }}" enctype="multipart/form-data">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-    <label>File <input type="file" name="file" accept=".pdf,.txt" required></label>
+    <label>File <input type="file" name="file" accept=".pdf,.epub,.txt,.png,.jpg,.jpeg" required></label>
     <label>Access <select name="visibility"><option value="private">Only me</option><option value="shared">Household</option></select></label>
+    {{ classify('resource' if collection == 'resource' else 'auto', '', '') }}
     {% if indexing_enabled %}
     <label><input type="checkbox" name="index" value="1"> Index text</label>
     <label><input type="checkbox" name="chat" value="1"> Allow Chat to read excerpts from the index</label>
-    <p class="muted">PDF or UTF-8 text, up to 8 MiB. Search indexes up to 64 KiB of text, from the first 100 pages for PDFs. PDF indexing runs separately and does not include scans. Chat access is only available for UTF-8 files and sends matching excerpts to the configured model when requested.</p>
+    <p class="muted">PDF, unencrypted EPUB, UTF-8 text, PNG, or JPEG, up to 8 MiB. Search indexes up to 64 KiB from text or the first 100 PDF pages, or 1 MiB from the first 128 EPUB sections.
+      {% if ocr_enabled %}PDFs without embedded text can use local English OCR on the first four pages.{% endif %}
+      {% if image_ocr_enabled %}Opted-in images can use local English OCR (up to 16 megapixels).{% else %}Leave Index text unchecked for images: image OCR is disabled.{% endif %}
+      Chat access is only available for UTF-8 files and sends matching excerpts to the configured model when requested.</p>
     {% else %}
-    <p class="muted">PDF or UTF-8 text, up to 8 MiB. This installation searches filenames only.</p>
+    <p class="muted">PDF, EPUB, UTF-8 text, PNG, or JPEG, up to 8 MiB. This installation searches filenames only.</p>
     {% endif %}
     <button class="primary">Upload</button>
   </form>
 </section>
+{% endif %}
 {% endif %}
 {% endblock %}

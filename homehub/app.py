@@ -22,12 +22,13 @@ from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from flask import (Flask, Response, abort, flash, g, has_app_context, jsonify, make_response, redirect,
                    render_template, request, send_file, send_from_directory, session, url_for)
+from werkzeug.exceptions import BadRequest
 from werkzeug.middleware.proxy_fix import ProxyFix
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError
 from . import constants as limits
+from . import document_vault, poster_events
 from . import flyers
-from . import document_vault
 from .chat import (ChatAlreadyPending, ChatProviderError, ChatQueueFull, ChatRequestQueue,
                    OllamaProvider, OpenAICompatibleProvider, list_ollama_models,
                    list_openai_models, validate_chat_endpoint)
@@ -35,7 +36,8 @@ from .chat_tools import (ChatDataTools, ChatToolError, RECIPE_SHOPPING_PROPOSAL_
                          RSS_SUMMARY_TOOL, rss_summary_input)
 from .backups import (BackupError, backup_filename, calendar_bundle_path, create_backup,
                       default_backup_directory, delete_backup, list_backups,
-                      prune_backups, restore_backup, validate_backup_directory)
+                      prune_backups, remove_ephemeral_from_snapshot, restore_backup,
+                      validate_backup_directory)
 from .weather import (WeatherError, geocode_location, get_cached_forecast,
                       present_forecast)
 from .system_status import (collect_system_snapshot, cpu_usage_percent,
@@ -49,6 +51,12 @@ from .games import games, SCHEMA as GAMES_SCHEMA, upgrade_multigame_schema
 
 PH = PasswordHasher(memory_cost=16384, time_cost=2, parallelism=1)
 SCHEMA_VERSION = limits.LATEST_SCHEMA_VERSION
+CHAT_TASK_MODELS = {
+    'rss_model': 'RSS summaries and digests',
+    'document_model': 'Document answers',
+    'poster_model': 'Poster event proposals',
+}
+CHAT_MODEL_LIMIT_DEFAULT = 1
 LOGIN_WINDOW_SECONDS = 15 * 60
 LOGIN_USERNAME_LIMIT = 5
 LOGIN_ADDRESS_LIMIT = 30
@@ -676,8 +684,7 @@ def chore_groups_for(db, users, weekday, week_key):
         groups.append({'user': user, 'chores': user_chores})
     return groups
 
-def visible_lists(db, user, kind=None):
-    """Return lists visible to this account without leaking private titles."""
+def visible_list_query(user, kind=None):
     clauses = []
     params = []
     if kind:
@@ -688,10 +695,13 @@ def visible_lists(db, user, kind=None):
                        '(SELECT 1 FROM list_access a WHERE a.list_id=l.id AND a.user_id=?))')
         params.extend((user['id'], user['id']))
     where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
-    return db.execute(
-        'SELECT l.* FROM household_lists l' + where +
-        ' ORDER BY l.is_default DESC, l.created_at, l.id', params
-    ).fetchall()
+    return 'SELECT l.* FROM household_lists l' + where, params
+
+
+def visible_lists(db, user, kind=None):
+    """Return lists visible to this account without leaking private titles."""
+    query, params = visible_list_query(user, kind)
+    return db.execute(query + ' ORDER BY l.is_default DESC, l.created_at, l.id', params).fetchall()
 
 def visible_list(db, user, list_id):
     try:
@@ -709,14 +719,56 @@ def visible_list(db, user, list_id):
         abort(HTTPStatus.NOT_FOUND)
     return row
 
-def visible_recipes(db, user):
-    if user['role'] == 'admin':
-        return db.execute('SELECT * FROM recipes ORDER BY id DESC').fetchall()
-    return db.execute(
-        'SELECT r.* FROM recipes r WHERE r.visibility=\'shared\' OR r.created_by=? OR EXISTS '
-        '(SELECT 1 FROM recipe_access a WHERE a.recipe_id=r.id AND a.user_id=?) '
-        'ORDER BY r.id DESC', (user['id'], user['id'])
-    ).fetchall()
+def visible_recipe_query(user, scope='all'):
+    visible = '''
+        SELECT r.* FROM recipes r
+        WHERE (? OR r.visibility='shared' OR r.created_by=? OR EXISTS (
+            SELECT 1 FROM recipe_access a WHERE a.recipe_id=r.id AND a.user_id=?
+        )) AND (?='all' OR (?='shared' AND r.visibility='shared')
+                       OR (?='mine' AND r.created_by=?))
+    '''
+    user_id = user['id']
+    return visible, (user['role'] == 'admin', user_id, user_id, scope, scope, scope, user_id)
+
+
+def visible_recipes(db, user, *, query='', scope='all'):
+    visible, params = visible_recipe_query(user, scope)
+    terms = tuple(dict.fromkeys(re.findall(r'[^\W_]+', query.lower())))
+    if not terms:
+        return db.execute(visible + ' ORDER BY r.id DESC', params).fetchall()
+    placeholders = ','.join('(?)' for _ in terms)
+    return db.execute(f'''
+        WITH visible AS ({visible}), terms(term) AS (VALUES {placeholders})
+        SELECT r.*, count(*) AS matched_terms
+        FROM visible r CROSS JOIN terms
+        WHERE instr(lower(r.title), term) > 0 OR instr(lower(r.description), term) > 0
+           OR instr(lower(r.ingredients), term) > 0 OR instr(lower(r.instructions), term) > 0
+           OR EXISTS (SELECT 1 FROM recipe_ingredients i WHERE i.recipe_id=r.id
+                      AND (instr(lower(i.name), term) > 0 OR instr(lower(i.note), term) > 0))
+           OR EXISTS (SELECT 1 FROM recipe_steps s WHERE s.recipe_id=r.id
+                      AND instr(lower(s.text), term) > 0)
+        GROUP BY r.id
+        ORDER BY matched_terms DESC, (r.created_by=?) DESC, r.id DESC
+    ''', (*params, *terms, user['id'])).fetchall()
+
+
+def meal_recipe_matches(db, user, ingredients):
+    visible, params = visible_recipe_query(user)
+    return db.execute(f'''
+        WITH visible AS ({visible}), wanted(term) AS (VALUES (?), (?), (?))
+        SELECT r.id,r.title,count(*) AS matched_ingredients
+        FROM visible r CROSS JOIN wanted
+        WHERE (' ' || replace(lower(r.ingredients), '-', ' ') || ' ')
+                  GLOB ('*[^a-z0-9]' || term || '[^a-z0-9]*')
+           OR EXISTS (
+               SELECT 1 FROM recipe_ingredients i WHERE i.recipe_id=r.id
+               AND (' ' || replace(lower(i.name), '-', ' ') || ' ')
+                   GLOB ('*[^a-z0-9]' || term || '[^a-z0-9]*')
+           )
+        GROUP BY r.id
+        ORDER BY (r.created_by=?) DESC, matched_ingredients DESC, r.id DESC
+        LIMIT 3
+    ''', (*params, *ingredients, user['id'])).fetchall()
 
 def visible_recipe(db, user, recipe_id):
     recipe = db.execute('SELECT * FROM recipes WHERE id=?', (recipe_id,)).fetchone()
@@ -775,9 +827,15 @@ def initialize_database(db_path):
                 f'{db_path.stem}.pre-v{SCHEMA_VERSION}-{stamp}-{secrets.token_hex(3)}{db_path.suffix}')
             with closing(sqlite3.connect(backup_path)) as backup:
                 db.backup(backup)
+                remove_ephemeral_from_snapshot(backup)
                 if backup.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                     raise RuntimeError('Pre-upgrade backup failed verification')
-        db.execute('PRAGMA foreign_keys=ON')
+        # Only a legacy vault parent-table swap needs constraint actions paused.
+        # The full foreign_key_check below still runs before committing.
+        if document_vault.needs_vault_rebuild(db):
+            db.execute('PRAGMA foreign_keys=OFF')
+        else:
+            db.execute('PRAGMA foreign_keys=ON')
         try:
             db.execute('BEGIN IMMEDIATE')
             for statement in SCHEMA.split(';'):
@@ -849,8 +907,7 @@ def initialize_database(db_path):
                 default_list_id = default_list[0]
             db.execute('UPDATE shopping_items SET list_id=? WHERE list_id IS NULL',
                        (default_list_id,))
-            if 'pdf_index_state' not in {row[1] for row in db.execute('PRAGMA table_info(vault_documents)')}:
-                document_vault.upgrade_passages(db)
+            document_vault.upgrade_vault(db)
             if db.execute('PRAGMA foreign_key_check').fetchone():
                 raise RuntimeError('Database relationships failed verification')
             db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
@@ -1328,6 +1385,9 @@ def create_app(test_config=None):
         INFERENCE_ENABLED=os.environ.get('HOMEHUB_INFERENCE', '1') != '0',
         DOCUMENT_INDEXING_ENABLED=os.environ.get('HOMEHUB_DOCUMENT_INDEXING', '1') != '0',
         DOCUMENT_INDEX_SCHEDULED=os.environ.get('HOMEHUB_SCHEDULE_DOCUMENT_INDEXING', '0') == '1',
+        DOCUMENT_OCR_ENABLED=os.environ.get('HOMEHUB_DOCUMENT_OCR', '0') == '1',
+        IMAGE_OCR_ENABLED=os.environ.get('HOMEHUB_IMAGE_OCR', '0') == '1',
+        POSTER_EVENTS_ENABLED=os.environ.get('HOMEHUB_POSTER_EVENTS', '0') == '1',
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE='Lax',
         SESSION_COOKIE_SECURE=os.environ.get('HOMEHUB_COOKIE_SECURE', '').strip().lower()
@@ -1363,12 +1423,63 @@ def create_app(test_config=None):
             return list_openai_models(endpoint, api_key=app.config['CHAT_API_KEY'])
         return list_ollama_models(app.config['OLLAMA_BASE_URL'])
 
+    def poster_enabled(db):
+        return (app.config['POSTER_EVENTS_ENABLED']
+                and app.config['DOCUMENT_INDEXING_ENABLED'] and chat_is_enabled(db))
+
+    def poster_source(db, owner_id, document_id):
+        return db.execute('''
+            SELECT d.id,d.filename,d.revision,d.ephemeral FROM vault_documents d JOIN users u ON u.id=d.owner_id
+            WHERE d.id=? AND d.owner_id=? AND u.active=1 AND u.account_kind='person'
+              AND ((? AND d.media_type IN ('image/png','image/jpeg') AND d.index_state='ready')
+                   OR (d.ephemeral=1 AND ((d.media_type='text/plain' AND d.indexed_text IS NOT NULL)
+                                        OR (d.media_type='application/pdf' AND d.index_state='ready'))))
+        ''', (document_id, owner_id, app.config['IMAGE_OCR_ENABLED'])).fetchone()
+
+    def process_poster_job(db, job):
+        _, owner_id, document_id, revision = job['chat_key']
+        poster = poster_source(db, owner_id, document_id)
+        if not poster_enabled(db) or poster is None or poster['revision'] != revision:
+            raise ChatProviderError('This poster is no longer available for event proposals.')
+        passages = db.execute('''
+            SELECT p.text FROM vault_passages p JOIN vault_documents d ON d.id=p.document_id
+            WHERE d.id=? AND d.revision=? ORDER BY p.id LIMIT 8
+        ''', (document_id, revision))
+        # Each passage includes 20 overlapping words for search; send each word only once.
+        source = ' '.join(' '.join(row['text'].split()[:100]) for row in passages)
+        encoded = source.encode('utf-8')
+        if len(encoded) > poster_events.MAX_SOURCE_BYTES:
+            source = encoded[:poster_events.MAX_SOURCE_BYTES].decode('utf-8', errors='ignore').rsplit(' ', 1)[0]
+        db.close()
+        g.pop('db', None)
+        if not source:
+            raise ChatProviderError('No recognized text is available for this poster.')
+        provider = chat_provider(job['provider'], job['endpoint'])
+        completion = app.config.get('CHAT_COMPLETION') or provider.complete
+        response = completion(job['model'], poster_events.messages(source))
+        proposals = []
+        for candidate, evidence in poster_events.candidates(response, source):
+            if candidate['end_time'] and not candidate['start_time']:
+                continue
+            form = {**candidate, 'event_date': candidate['date'],
+                    'all_day': '1' if not candidate['start_time'] else '0'}
+            try:
+                event = event_form_values(form)
+            except BadRequest:
+                continue
+            event['evidence'] = evidence
+            if event not in proposals:
+                proposals.append(event)
+        return {'proposals': proposals, 'expires_at': time.monotonic() + poster_events.REVIEW_SECONDS}
+
     def process_chat_job(job):
         if not app.config['INFERENCE_ENABLED']:
             raise ChatProviderError('Inference is disabled on this installation.')
         with app.app_context():
             g.app_db_path = str(db_path)
             db = get_db()
+            if job['chat_key'][0] == 'poster':
+                return process_poster_job(db, job)
             conversation = db.execute(
                 'SELECT id,owner_user_id,title FROM chat_conversations '
                 'WHERE id=? AND owner_user_id=? AND created_at=?', job['chat_key'],
@@ -1393,6 +1504,7 @@ def create_app(test_config=None):
             messages.append({'role': 'user', 'content': job['prompt']})
             completion = app.config.get('CHAT_COMPLETION')
             rss_sources = None
+            response_model = job['model']
             shopping_proposal = None
             provider = chat_provider(job.get('provider', 'local_ollama'), job.get('endpoint', ''))
             queue = app.extensions['homehub_chat_queue']
@@ -1480,8 +1592,9 @@ def create_app(test_config=None):
                                     ],
                                 }, ensure_ascii=False)},
                             ]
-                            answer = (completion(job['model'], isolated) if completion is not None
-                                      else provider.complete(job['model'], isolated))
+                            document_model = job.get('document_model') or job['model']
+                            answer = (completion(document_model, isolated) if completion is not None
+                                      else provider.complete(document_model, isolated))
                             if not isinstance(answer, str) or not answer.strip():
                                 raise ChatProviderError('The model returned an empty document answer.')
                         else:
@@ -1533,12 +1646,14 @@ def create_app(test_config=None):
                         # Do not give feed content to the tool-enabled conversation.
                         if not articles:
                             response = 'No cached RSS articles are available to summarize.'
-                        elif completion is not None:
-                            response = completion(job['model'], summary_messages)
                         else:
-                            response = provider.complete(
-                                job['model'], summary_messages, on_chunk=on_chunk, on_phase=on_phase,
-                            )
+                            response_model = job.get('rss_model') or job['model']
+                            if completion is not None:
+                                response = completion(response_model, summary_messages)
+                            else:
+                                response = provider.complete(
+                                    response_model, summary_messages, on_chunk=on_chunk, on_phase=on_phase,
+                                )
                         break
                     assistant_message = dict(tool_response)
                     assistant_message['role'] = 'assistant'
@@ -1609,7 +1724,7 @@ def create_app(test_config=None):
                     'INSERT INTO chat_pairs(conversation_id,position,prompt,response,model,'
                     'created_at,submitted_at,completed_at,rss_sources,shopping_proposal) '
                     'VALUES(?,?,?,?,?,?,?,?,?,?)',
-                    (conversation['id'], position, job['prompt'], response, job['model'],
+                    (conversation['id'], position, job['prompt'], response, response_model,
                      completed_at, job['submitted_at'], completed_at,
                      json.dumps(rss_sources) if rss_sources is not None else None,
                      json.dumps(shopping_proposal) if shopping_proposal is not None else None),
@@ -1659,7 +1774,7 @@ def create_app(test_config=None):
                 return
             lower, lower_id = rss_digest.digest_window(db, schedule)
             articles = rss_digest.private_articles(db, user_id, lower, lower_id, cutoff)
-            model = setting_text(db, 'chat_model')
+            model = setting_text(db, 'chat_rss_model') or setting_text(db, 'chat_model')
             provider_kind = setting_text(db, 'chat_provider', 'local_ollama')
             endpoint = setting_text(db, 'chat_endpoint')
         sections = []
@@ -1727,12 +1842,13 @@ def create_app(test_config=None):
             epoch = request_state['restore_epoch']
         try:
             with background_database(epoch) as db:
-                document = document_vault.next_pdf(db)
+                document = document_vault.next_document(db, allow_image_ocr=app.config['IMAGE_OCR_ENABLED'])
             if document is None:
                 return None
-            pages, state = document_vault.extract_pdf(document['content'])
+            pages, state = document_vault.extract_document(
+                document['content'], document['media_type'], allow_ocr=app.config['DOCUMENT_OCR_ENABLED'])
             with background_database(epoch) as db:
-                return document_vault.save_pdf_index(db, document, pages, state)
+                return document_vault.save_document_index(db, document, pages, state)
         except BackgroundInterrupted:
             return 'discarded'
 
@@ -2049,6 +2165,12 @@ def create_app(test_config=None):
         db = get_db()
         page_mode = {'/lists': 'lists', '/calendar': 'calendar',
                      '/recipes': 'recipes'}.get(request.path, 'home')
+        recipe_query, recipe_scope = '', 'all'
+        if page_mode == 'recipes':
+            recipe_query = request.args.get('q', '').strip()
+            recipe_scope = request.args.get('scope', 'all')
+            if len(recipe_query) > 80 or recipe_scope not in ('all', 'shared', 'mine'):
+                abort(HTTPStatus.BAD_REQUEST, description='Choose a recipe filter and use up to 80 characters.')
         today = household_today()
         try:
             calendar_month = int(request.args.get('month', today.month))
@@ -2272,7 +2394,9 @@ def create_app(test_config=None):
             'ORDER BY contacts.name COLLATE NOCASE,contacts.id', (g.user['id'],)
         ).fetchall()
         return render_template('index.html',
-          recipes=visible_recipes(db, g.user) if page_mode == 'recipes' else [],
+          recipes=visible_recipes(db, g.user, query=recipe_query, scope=recipe_scope)
+          if page_mode == 'recipes' else [],
+          recipe_query=recipe_query, recipe_scope=recipe_scope,
           events=month_events, calendar_weeks=calendar_weeks,
           selected_date=selected_date.isoformat() if selected_date else None,
           calendar_month=calendar_month, calendar_year=calendar_year,
@@ -2704,6 +2828,7 @@ def create_app(test_config=None):
         chat_model = setting_text(db, 'chat_model')
         if chat_model and chat_model not in chat_models:
             chat_models.insert(0, chat_model)
+        task_models = {task: setting_text(db, f'chat_{task}') for task in CHAT_TASK_MODELS}
         return render_template('accounts.html', users=users, counts=counts,
                                ownership=ownership,
                                idle_hours=setting(db, 'session_idle_hours', limits.SESSION_IDLE_HOURS_DEFAULT),
@@ -2741,6 +2866,8 @@ def create_app(test_config=None):
                                    db, 'chat_enabled', limits.CHAT_ENABLED_DEFAULT),
                                inference_enabled=app.config['INFERENCE_ENABLED'],
                                chat_model=chat_model,
+                               task_model_labels=CHAT_TASK_MODELS, task_models=task_models,
+                               chat_model_limit=setting(db, 'chat_model_limit', CHAT_MODEL_LIMIT_DEFAULT),
                                chat_provider=chat_provider_kind,
                                chat_endpoint=chat_endpoint,
                                chat_models=chat_models,
@@ -2828,15 +2955,28 @@ def create_app(test_config=None):
             abort(HTTPStatus.BAD_REQUEST, description='Chat history limit is out of range.')
         if len(model) > 128:
             abort(HTTPStatus.BAD_REQUEST, description='Choose a valid installed model.')
+        db = get_db()
+        task_models = {
+            task: request.form.get(task, setting_text(db, f'chat_{task}')).strip()
+            for task in CHAT_TASK_MODELS
+        }
+        try:
+            model_limit = int(request.form.get('model_limit', setting(db, 'chat_model_limit', CHAT_MODEL_LIMIT_DEFAULT)))
+        except ValueError:
+            abort(HTTPStatus.BAD_REQUEST, description='Choose a valid model limit.')
+        if not 1 <= model_limit <= 4 or any(len(name) > 128 for name in task_models.values()):
+            abort(HTTPStatus.BAD_REQUEST, description='Configure at most four distinct models.')
+        selected_models = {name for name in (model, *task_models.values()) if name}
+        if len(selected_models) > model_limit:
+            abort(HTTPStatus.BAD_REQUEST, description='The selected models exceed the distinct model limit.')
         if enabled:
             try:
                 installed_models = chat_models_for(provider_kind, endpoint)
             except ChatProviderError as exc:
                 abort(HTTPStatus.BAD_REQUEST, description=str(exc))
-            if not model or model not in installed_models:
+            if not model or not selected_models.issubset(installed_models):
                 abort(HTTPStatus.BAD_REQUEST,
                       description='Choose a model available on the selected Chat API.')
-        db = get_db()
         with db:
             settings = [('chat_enabled', '1' if enabled else '0'),
                         ('chat_model', model),
@@ -2846,6 +2986,9 @@ def create_app(test_config=None):
             if 'provider' in request.form:
                 settings.extend((('chat_provider', provider_kind),
                                  ('chat_endpoint', endpoint)))
+            settings.extend((f'chat_{task}', name) for task, name in task_models.items() if task in request.form)
+            if 'model_limit' in request.form:
+                settings.append(('chat_model_limit', str(model_limit)))
             db.executemany(
                 'INSERT INTO app_settings(key,value) VALUES(?,?) '
                 'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
@@ -3040,6 +3183,8 @@ def create_app(test_config=None):
             'conversation_id': conversation_id,
             'chat_key': chat_key(conversation),
             'model': model,
+            'rss_model': setting_text(db, 'chat_rss_model'),
+            'document_model': setting_text(db, 'chat_document_model'),
             'provider': setting_text(db, 'chat_provider', 'local_ollama'),
             'endpoint': setting_text(db, 'chat_endpoint'),
             'prompt': prompt,
@@ -3077,7 +3222,7 @@ def create_app(test_config=None):
     def chat_request_status(request_id):
         require_chat_user()
         status = app.extensions['homehub_chat_queue'].status(request_id)
-        if (status is None or (status['owner_id'] != g.user['id']
+        if (status is None or status['conversation_id'] is None or (status['owner_id'] != g.user['id']
                                and g.user['role'] != 'admin')):
             abort(HTTPStatus.NOT_FOUND)
         conversation = load_chat(status['conversation_id'])
@@ -3251,50 +3396,126 @@ def create_app(test_config=None):
         response.headers['Cache-Control'] = 'no-store'
         return response
 
-    @app.get('/documents')
+    @app.get('/resources', defaults={'collection': 'resource'})
+    @app.get('/documents', defaults={'collection': 'document'})
     @login_required
-    def documents_page():
+    def documents_page(collection):
         query = request.args.get('q', '').strip()
         if len(query) > 80:
             abort(HTTPStatus.BAD_REQUEST, description='Search text must be at most 80 characters.')
+        category = request.args.get('category', '')
+        tag = request.args.get('tag', '').strip()
+        if category and category not in document_vault.CATEGORIES:
+            abort(HTTPStatus.BAD_REQUEST, description='Choose a valid category.')
+        try:
+            tag = document_vault.normalize_tag(tag) if tag else ''
+        except document_vault.VaultError as exc:
+            abort(HTTPStatus.BAD_REQUEST, description=str(exc))
+        ephemeral = collection == 'document' and request.args.get('temporary') == '1'
+        scope = {'collection': collection, 'category': category, 'tag': tag, 'ephemeral': ephemeral}
         indexing = app.config['DOCUMENT_INDEXING_ENABLED']
         db, user_id = get_db(), g.user['id']
-        documents = (document_vault.search_documents(db, user_id, query) if indexing else
-                     document_vault.visible_documents(db, user_id, query, search_contents=False))
+        image_ocr = app.config['IMAGE_OCR_ENABLED']
+        documents = (document_vault.search_documents(db, user_id, query, include_images=image_ocr, **scope)
+                     if indexing else document_vault.visible_documents(db, user_id, query,
+                                                                      search_contents=False, **scope))
         response = make_response(render_template('documents.html', documents=documents, query=query,
-                                                 indexing_enabled=indexing))
+                                                 categories=document_vault.CATEGORIES, **scope,
+                                                 indexing_enabled=indexing,
+                                                 ocr_enabled=app.config['DOCUMENT_OCR_ENABLED'],
+                                                 image_ocr_enabled=image_ocr,
+                                                 poster_events_enabled=poster_enabled(db)))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    def load_poster_review(document_id, request_id):
+        db = get_db()
+        owner_id = g.user['id']
+        poster = poster_source(db, owner_id, document_id) if poster_enabled(db) else None
+        status = chat_queue.status(request_id) if poster else None
+        if status is None or status['chat_key'] != ('poster', owner_id, document_id, poster['revision']):
+            abort(HTTPStatus.NOT_FOUND)
+        if status['result'] and time.monotonic() >= status['result']['expires_at']:
+            abort(HTTPStatus.NOT_FOUND)
+        return poster, status
+
+    @app.post('/documents/<int:document_id>/poster-events')
+    @login_required
+    def request_poster_events(document_id):
+        db, owner_id = get_db(), g.user['id']
+        poster = poster_source(db, owner_id, document_id) if poster_enabled(db) else None
+        if poster is None:
+            abort(HTTPStatus.NOT_FOUND)
+        model = setting_text(db, 'chat_poster_model') or setting_text(db, 'chat_model')
+        if not model:
+            abort(HTTPStatus.SERVICE_UNAVAILABLE, description='An administrator must select a Chat model.')
+        job_id = secrets.token_urlsafe(18)
+        job = {
+            'id': job_id, 'owner_id': owner_id,
+            'chat_key': ('poster', owner_id, document_id, poster['revision']),
+            'model': model, 'provider': setting_text(db, 'chat_provider', 'local_ollama'),
+            'endpoint': setting_text(db, 'chat_endpoint'), 'is_admin': False,
+        }
+        try:
+            chat_queue.enqueue(job, max_waiting=setting(db, 'chat_max_queue_depth', limits.CHAT_MAX_QUEUE_DEPTH_DEFAULT))
+        except ChatAlreadyPending as exc:
+            job_id = str(exc)
+        except ChatQueueFull:
+            abort(HTTPStatus.TOO_MANY_REQUESTS, description='The model queue is full. Try again shortly.')
+        return redirect(url_for('review_poster_events', document_id=document_id, request_id=job_id))
+
+    @app.get('/documents/<int:document_id>/poster-events/<request_id>')
+    @login_required
+    def review_poster_events(document_id, request_id):
+        poster, status = load_poster_review(document_id, request_id)
+        response = make_response(render_template('poster_events.html', poster=poster, status=status))
         response.headers['Cache-Control'] = 'no-store'
         return response
 
     @app.post('/documents/upload')
     @login_required
     def upload_document():
+        ephemeral = request.form.get('temporary') == '1'
         if not app.config['DOCUMENT_INDEXING_ENABLED'] and (request.form.get('index') == '1'
                                                            or request.form.get('chat') == '1'):
             abort(HTTPStatus.BAD_REQUEST, description='Document indexing is disabled.')
-        uploaded = request.files.get('file')
-        if uploaded is None:
+        uploaded = request.files.get('file') or (request.files.get('camera') if ephemeral else None)
+        pasted = request.form.get('pasted_text', '').strip() if ephemeral else ''
+        if uploaded is None and not pasted:
             abort(HTTPStatus.BAD_REQUEST, description='Choose a document to upload.')
+        if pasted and (uploaded is not None or len(pasted.encode('utf-8')) > 16 * 1024 or '\x00' in pasted):
+            abort(HTTPStatus.BAD_REQUEST, description='Paste up to 16 KiB of text, or upload one file.')
         db = get_db()
         try:
-            filename, media_type, content = document_vault.validate_upload(uploaded)
-            visibility, index, chat_enabled, index_pdf = document_vault.options(request.form, media_type, content)
+            if pasted:
+                filename, media_type, content = 'pasted-note.txt', 'text/plain', pasted.encode('utf-8')
+            else:
+                filename, media_type, content = document_vault.validate_upload(uploaded)
+            collection, category, tags = document_vault.classification(request.form, media_type)
+            visibility, index, chat_enabled, queue_index = document_vault.options(
+                request.form, media_type, content, allow_image_ocr=app.config['IMAGE_OCR_ENABLED'])
+            if ephemeral and (collection != 'document' or visibility != 'private' or chat_enabled):
+                raise document_vault.VaultError('Temporary intake is private and cannot be moved to Resources or Chat.')
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 document_vault.ensure_quota(db, g.user['id'], len(content))
                 inserted = db.execute(
                     'INSERT INTO vault_documents(revision,owner_id,filename,visibility,media_type,'
-                    'size,content,indexed_text,chat_enabled,pdf_index_state) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                    'size,content,indexed_text,chat_enabled,index_state,collection,category,tags,ephemeral) '
+                    'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                     (secrets.token_urlsafe(18), g.user['id'], filename, visibility, media_type,
-                     len(content), content, index, chat_enabled, 'queued' if index_pdf else None),
+                     len(content), content, index, chat_enabled, 'queued' if queue_index else None,
+                     collection, category, tags, int(ephemeral)),
                 )
+                if ephemeral:
+                    db.execute("INSERT OR IGNORE INTO app_settings VALUES('ephemeral_vault_used','1')")
                 if index:
                     document_vault.add_passages(db, inserted.lastrowid, [(None, index)])
         except document_vault.VaultFull as exc:
             abort(HTTPStatus.CONFLICT, description=str(exc))
         except document_vault.VaultError as exc:
             abort(HTTPStatus.BAD_REQUEST, description=str(exc))
-        return redirect(url_for('documents_page'))
+        return redirect(url_for('documents_page', collection=collection, temporary=1 if ephemeral else None))
 
     @app.get('/documents/<int:document_id>/download')
     @login_required
@@ -3322,27 +3543,35 @@ def create_app(test_config=None):
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 row = owned_document(db, document_id)
-                visibility, index, chat_enabled, index_pdf = document_vault.options(
-                    request.form, row['media_type'], row['content'])
-                if not indexing:
-                    db.execute('UPDATE vault_documents SET revision=?,visibility=? WHERE id=?',
-                               (secrets.token_urlsafe(18), visibility, document_id))
-                    return redirect(url_for('documents_page'))
-                pdf_state = row['pdf_index_state'] if index_pdf else None
-                if index_pdf and pdf_state not in ('ready', 'no_text'):
-                    pdf_state = 'queued'
+                collection, category, tags = document_vault.classification(request.form, row['media_type'], row)
+                image_ocr = app.config['IMAGE_OCR_ENABLED']
+                visibility, index, chat_enabled, queue_index = document_vault.options(
+                    request.form, row['media_type'], row['content'], allow_image_ocr=image_ocr)
+                if row['ephemeral'] and (collection != 'document' or visibility != 'private' or chat_enabled):
+                    raise document_vault.VaultError('Temporary intake must remain private and outside Resources and Chat.')
+                is_image = row['media_type'].startswith('image/')
+                if not indexing or (is_image and not image_ocr):
+                    db.execute('UPDATE vault_documents SET revision=?,visibility=?,collection=?,category=?,tags=? WHERE id=?',
+                               (secrets.token_urlsafe(18), visibility, collection, category, tags, document_id))
+                    return redirect(url_for('documents_page', collection=collection,
+                                            temporary=1 if row['ephemeral'] else None))
+                index_state = row['index_state'] if queue_index else None
+                retry_ocr = is_image or (row['media_type'] == 'application/pdf' and app.config['DOCUMENT_OCR_ENABLED'])
+                if queue_index and index_state != 'ready' and (index_state != 'no_text' or retry_ocr):
+                    index_state = 'queued'
                 db.execute(
                     'UPDATE vault_documents SET revision=?,visibility=?,indexed_text=?,chat_enabled=?,'
-                    'pdf_index_state=? WHERE id=?',
-                    (secrets.token_urlsafe(18), visibility, index, chat_enabled, pdf_state, document_id),
+                    'index_state=?,collection=?,category=?,tags=? WHERE id=?',
+                    (secrets.token_urlsafe(18), visibility, index, chat_enabled, index_state,
+                     collection, category, tags, document_id),
                 )
-                if pdf_state != 'ready':
+                if index_state != 'ready':
                     db.execute('DELETE FROM vault_passages WHERE document_id=?', (document_id,))
                     if index:
                         document_vault.add_passages(db, document_id, [(None, index)])
         except document_vault.VaultError as exc:
             abort(HTTPStatus.BAD_REQUEST, description=str(exc))
-        return redirect(url_for('documents_page'))
+        return redirect(url_for('documents_page', collection=collection, temporary=1 if row['ephemeral'] else None))
 
     @app.post('/documents/<int:document_id>/delete')
     @login_required
@@ -3351,11 +3580,12 @@ def create_app(test_config=None):
             abort(HTTPStatus.BAD_REQUEST, description='Confirm document deletion.')
         db = get_db()
         with db:
-            deleted = db.execute('DELETE FROM vault_documents WHERE id=? AND owner_id=?',
-                                 (document_id, g.user['id']))
-            if deleted.rowcount != 1:
+            deleted = db.execute('DELETE FROM vault_documents WHERE id=? AND owner_id=? RETURNING collection,ephemeral',
+                                 (document_id, g.user['id'])).fetchone()
+            if deleted is None:
                 abort(HTTPStatus.NOT_FOUND)
-        return redirect(url_for('documents_page'))
+        return redirect(url_for('documents_page', collection=deleted['collection'],
+                                temporary=1 if deleted['ephemeral'] else None))
 
     @app.route('/chat/shopping-proposals/<int:pair_id>/<token>', methods=['GET', 'POST'])
     @login_required
@@ -3904,6 +4134,35 @@ def create_app(test_config=None):
                             ('session_absolute_days', str(absolute))))
         flash('Session settings updated.')
         return redirect(url_for('accounts') + '#access-section')
+
+    @app.get('/lists/search')
+    @login_required
+    def search_lists():
+        query = request.args.get('q', '').strip()
+        if len(query) > limits.LIST_TITLE_MAXIMUM:
+            abort(HTTPStatus.BAD_REQUEST, description='Search text must be at most 80 characters.')
+        results = []
+        if query:
+            visible, params = visible_list_query(g.user)
+            term = query.lower()
+            results = get_db().execute(f'''
+                WITH visible AS ({visible}), hits AS (
+                    SELECT l.id AS list_id, l.title, l.kind, NULL AS item_id,
+                           NULL AS item_text, 0 AS done FROM visible l
+                    WHERE instr(lower(l.title), ?) > 0 OR instr(lower(l.category), ?) > 0
+                    UNION ALL
+                    SELECT l.id, l.title, l.kind, i.id, i.text, i.done
+                    FROM visible l JOIN shopping_items i ON i.list_id=l.id
+                    WHERE instr(lower(i.text), ?) > 0
+                )
+                SELECT * FROM hits
+                ORDER BY (item_id IS NOT NULL), done, title COLLATE NOCASE, list_id, item_id
+                LIMIT 51
+            ''', (*params, term, term, term)).fetchall()
+        response = make_response(render_template('list_search.html', query=query,
+                                                 results=results[:50], truncated=len(results) > 50))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
 
     @app.post('/lists')
     @login_required
@@ -4459,6 +4718,34 @@ def create_app(test_config=None):
         response.headers['Cache-Control'] = 'no-store'
         return response
 
+    @app.get('/recipes/ideas')
+    @login_required
+    def meal_ideas():
+        db, user = get_db(), g.user
+        book_id = request.args.get('book', '')
+        books = []
+        if app.config['DOCUMENT_INDEXING_ENABLED']:
+            books = [doc for doc in document_vault.visible_documents(db, user['id'], collection='resource')
+                     if doc['media_type'] == document_vault.EPUB_MEDIA_TYPE and doc['index_state'] == 'ready']
+        if book_id and not any(str(book['id']) == book_id for book in books):
+            abort(HTTPStatus.NOT_FOUND)
+        ingredients = [request.args.get(f'ingredient_{number}', '').strip() for number in range(1, 4)]
+        recipes, excerpts = [], []
+        submitted = any(f'ingredient_{number}' in request.args for number in range(1, 4))
+        if submitted:
+            terms = [' '.join(re.findall(r'[^\W_]+', ingredient.lower())) for ingredient in ingredients]
+            if any(len(ingredient) > 48 for ingredient in ingredients) or '' in terms or len(set(terms)) != 3:
+                abort(HTTPStatus.BAD_REQUEST, description='Enter three different ingredients, up to 48 characters each.')
+            recipes = meal_recipe_matches(db, user, terms)
+            if book_id and len(recipes) < 3:
+                excerpts = document_vault.cookbook_passages(db, user['id'], book_id, terms, 3 - len(recipes))
+        response = make_response(render_template(
+            'meal_ideas.html', books=books, book_id=book_id, ingredients=ingredients,
+            submitted=submitted, recipes=recipes, excerpts=excerpts,
+        ))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
     @app.post('/recipes')
     @login_required
     def add_recipe():
@@ -4702,12 +4989,28 @@ def create_app(test_config=None):
                  'recipe_title_auto': int(bool(recipe))}
         if default_title:
             event['title'] = default_title
+        from_poster = 'poster' in request.args
+        if from_poster:
+            poster_id = request.args.get('poster', type=int)
+            request_id = request.args.get('request_id', '')
+            candidate_index = request.args.get('candidate', type=int)
+            if poster_id is None or candidate_index is None or candidate_index < 0 or not request_id:
+                abort(HTTPStatus.NOT_FOUND)
+            _, status = load_poster_review(poster_id, request_id)
+            proposals = (status['result'] or {}).get('proposals', [])
+            if candidate_index >= len(proposals):
+                abort(HTTPStatus.NOT_FOUND)
+            event.update(proposals[candidate_index], visibility='private', recipe_id=None,
+                         recipe_servings=None, meal_prep=0, meal_slot=None, recipe_title_auto=0)
         users = db.execute(
             'SELECT id,display_name,username,account_kind FROM users '
             'WHERE active=1 ORDER BY account_kind,display_name COLLATE NOCASE,id'
         ).fetchall()
-        return render_template('event_form.html', event=event, editing=False,
-                               users=users, selected_participant_ids=[], recipes=recipes)
+        response = make_response(render_template('event_form.html', event=event, editing=False,
+                                                 users=users, selected_participant_ids=[], recipes=recipes))
+        if from_poster:
+            response.headers['Cache-Control'] = 'no-store'
+        return response
 
     @app.post('/events')
     @login_required
@@ -4935,12 +5238,12 @@ def create_app(test_config=None):
 
     @app.cli.command('index-documents')
     def index_documents():
-        """Process one opted-in PDF from the local document vault."""
+        """Process one opted-in document from the local vault."""
         if not app.config['DOCUMENT_INDEXING_ENABLED']:
             click.echo('Document indexing is disabled.')
             return
         state = run_document_index()
-        click.echo(f'PDF indexing: {state}.' if state else 'No PDF waiting for indexing.')
+        click.echo(f'Document indexing: {state}.' if state else 'No document waiting for indexing.')
 
     @app.cli.command('create-admin')
     @click.option('--username', 'provided_username', default=None)

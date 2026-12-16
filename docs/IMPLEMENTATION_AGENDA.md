@@ -556,6 +556,11 @@ with the Chat suite:
 
 ### Chat suite
 
+- **Task model settings:** Admin can set a default Chat model and optional
+  overrides for RSS summaries/digests, document answers, and poster event
+  extraction, all on the configured provider. The distinct-model limit
+  defaults to one and permits up to four; reuse of a model across tasks
+  counts only once. This setting does not manage server-side model residency.
 - **F4 — Working-state bubbles (implemented locally):** Keep queue position
   separate. Show Working… until a stream reports reasoning (`🧠...`) or starts
   sending a reply (`🗣️...`). Do not expose or save structured reasoning text.
@@ -637,8 +642,11 @@ with the Chat suite:
   using the same database as the service. Alternatively set
   `HOMEHUB_SCHEDULE_DOCUMENT_INDEXING=1` to process one queued PDF per
   background check (about once a minute). It does not send PDFs or excerpts to a model, and the existing
-  separate Chat opt-in remains available for indexed UTF-8 text only. Scanned
-  PDFs need a later OCR step.
+  separate Chat opt-in remains available for indexed UTF-8 text only.
+  Scanned PDFs can opt into local English OCR at deployment level with
+  `HOMEHUB_DOCUMENT_OCR=1`; the worker tries the first four pages only if
+  embedded-text extraction finds nothing. Live LXC OCR quality and resource
+  profiling are pending.
 - **Standardize the passage contract, not the model.** Add adapters in small
   increments, keeping permissions in each source module. Identify each
   passage by the source, its revision, and a page, section, or timestamp.
@@ -655,8 +663,75 @@ with the Chat suite:
   preferring the person's recipes over cookbooks. School email is a future
   source; choose an import path and sharing boundary before connecting a
   mailbox.
-- **Next candidates:** OCR for scanned receipts/manuals, then selected English
-  books and recipe/list adapters. Compare keyword retrieval with embeddings
+- **Recipe retrieval:** Recipes searches existing titles, descriptions,
+  ingredients, and methods without a model or a separate index. Results use
+  current recipe access, exclude personal notes, and prefer the reader's own
+  recipes when the same number of search terms match.
+- **List retrieval:** Search authorized shopping and to-do lists by title,
+  category, or item text, with links to original lists and items. Search reads
+  live data without inference or a separate index. Chore schedules continue
+  to use their existing day and assignee filters.
+- **Selected English book imports:** Documents accepts individual unencrypted
+  EPUBs and indexes up to 1 MiB of text from the first 128 spine sections.
+  Search cites section numbers in reading order and links to the original
+  download. EPUBs share the existing document quotas, worker, and privacy
+  settings. This is not a bulk import, browser reader, or Chat cookbook tool.
+- **Documents and Resources:** The v30 upgrade moves existing EPUBs to the
+  Resources collection and leaves other originals in Documents. Owners can
+  move any format between collections and set a broad category and up to
+  eight tags. Both shelves use the same vault permissions and quotas;
+  category and exact-tag filters work with or without text indexing.
+  Start with owner-edited metadata. Any later model-generated tags should
+  be proposed for review, never silently move files, change permissions, or
+  upload originals.
+- **Starter cooking references:** Resources links to the three approved
+  BCcampus titles: [Basic Kitchen and Food Service
+  Management](https://opentextbc.ca/basickitchenandfoodservicemanagement/)
+  for recipe scaling and yield, [Understanding Ingredients for the Canadian
+  Baker](https://opentextbc.ca/ingredients/) for ingredient behavior, and
+  [Modern Pastry and Plated Dessert
+  Techniques](https://opentextbc.ca/modernpastryandplateddesserts/) for pastry
+  methods. The BC Cook Articulation Committee titles are CC BY 4.0 except
+  where noted; some covers and figures have different terms. Preserve
+  title, author, source, license link, and change notes for every import;
+  exclude separately licensed material unless its terms are also tracked.
+  Keep the GPL application license separate from content notices. No book
+  files are bundled or auto-indexed; Wikibooks is out of scope for this
+  starter set.
+- **Ephemeral documents:** Documents has a private intake view for pasted
+  text or uploaded sources, with a camera hint on supported devices. The
+  source stays outside retained searches and general Chat. Owners may
+  request the existing reviewable event proposals from indexed text or
+  images and discard the source independently of any saved calendar event.
+  Home Hub removes temporary intake and its search data from published
+  database backups. Camera behavior needs a mobile smoke test. Mailbox
+  integration and structured recipe extraction are not part of this slice.
+  The v31 upgrade also repairs pre-merge databases with the current vault
+  schema but missing Flyers tables: merging added those tables without
+  taking a new schema version on top of the Documents branch.
+- **Meal ideas:** Enter three ingredients to find up to three saved recipes
+  or passages from one explicitly selected, indexed EPUB. Prefer your own
+  matching recipes, show how many ingredients matched, and use cookbook
+  excerpts only for remaining slots. Excerpts cite the book and section and
+  are not presented as complete recipes. Recheck current recipe and book
+  access. There is no model call, and disabling document indexing removes
+  the cookbook option without disabling saved-recipe matching.
+- **Local image OCR:** Documents stores PNG and JPEG originals and can index
+  English text from opted-in images (for example, receipts or event posters).
+  `HOMEHUB_IMAGE_OCR=1` enables the optional Pillow/Tesseract worker path.
+  It accepts up to 16 megapixels for OCR, resizes on the LXC, and sends no
+  raster or text to an inference node. Disabling image OCR pauses queued
+  image jobs and hides their text results without deleting originals;
+  the PDF OCR setting is independent. Native LXC smoke testing is pending.
+- **Poster calendar proposals:** Enable with `HOMEHUB_POSTER_EVENTS=1` on
+  an installation with local image OCR and Chat enabled. The image owner
+  may send a bounded OCR excerpt (not the image) to the configured model
+  through the shared Chat queue. Proposals use quoted ISO or English
+  month-name dates with an explicit year, expire after ten minutes, and
+  open the normal Calendar editor with private visibility preselected.
+  No event or Chat history entry is created automatically. Live small-model
+  extraction quality remains to be checked.
+- **Next candidates:** Compare keyword retrieval with embeddings
   only on misses from the evaluation set. Profile on the CPU-only inference
   node (8 GB RAM, four i5-8500T cores); keep keyword search independent of it,
   and bound background model work so interactive Chat can take the next slot.
@@ -667,6 +742,18 @@ with the Chat suite:
   leave room for timestamps in shared infrastructure without building a
   voice-specific subsystem now. A dictated list should likewise be reviewed
   before applying changes.
+- **Email intake feasibility study (end of this LLM round):** Compare
+  read-only access to explicitly selected mail (for example, a dedicated IMAP
+  folder) with a private local receiver for messages intentionally forwarded
+  to Home Hub. Use school communications as the pilot: summarize selected
+  messages with links or references to the originals, and optionally propose
+  calendar events or supported changes in other modules. Require user review
+  before any write; the study does not authorize connecting a mailbox or
+  running a receiver. Compare consent and account mapping, forwarded-message
+  authenticity, duplicate and revised announcements, timezone/relative-date
+  handling, attachment scope, retention and deletion, and prompt-injection
+  isolation. Measure operating cost on the target LXC and identify what still
+  works without an inference server. Do not expose the receiver publicly.
 
 ### Home
 

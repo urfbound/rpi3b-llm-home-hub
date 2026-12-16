@@ -106,6 +106,21 @@ def test_chat_cannot_be_enabled_without_an_installed_model(app, model):
     assert setting_values(app) == {}
 
 
+def test_distinct_task_models_are_limited_and_verified(app):
+    admin = sign_in(app, 'admin', 'admin chat password')
+    fields = dict(chat_enabled='1', model='gemma3:270m', max_queue_depth='8',
+                  pairs_per_chat='16', rss_model='qwen2.5:0.5b', poster_model='qwen2.5:0.5b')
+    assert b'name="rss_model"' in admin.get('/admin/accounts').data
+    assert post(admin, **fields, model_limit='1').status_code == HTTPStatus.BAD_REQUEST
+    assert setting_values(app) == {}
+    assert post(admin, **fields, model_limit='2', document_model='not-installed').status_code == HTTPStatus.BAD_REQUEST
+    assert post(admin, **fields, model_limit='2').status_code == HTTPStatus.FOUND
+    settings = setting_values(app)
+    assert settings['chat_model_limit'] == '2'
+    assert settings['chat_rss_model'] == 'qwen2.5:0.5b'
+    assert settings['chat_poster_model'] == 'qwen2.5:0.5b'
+
+
 @pytest.mark.parametrize(('queue_depth', 'pair_limit'), [
     (str(CHAT_MAX_QUEUE_DEPTH_MINIMUM - 1), str(CHAT_PAIRS_PER_CHAT_DEFAULT)),
     (str(CHAT_MAX_QUEUE_DEPTH_MAXIMUM + 1), str(CHAT_PAIRS_PER_CHAT_DEFAULT)),
