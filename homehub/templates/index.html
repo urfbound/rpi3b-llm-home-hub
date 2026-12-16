@@ -322,6 +322,7 @@
           <summary class="button" aria-label="More actions for {{ item['text'] }}">More</summary>
           <div class="actions">
             <a href="{{ url_for('flyers_page', item_id=item['id']) }}">Compare flyer prices</a>
+            {% if current_user.account_kind == 'person' %}<a href="{{ url_for('flyer_quick', item_id=item['id']) }}">Log price</a>{% endif %}
             {% if item['created_by'] == current_user['id'] or current_user['role'] == 'admin' %}
             {{ confirm_delete('delete-item-' ~ item['id'], url_for('delete_list_item', item_id=item['id']), csrf_token,
               'Delete ' ~ item['text'] ~ '?', 'This item will be removed from ' ~ selected_list['title'] ~ '.',

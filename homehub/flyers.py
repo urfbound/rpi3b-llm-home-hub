@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS flyer_stores (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name TEXT NOT NULL COLLATE NOCASE,
+    flyer_url TEXT NOT NULL DEFAULT '',
     UNIQUE(owner_id,name)
 );
 CREATE TABLE IF NOT EXISTS flyer_offers (
@@ -78,16 +79,29 @@ def edition_status(start, end, today):
     return 'Current'
 
 
-def parse_import(form):
-    source = form.get('source', '').strip()
-    rows = '\n'.join(form.get('rows', '').splitlines()).strip('\n')
+def source_url(value):
+    source = value.strip()
     url = urlsplit(source)
-    start = date.fromisoformat(form.get('valid_from', ''))
-    end = date.fromisoformat(form.get('valid_to', ''))
     if (len(source) > 500 or '\\' in source or any(ord(c) < 32 for c in source)
             or url.scheme not in ('https', 'http') or not url.hostname
             or url.username is not None or url.password is not None):
         raise ValueError('Enter a valid source URL without credentials.')
+    return source
+
+
+def quick_rows(form):
+    columns = [form.getlist(field) for field in ('title', 'price', 'qualifier')]
+    if not 1 <= len(columns[0]) <= 5 or any(len(column) != len(columns[0]) for column in columns):
+        raise ValueError('Enter up to five offers.')
+    return '\n'.join('\t'.join(' '.join(value.split()) for value in row)
+                     for row in zip(*columns) if any(value.strip() for value in row))
+
+
+def parse_import(form, *, quick=False):
+    source = source_url(form.get('source', ''))
+    rows = quick_rows(form) if quick else '\n'.join(form.get('rows', '').splitlines()).strip('\n')
+    start = date.fromisoformat(form.get('valid_from', ''))
+    end = date.fromisoformat(form.get('valid_to', ''))
     if end < start or (end - start).days > 90:
         raise ValueError('Choose an offer window of at most 91 days.')
     if len(rows.encode()) > 32768 or len(rows.splitlines()) > 300:
@@ -110,6 +124,10 @@ def replace_edition(db, store_id, edition, offers, retain_history):
         'DELETE FROM flyer_offers WHERE store_id=? AND source=? AND valid_from=? AND valid_to=?',
         (store_id, *edition),
     )
+    add_offers(db, store_id, edition, offers, retain_history)
+
+
+def add_offers(db, store_id, edition, offers, retain_history):
     db.executemany(
         'INSERT OR IGNORE INTO flyer_offers(store_id,source,valid_from,valid_to,title,title_key,'
         'price_cents,offer_quantity,basis_quantity,basis_unit,qualifier,advertised_price,retain_history) '
@@ -147,6 +165,14 @@ def unit_price(row):
 
 def is_comparable(row):
     return not row['qualifier'] and row['offer_quantity'] == 1
+
+
+def comparison_price(row):
+    if not is_comparable(row):
+        return ''
+    dimension, rate = unit_price(row)
+    quantity, label = {'mass': (1000, 'kg'), 'volume': (1000, 'L'), 'count': (1, 'each')}[dimension]
+    return f'${float(rate * quantity / 100):.2f}/{label}'
 
 
 def best_prices(rows, *, minimum=1):

@@ -10,22 +10,23 @@
   </p>
   <p>{{ excluded }} row{{ '' if excluded == 1 else 's' }} excluded.</p>
   {% if review %}<p>Rows to correct: {{ review|map(attribute='row')|join(', ') }}.</p>{% endif %}
-  <ul>{% for offer in offers %}<li>{{ offer.title }} · {{ offer.advertised_price }}{% if offer.qualifier %} · {{ offer.qualifier }}{% endif %}</li>{% else %}<li>No valid offers.</li>{% endfor %}</ul>
+  <ul>{% for offer in offers %}<li>{{ offer.title }} · {{ offer.advertised_price }}{% if offer.qualifier %} · {{ offer.qualifier }}{% endif %}{% if quick %}{% set unit_price = comparison_price(offer) %}{% if unit_price and unit_price != offer.advertised_price %} · {{ unit_price }}{% endif %}{% endif %}</li>{% else %}<li>No valid offers.</li>{% endfor %}</ul>
   {% if offers %}
   <form method="post">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <input type="hidden" name="review" value="{{ token }}">
+    {% if quick %}<input type="hidden" name="mode" value="quick">{% endif %}
     <input type="hidden" name="store_id" value="{{ store.id }}">
     <input type="hidden" name="source" value="{{ edition[0] }}">
     <input type="hidden" name="valid_from" value="{{ edition[1] }}">
     <input type="hidden" name="valid_to" value="{{ edition[2] }}">
     <textarea name="rows" hidden>{{ rows }}</textarea>
     <label><input type="checkbox" name="retain_history" value="1">
-      Keep price history after this edition expires (only if the source permits it)
+      Keep price history for {{ 'these offers' if quick else 'this edition' }} after expiry (only if the source permits it)
     </label>
-    <button class="primary">Save reviewed edition</button>
+    <button class="primary">{{ 'Save prices' if quick else 'Save reviewed edition' }}</button>
   </form>
   {% endif %}
-  <p><a href="{{ url_for('flyers_page') }}">Back to Flyers</a></p>
+  <p>{% if quick %}<a href="{{ url_for('flyer_quick', store_id=store.id) }}">Log prices for {{ store.name }}</a> · {% endif %}<a href="{{ url_for('flyers_page') }}">Back to Flyers</a></p>
 </section>
 {% endblock %}

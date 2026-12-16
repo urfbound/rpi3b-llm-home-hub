@@ -5,7 +5,9 @@
   <small>{{ offer.valid_from|friendly_date }} to {{ offer.valid_to|friendly_date }} · <a href="{{ offer.source }}" rel="noreferrer">Source</a></small>
 {% endmacro %}
 {% block content %}
-<div class="page-heading"><div><h1>Flyers</h1><p>Compare reviewed offers from your tracked stores.</p></div></div>
+<div class="page-heading"><div><h1>Flyers</h1><p>Compare reviewed offers from your tracked stores.</p></div>
+  {% if stores and current_user.account_kind == 'person' %}<a class="button" href="{{ url_for('flyer_quick') }}">Log prices</a>{% endif %}
+</div>
 <section class="panel">
   <h2>Compare an item</h2>
   <form method="get">
@@ -89,11 +91,17 @@
   {% if missing_recipes %}<p>{{ missing_recipes }} recipes left unranked because a price or compatible quantity was missing.</p>{% endif %}
   {% endif %}
 </section>
-<section class="panel">
+<section class="panel" id="tracked-stores">
   <h2>Tracked stores <small>{{ stores|length }} / {{ store_limit }}</small></h2>
   <ul>{% for store in stores %}
     <li>{{ store.name }}
-      {% if editions.get(store.id) %}
+      <p><a href="{{ url_for('flyer_quick', store_id=store.id) }}">Log prices</a>
+      {% if store.flyer_url %} · <a href="{{ store.flyer_url }}" target="_blank" rel="noreferrer">Open official flyer (new tab)</a>{% endif %}</p>
+      {% set saved_editions = editions.get(store.id, {}) %}
+      {% if not saved_editions or saved_editions.keys()|map(attribute=1)|min > today %}
+        <small>No current edition imported</small>
+      {% endif %}
+      {% if saved_editions %}
       <ul>{% for (source, start, end), offers in editions[store.id].items() %}
         <li><details>
           <summary>{{ 'Upcoming' if start > today else 'Current' }} edition · {{ start|friendly_date }} to {{ end|friendly_date }} · {{ offers|length }} offers</summary>
@@ -104,6 +112,13 @@
         </details></li>
       {% endfor %}</ul>
       {% else %}<small> · No current or upcoming edition imported</small>{% endif %}
+      <details><summary>Edit official flyer link</summary>
+        <form method="post" action="{{ url_for('flyer_update_store_link', store_id=store.id) }}">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <label>Official flyer URL <input type="url" name="flyer_url" maxlength="500" value="{{ store.flyer_url }}"></label>
+          <button>Save link</button>
+        </form>
+      </details>
       <form method="post" action="{{ url_for('flyer_remove_store', store_id=store.id) }}">
         <input type="hidden" name="_csrf" value="{{ csrf_token }}">
         <label><input type="checkbox" required> Remove this store and its offers</label>
@@ -115,6 +130,7 @@
   <form method="post" action="{{ url_for('flyer_add_store') }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <label>Store name and location <input name="name" maxlength="100" required></label>
+    <label>Official flyer URL (optional) <input type="url" name="flyer_url" maxlength="500"></label>
     <button>Add store</button>
   </form>
   {% endif %}

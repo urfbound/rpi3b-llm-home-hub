@@ -919,6 +919,8 @@ def initialize_database(db_path):
             if 'retain_history' not in flyer_columns:
                 db.execute('ALTER TABLE flyer_offers ADD COLUMN retain_history INTEGER NOT NULL '
                            'DEFAULT 0 CHECK(retain_history IN (0,1))')
+            if 'flyer_url' not in {row[1] for row in db.execute('PRAGMA table_info(flyer_stores)')}:
+                db.execute("ALTER TABLE flyer_stores ADD COLUMN flyer_url TEXT NOT NULL DEFAULT ''")
             if db.execute('PRAGMA foreign_key_check').fetchone():
                 raise RuntimeError('Database relationships failed verification')
             db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
@@ -3318,6 +3320,12 @@ def create_app(test_config=None):
             abort(HTTPStatus.NOT_FOUND)
         return row
 
+    def flyer_shopping_item(db, item_id):
+        item = db.execute('SELECT list_id,text FROM shopping_items WHERE id=?', (item_id,)).fetchone()
+        if not item or visible_list(db, g.user, item['list_id'])['kind'] != 'shopping':
+            abort(HTTPStatus.NOT_FOUND)
+        return item
+
     @app.get('/flyers')
     @login_required
     def flyers_page():
@@ -3328,10 +3336,7 @@ def create_app(test_config=None):
         query = request.args.get('q', '').strip()
         item_id = request.args.get('item_id', type=int)
         if 'item_id' in request.args:
-            item = db.execute('SELECT list_id,text FROM shopping_items WHERE id=?', (item_id,)).fetchone()
-            if not item or visible_list(db, g.user, item['list_id'])['kind'] != 'shopping':
-                abort(HTTPStatus.NOT_FOUND)
-            query = item['text']
+            query = flyer_shopping_item(db, item_id)['text']
         list_id = request.args.get('list_id')
         if len(query) > 300:
             abort(HTTPStatus.BAD_REQUEST)
@@ -3400,15 +3405,70 @@ def create_app(test_config=None):
         name = ' '.join(request.form.get('name', '').split())
         if not 1 <= len(name) <= 100:
             abort(HTTPStatus.BAD_REQUEST)
+        link = flyer_store_link()
         db = get_db()
         with db:
             db.execute('BEGIN IMMEDIATE')
             if db.execute('SELECT COUNT(*) FROM flyer_stores WHERE owner_id=?',
                           (g.user['id'],)).fetchone()[0] >= flyers.STORE_LIMIT:
                 abort(HTTPStatus.CONFLICT, description='Up to 16 stores can be tracked.')
-            db.execute('INSERT OR IGNORE INTO flyer_stores(owner_id,name) VALUES(?,?)',
-                       (g.user['id'], name))
+            db.execute('INSERT OR IGNORE INTO flyer_stores(owner_id,name,flyer_url) VALUES(?,?,?)',
+                       (g.user['id'], name, link))
         return redirect(url_for('flyers_page'))
+
+    def flyer_store_link():
+        value = request.form.get('flyer_url', '').strip()
+        try:
+            return flyers.source_url(value) if value else ''
+        except ValueError as exc:
+            abort(HTTPStatus.BAD_REQUEST, description=str(exc))
+
+    @app.post('/flyers/stores/<int:store_id>/link')
+    @login_required
+    def flyer_update_store_link(store_id):
+        db = get_db()
+        with db:
+            updated = db.execute('UPDATE flyer_stores SET flyer_url=? WHERE id=? AND owner_id=?',
+                                 (flyer_store_link(), store_id, g.user['id']))
+            if updated.rowcount != 1:
+                abort(HTTPStatus.NOT_FOUND)
+        return redirect(url_for('flyers_page'))
+
+    @app.get('/flyers/quick')
+    @login_required
+    def flyer_quick():
+        if g.user['account_kind'] != 'person':
+            abort(HTTPStatus.FORBIDDEN)
+        db = get_db()
+        owner = g.user['id']
+        item_id = request.args.get('item_id', type=int)
+        title = flyer_shopping_item(db, item_id)['text'] if 'item_id' in request.args else ''
+        stores = db.execute('SELECT * FROM flyer_stores WHERE owner_id=? ORDER BY name', (owner,)).fetchall()
+        if 'store_id' in request.args:
+            store_id = request.args.get('store_id', type=int)
+            store = next((row for row in stores if row['id'] == store_id), None)
+            if store is None:
+                abort(HTTPStatus.NOT_FOUND)
+        else:
+            latest = db.execute(
+                'SELECT o.store_id FROM flyer_offers o JOIN flyer_stores s ON s.id=o.store_id '
+                'WHERE s.owner_id=? ORDER BY o.id DESC LIMIT 1', (owner,),
+            ).fetchone()
+            store = next((row for row in stores if latest and row['id'] == latest['store_id']),
+                         stores[0] if stores else None)
+        today = household_today(db).isoformat()
+        edition = None
+        if store:
+            edition = db.execute(
+                'SELECT source,valid_from,valid_to FROM flyer_offers '
+                'WHERE store_id=? AND valid_to>=? ORDER BY id DESC LIMIT 1', (store['id'], today),
+            ).fetchone()
+        response = make_response(render_template(
+            'flyers_quick.html', stores=stores, store=store, edition=edition, item_id=item_id,
+            title=title, today=today,
+        ))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
 
     @app.post('/flyers/stores/<int:store_id>/remove')
     @login_required
@@ -3427,6 +3487,7 @@ def create_app(test_config=None):
         db = get_db()
         owner = g.user['id']
         approval = request.form.get('review')
+        quick = request.form.get('mode') == 'quick'
         retain_history = int(request.form.get('retain_history') == '1')
         household_date = household_today(db)
         cutoff = flyers.retention_cutoff(household_date)
@@ -3440,7 +3501,7 @@ def create_app(test_config=None):
             if store is None:
                 abort(HTTPStatus.NOT_FOUND)
             try:
-                edition, rows, offers, review = flyers.parse_import(request.form)
+                edition, rows, offers, review = flyers.parse_import(request.form, quick=quick and not approval)
             except ValueError:
                 abort(HTTPStatus.BAD_REQUEST, description='Check the source, dates, and import size.')
             if edition[2] < cutoff:
@@ -3449,7 +3510,7 @@ def create_app(test_config=None):
 
             def signature(revision):
                 return login_key(app.config['SECRET_KEY'], 'flyer-import',
-                                 json.dumps([owner, store['id'], edition, rows, revision]))
+                                 json.dumps([owner, store['id'], edition, rows, revision, quick]))
 
             if approval:
                 revision, _, key = approval.partition('.')
@@ -3458,18 +3519,24 @@ def create_app(test_config=None):
                 wanted = list(dict.fromkeys((row['title'], row['advertised_price'], row['qualifier'], retain_history)
                                             for row in offers))
                 desired = hashlib.sha256(json.dumps(wanted).encode()).hexdigest()
-                if current != desired:
+                if quick:
+                    flyers.add_offers(db, store['id'], edition, offers, retain_history)
+                elif current != desired:
                     if revision != current:
                         abort(HTTPStatus.CONFLICT, description='This edition changed; review the import again.')
                     flyers.replace_edition(db, store['id'], edition, offers, retain_history)
-                    if db.execute('SELECT COUNT(*) FROM flyer_offers').fetchone()[0] > flyers.OFFER_LIMIT:
-                        abort(HTTPStatus.CONFLICT, description='The flyer pilot cache has reached 5,000 offers.')
+                if db.execute('SELECT COUNT(*) FROM flyer_offers').fetchone()[0] > flyers.OFFER_LIMIT:
+                    abort(HTTPStatus.CONFLICT, description='The flyer pilot cache has reached 5,000 offers.')
+                if quick:
+                    flash(f'Prices saved for {store["name"]}.')
+                    return redirect(url_for('flyer_quick', store_id=store['id']))
                 flash(f'Flyer saved for {store["name"]}.')
                 return redirect(url_for('flyers_page'))
         response = make_response(render_template(
             'flyers_review.html', store=store, edition=edition, rows=rows, offers=offers,
             excluded=len(review), review=review, token=f'{current}.{signature(current)}',
             edition_status=flyers.edition_status(*edition[1:], household_date.isoformat()),
+            quick=quick, comparison_price=flyers.comparison_price,
         ))
         response.headers['Cache-Control'] = 'no-store'
         return response
