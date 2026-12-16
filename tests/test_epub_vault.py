@@ -37,15 +37,15 @@ def test_epub_search_uses_spine_locations_and_vault_sharing(app):
     bob = sign_in(app, 'bob', 'bob chat password')
     book = small_book()
     assert upload(alice, 'manual.epub', book, index='1').status_code == HTTPStatus.FOUND
-    identity = doc_id(alice)
+    identity = doc_id(alice, '/resources')
     app.config.update(INFERENCE_ENABLED=False, DOCUMENT_INDEX_SCHEDULED=True)
     app.extensions['homehub_document_index_tick']()
-    query = '/documents?q=furnace+16x25'
+    query = '/resources?q=furnace+16x25'
     result = alice.get(query).data
     assert b'Section 2' in result and b'16x25' in result
     assert b'manual.epub' not in bob.get(query).data
-    assert b'manual.epub' not in alice.get('/documents?q=secrettrackingtoken').data
-    assert b'manual.epub' not in alice.get('/documents?q=unlisted').data
+    assert b'manual.epub' not in alice.get('/resources?q=secrettrackingtoken').data
+    assert b'manual.epub' not in alice.get('/resources?q=unlisted').data
     assert alice.get(f'/documents/{identity}/download').data == book
     assert alice.post(f'/documents/{identity}/settings', data={
         '_csrf': csrf(alice), 'visibility': 'shared', 'index': '1',
@@ -64,7 +64,7 @@ def test_epub_upload_requires_container_signature_and_local_only_index(app):
     assert upload(alice, 'manual.epub', book, index='1', chat='1').status_code == HTTPStatus.BAD_REQUEST
     assert upload(alice, 'stored.epub', book).status_code == HTTPStatus.FOUND
     index_next_pdf(app)
-    assert b'stored.epub' not in alice.get('/documents?q=16x25').data
+    assert b'stored.epub' not in alice.get('/resources?q=16x25').data
 
 
 def test_v27_upgrade_preserves_pdf_indexes_and_cascade_deletion(app):
@@ -97,5 +97,5 @@ def test_epub_with_remote_spine_reference_does_not_publish_partial_results(app):
     assert upload(alice, 'remote.epub', small_book('https://example.invalid/chapter.xhtml'),
                   index='1').status_code == HTTPStatus.FOUND
     index_next_pdf(app)
-    assert b'Indexing failed' in alice.get('/documents').data
-    assert b'remote.epub' not in alice.get('/documents?q=introduction').data
+    assert b'Indexing failed' in alice.get('/resources').data
+    assert b'remote.epub' not in alice.get('/resources?q=introduction').data

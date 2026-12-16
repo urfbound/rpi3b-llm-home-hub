@@ -31,7 +31,7 @@ def test_meal_ideas_prefer_owned_recipes_and_use_only_selected_book(app):
                         for position, name in enumerate(('black beans', 'rice', 'cherry tomatoes'))])
     assert upload(alice, 'cookbook.epub', small_book(chapter_text='Cook beans and rice with tomatoes.'),
                   index='1').status_code == HTTPStatus.FOUND
-    book = doc_id(alice)
+    book = doc_id(alice, '/resources')
     index_next_pdf(app)
     assert b'Cook beans and rice' not in ideas(alice).data
     results = ideas(alice, book).data
@@ -47,7 +47,7 @@ def test_meal_ideas_recheck_book_permissions_and_pause_switch(app):
     bob = sign_in(app, 'bob', 'bob chat password')
     assert upload(alice, 'private.epub', small_book(chapter_text='Cook beans and rice.'),
                   index='1').status_code == HTTPStatus.FOUND
-    book = doc_id(alice)
+    book = doc_id(alice, '/resources')
     index_next_pdf(app)
     assert ideas(bob, book).status_code == HTTPStatus.NOT_FOUND
     assert b'private.epub' not in ideas(bob).data

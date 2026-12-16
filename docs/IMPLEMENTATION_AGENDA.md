@@ -671,6 +671,31 @@ with the Chat suite:
   Search cites section numbers in reading order and links to the original
   download. EPUBs share the existing document quotas, worker, and privacy
   settings. This is not a bulk import, browser reader, or Chat cookbook tool.
+- **Documents and Resources:** The v30 upgrade moves existing EPUBs to the
+  Resources collection and leaves other originals in Documents. Owners can
+  move any format between collections and set a broad category and up to
+  eight tags. Both shelves use the same vault permissions and quotas;
+  category and exact-tag filters work with or without text indexing.
+  Start with owner-edited metadata. Any later model-generated tags should
+  be proposed for review, never silently move files, change permissions, or
+  upload originals.
+- **Starter cooking references:** Prefer a small text-first pack over whole
+  book bundles. Candidates are BCcampus's [Basic Kitchen and Food Service
+  Management](https://opentextbc.ca/basickitchenandfoodservicemanagement/)
+  for recipe scaling and yield, [Understanding Ingredients for the Canadian
+  Baker](https://opentextbc.ca/ingredients/) for ingredient behavior, and
+  [Modern Pastry and Plated Dessert
+  Techniques](https://opentextbc.ca/modernpastryandplateddesserts/) for pastry
+  methods. The BC Cook Articulation Committee titles are CC BY 4.0 except
+  where noted; some covers and figures have different terms. Preserve
+  title, author, source, license link, and change notes for every import;
+  exclude separately licensed material unless its terms are also tracked.
+  Keep the GPL application license separate from content notices. Other
+  candidates: [Wikibooks Cookbook](https://en.wikibooks.org/wiki/Cookbook:Table_of_Contents)
+  as a separate share-alike collection, and the [1910 Boston Cooking-School
+  Cook Book](https://www.gutenberg.org/ebooks/65061) as historical recipe
+  material after checking edition and distribution terms. Use current
+  Canadian food-safety guidance rather than historical preservation advice.
 - **Meal ideas:** Enter three ingredients to find up to three saved recipes
   or passages from one explicitly selected, indexed EPUB. Prefer your own
   matching recipes, show how many ingredients matched, and use cookbook

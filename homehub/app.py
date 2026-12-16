@@ -3216,18 +3216,30 @@ def create_app(test_config=None):
             abort(HTTPStatus.NOT_FOUND)
         return row
 
-    @app.get('/documents')
+    @app.get('/resources', defaults={'collection': 'resource'})
+    @app.get('/documents', defaults={'collection': 'document'})
     @login_required
-    def documents_page():
+    def documents_page(collection):
         query = request.args.get('q', '').strip()
         if len(query) > 80:
             abort(HTTPStatus.BAD_REQUEST, description='Search text must be at most 80 characters.')
+        category = request.args.get('category', '')
+        tag = request.args.get('tag', '').strip()
+        if category and category not in document_vault.CATEGORIES:
+            abort(HTTPStatus.BAD_REQUEST, description='Choose a valid category.')
+        try:
+            tag = document_vault.normalize_tag(tag) if tag else ''
+        except document_vault.VaultError as exc:
+            abort(HTTPStatus.BAD_REQUEST, description=str(exc))
+        scope = {'collection': collection, 'category': category, 'tag': tag}
         indexing = app.config['DOCUMENT_INDEXING_ENABLED']
         db, user_id = get_db(), g.user['id']
         image_ocr = app.config['IMAGE_OCR_ENABLED']
-        documents = (document_vault.search_documents(db, user_id, query, include_images=image_ocr) if indexing else
-                     document_vault.visible_documents(db, user_id, query, search_contents=False))
+        documents = (document_vault.search_documents(db, user_id, query, include_images=image_ocr, **scope)
+                     if indexing else document_vault.visible_documents(db, user_id, query,
+                                                                      search_contents=False, **scope))
         response = make_response(render_template('documents.html', documents=documents, query=query,
+                                                 categories=document_vault.CATEGORIES, **scope,
                                                  indexing_enabled=indexing,
                                                  ocr_enabled=app.config['DOCUMENT_OCR_ENABLED'],
                                                  image_ocr_enabled=image_ocr,
@@ -3291,6 +3303,7 @@ def create_app(test_config=None):
         db = get_db()
         try:
             filename, media_type, content = document_vault.validate_upload(uploaded)
+            collection, category, tags = document_vault.classification(request.form, media_type)
             visibility, index, chat_enabled, queue_index = document_vault.options(
                 request.form, media_type, content, allow_image_ocr=app.config['IMAGE_OCR_ENABLED'])
             with db:
@@ -3298,9 +3311,11 @@ def create_app(test_config=None):
                 document_vault.ensure_quota(db, g.user['id'], len(content))
                 inserted = db.execute(
                     'INSERT INTO vault_documents(revision,owner_id,filename,visibility,media_type,'
-                    'size,content,indexed_text,chat_enabled,index_state) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                    'size,content,indexed_text,chat_enabled,index_state,collection,category,tags) '
+                    'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
                     (secrets.token_urlsafe(18), g.user['id'], filename, visibility, media_type,
-                     len(content), content, index, chat_enabled, 'queued' if queue_index else None),
+                     len(content), content, index, chat_enabled, 'queued' if queue_index else None,
+                     collection, category, tags),
                 )
                 if index:
                     document_vault.add_passages(db, inserted.lastrowid, [(None, index)])
@@ -3308,7 +3323,7 @@ def create_app(test_config=None):
             abort(HTTPStatus.CONFLICT, description=str(exc))
         except document_vault.VaultError as exc:
             abort(HTTPStatus.BAD_REQUEST, description=str(exc))
-        return redirect(url_for('documents_page'))
+        return redirect(url_for('documents_page', collection=collection))
 
     @app.get('/documents/<int:document_id>/download')
     @login_required
@@ -3336,22 +3351,24 @@ def create_app(test_config=None):
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 row = owned_document(db, document_id)
+                collection, category, tags = document_vault.classification(request.form, row['media_type'], row)
                 image_ocr = app.config['IMAGE_OCR_ENABLED']
                 visibility, index, chat_enabled, queue_index = document_vault.options(
                     request.form, row['media_type'], row['content'], allow_image_ocr=image_ocr)
                 is_image = row['media_type'].startswith('image/')
                 if not indexing or (is_image and not image_ocr):
-                    db.execute('UPDATE vault_documents SET revision=?,visibility=? WHERE id=?',
-                               (secrets.token_urlsafe(18), visibility, document_id))
-                    return redirect(url_for('documents_page'))
+                    db.execute('UPDATE vault_documents SET revision=?,visibility=?,collection=?,category=?,tags=? WHERE id=?',
+                               (secrets.token_urlsafe(18), visibility, collection, category, tags, document_id))
+                    return redirect(url_for('documents_page', collection=collection))
                 index_state = row['index_state'] if queue_index else None
                 retry_ocr = is_image or (row['media_type'] == 'application/pdf' and app.config['DOCUMENT_OCR_ENABLED'])
                 if queue_index and index_state != 'ready' and (index_state != 'no_text' or retry_ocr):
                     index_state = 'queued'
                 db.execute(
                     'UPDATE vault_documents SET revision=?,visibility=?,indexed_text=?,chat_enabled=?,'
-                    'index_state=? WHERE id=?',
-                    (secrets.token_urlsafe(18), visibility, index, chat_enabled, index_state, document_id),
+                    'index_state=?,collection=?,category=?,tags=? WHERE id=?',
+                    (secrets.token_urlsafe(18), visibility, index, chat_enabled, index_state,
+                     collection, category, tags, document_id),
                 )
                 if index_state != 'ready':
                     db.execute('DELETE FROM vault_passages WHERE document_id=?', (document_id,))
@@ -3359,7 +3376,7 @@ def create_app(test_config=None):
                         document_vault.add_passages(db, document_id, [(None, index)])
         except document_vault.VaultError as exc:
             abort(HTTPStatus.BAD_REQUEST, description=str(exc))
-        return redirect(url_for('documents_page'))
+        return redirect(url_for('documents_page', collection=collection))
 
     @app.post('/documents/<int:document_id>/delete')
     @login_required
@@ -3368,11 +3385,11 @@ def create_app(test_config=None):
             abort(HTTPStatus.BAD_REQUEST, description='Confirm document deletion.')
         db = get_db()
         with db:
-            deleted = db.execute('DELETE FROM vault_documents WHERE id=? AND owner_id=?',
-                                 (document_id, g.user['id']))
-            if deleted.rowcount != 1:
+            deleted = db.execute('DELETE FROM vault_documents WHERE id=? AND owner_id=? RETURNING collection',
+                                 (document_id, g.user['id'])).fetchone()
+            if deleted is None:
                 abort(HTTPStatus.NOT_FOUND)
-        return redirect(url_for('documents_page'))
+        return redirect(url_for('documents_page', collection=deleted['collection']))
 
     @app.route('/chat/shopping-proposals/<int:pair_id>/<token>', methods=['GET', 'POST'])
     @login_required
@@ -4512,7 +4529,7 @@ def create_app(test_config=None):
         book_id = request.args.get('book', '')
         books = []
         if app.config['DOCUMENT_INDEXING_ENABLED']:
-            books = [doc for doc in document_vault.visible_documents(db, user['id'])
+            books = [doc for doc in document_vault.visible_documents(db, user['id'], collection='resource')
                      if doc['media_type'] == document_vault.EPUB_MEDIA_TYPE and doc['index_state'] == 'ready']
         if book_id and not any(str(book['id']) == book_id for book in books):
             abort(HTTPStatus.NOT_FOUND)

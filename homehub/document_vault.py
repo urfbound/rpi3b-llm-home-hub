@@ -14,6 +14,7 @@ USER_LIMIT = 64 * 1024 * 1024
 VAULT_LIMIT = 256 * 1024 * 1024
 INDEX_LIMIT = 64 * 1024
 EPUB_MEDIA_TYPE = 'application/epub+zip'
+CATEGORIES = ('receipts', 'posters', 'recipes', 'cooking', 'planning', 'manuals', 'references', 'other')
 IMAGE_FORMATS = {
     '.png': ('image/png', b'\x89PNG\r\n\x1a\n'),
     '.jpg': ('image/jpeg', b'\xff\xd8\xff'),
@@ -107,6 +108,31 @@ def options(form, media_type, content, *, allow_image_ocr=False):
     return visibility, text, int(chat_enabled), indexed and media_type != 'text/plain'
 
 
+def normalize_tag(value):
+    tag = ' '.join(value.casefold().split())
+    if not re.fullmatch(r'[\w][\w -]{0,31}', tag):
+        raise VaultError('Tags must be 1–32 letters, numbers, spaces, hyphens, or underscores.')
+    return tag
+
+
+def classification(form, media_type, previous=None):
+    default = 'resource' if media_type == EPUB_MEDIA_TYPE else 'document'
+    current = previous if previous is not None else {'collection': default, 'category': '', 'tags': ''}
+    collection = form.get('collection', current['collection'])
+    if collection == 'auto':
+        collection = default
+    category = form.get('category', current['category'])
+    if collection not in ('document', 'resource') or (category and category not in CATEGORIES):
+        raise VaultError('Choose a valid collection and category.')
+    raw_tags = form.get('tags', current['tags'])
+    if len(raw_tags) > 300:
+        raise VaultError('Use at most eight short tags.')
+    tags = dict.fromkeys(normalize_tag(value) for value in raw_tags.split(',') if value.strip())
+    if len(tags) > 8:
+        raise VaultError('Use at most eight short tags.')
+    return collection, category, ','.join(tags)
+
+
 def add_passages(db, document_id, pages):
     for page, text in pages:
         words = text.split()
@@ -135,6 +161,13 @@ def upgrade_vault(db):
         db.execute('DROP TABLE vault_documents')
         db.execute('ALTER TABLE vault_documents_new RENAME TO vault_documents')
         db.execute('CREATE INDEX vault_owner ON vault_documents(owner_id,id)')
+    columns = {row[1] for row in db.execute('PRAGMA table_info(vault_documents)')}
+    if 'collection' not in columns:
+        db.execute("ALTER TABLE vault_documents ADD COLUMN collection TEXT NOT NULL DEFAULT 'document' "
+                   "CHECK(collection IN ('document','resource'))")
+        db.execute("UPDATE vault_documents SET collection='resource' WHERE media_type=?", (EPUB_MEDIA_TYPE,))
+        db.execute("ALTER TABLE vault_documents ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+        db.execute("ALTER TABLE vault_documents ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
     db.execute('''CREATE TRIGGER IF NOT EXISTS vault_passage_insert AFTER INSERT ON vault_passages BEGIN
         INSERT INTO vault_passage_search(rowid,text) VALUES(new.id,new.text);
     END''')
@@ -199,9 +232,25 @@ def ensure_quota(db, owner_id, size):
         raise VaultFull('The document vault storage quota has been reached.')
 
 
-def visible_documents(db, user_id, query='', *, for_chat=False, search_contents=True):
+def classification_filters(collection, category, tag):
+    filters, params = [], []
+    for field, value in (('collection', collection), ('category', category)):
+        if value:
+            filters.append(f'd.{field}=?')
+            params.append(value)
+    if tag:
+        filters.append("instr(',' || d.tags || ',', ',' || ? || ',')>0")
+        params.append(tag)
+    return filters, params
+
+
+def visible_documents(db, user_id, query='', *, for_chat=False, search_contents=True,
+                      collection='', category='', tag=''):
     filters = ["(owner_id=? OR visibility='shared')"]
     params = [user_id]
+    metadata_filters, metadata_params = classification_filters(collection, category, tag)
+    filters.extend(metadata_filters)
+    params.extend(metadata_params)
     if for_chat:
         filters.append('chat_enabled=1 AND indexed_text IS NOT NULL')
     if query and search_contents:
@@ -212,26 +261,30 @@ def visible_documents(db, user_id, query='', *, for_chat=False, search_contents=
         params.append(query)
     where = ' AND '.join(filters)
     fields = ('id,revision,owner_id,filename,visibility,media_type,size,'
-              'indexed_text IS NOT NULL AS indexed,chat_enabled,index_state')
+              'indexed_text IS NOT NULL AS indexed,chat_enabled,index_state,collection,category,tags')
     if for_chat:
         fields += ',indexed_text'
     return db.execute(
-        f'SELECT {fields} FROM vault_documents WHERE {where} ORDER BY id DESC'
+        f'SELECT {fields} FROM vault_documents d WHERE {where} ORDER BY id DESC'
         + (' LIMIT 3' if for_chat else ''), params,
     ).fetchall()
 
 
-def matching_passages(db, user_id, expression, book_id=None, *, include_images=False):
+def matching_passages(db, user_id, expression, book_id=None, *, include_images=False,
+                      collection='', category='', tag=''):
     filters = ''
     params = [expression, user_id]
     if book_id is not None:
-        filters = " AND d.id=? AND d.media_type=? AND d.index_state='ready'"
+        filters = " AND d.id=? AND d.media_type=? AND d.index_state='ready' AND d.collection='resource'"
         params.extend((book_id, EPUB_MEDIA_TYPE))
     elif not include_images:
         filters = " AND d.media_type NOT IN ('image/png','image/jpeg')"
+    metadata_filters, metadata_params = classification_filters(collection, category, tag)
+    filters += ''.join(' AND ' + clause for clause in metadata_filters)
+    params.extend(metadata_params)
     return db.execute(f'''
         SELECT d.id,d.owner_id,d.filename,d.visibility,d.media_type,d.size,d.chat_enabled,
-               d.index_state,d.indexed_text IS NOT NULL AS indexed,p.page,
+               d.index_state,d.indexed_text IS NOT NULL AS indexed,p.page,d.collection,d.category,d.tags,
                substr(snippet(vault_passage_search,0,'','',' … ',24),1,500) AS excerpt
           FROM vault_passage_search
           JOIN vault_passages p ON p.id=vault_passage_search.rowid
@@ -241,13 +294,14 @@ def matching_passages(db, user_id, expression, book_id=None, *, include_images=F
     ''', params)
 
 
-def search_documents(db, user_id, query, *, include_images=False):
-    documents = {doc['id']: dict(doc) for doc in visible_documents(db, user_id, query)}
+def search_documents(db, user_id, query, *, include_images=False, collection='', category='', tag=''):
+    scope = {'collection': collection, 'category': category, 'tag': tag}
+    documents = {doc['id']: dict(doc) for doc in visible_documents(db, user_id, query, **scope)}
     terms = re.findall(r'[^\W_]+', query)
     if not terms:
         return list(documents.values())
     matches = matching_passages(db, user_id, ' AND '.join(f'"{term}"' for term in terms),
-                                include_images=include_images)
+                                include_images=include_images, **scope)
     ranked = {}
     for match in matches:
         ranked.setdefault(match['id'], dict(match))

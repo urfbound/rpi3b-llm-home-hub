@@ -1,10 +1,31 @@
 {% extends 'base.html' %}
+{% macro classify(selected_collection, selected_category, selected_tags) %}
+  <label>Collection<select name="collection">
+    {% if selected_collection == 'auto' %}<option value="auto" selected>Automatic (EPUBs become Resources)</option>{% endif %}
+    <option value="document"{% if selected_collection == 'document' %} selected{% endif %}>Documents</option>
+    <option value="resource"{% if selected_collection == 'resource' %} selected{% endif %}>Resources</option>
+  </select></label>
+  <label>Category<select name="category">
+    <option value="">Uncategorized</option>
+    {% for option in categories %}<option value="{{ option }}"{% if selected_category == option %} selected{% endif %}>{{ option|capitalize }}</option>{% endfor %}
+  </select></label>
+  <label>Tags (comma-separated)<input name="tags" maxlength="300" value="{{ selected_tags }}"></label>
+{% endmacro %}
 {% block content %}
-<div class="page-heading"><div><h1>Documents</h1><p>Save and find household documents.</p></div></div>
+<div class="page-heading"><div><h1>{{ 'Resources' if collection == 'resource' else 'Documents' }}</h1></div></div>
 <section class="panel">
+  <nav class="list-tabs" aria-label="Vault collections">
+    <a href="{{ url_for('documents_page', collection='document') }}"{% if collection == 'document' %} aria-current="page"{% endif %}>Documents</a>
+    <a href="{{ url_for('documents_page', collection='resource') }}"{% if collection == 'resource' %} aria-current="page"{% endif %}>Resources</a>
+  </nav>
   <form method="get">
-    <label for="document-search">Find a document</label>
+    <label for="document-search">Find in {{ 'Resources' if collection == 'resource' else 'Documents' }}</label>
     <input type="search" id="document-search" name="q" maxlength="80" value="{{ query }}">
+    <label>Category<select name="category">
+      <option value="">All categories</option>
+      {% for option in categories %}<option value="{{ option }}"{% if category == option %} selected{% endif %}>{{ option|capitalize }}</option>{% endfor %}
+    </select></label>
+    <label>Tag<input name="tag" maxlength="32" value="{{ tag }}"></label>
     <button>Search</button>
   </form>
   <ul>
@@ -12,6 +33,7 @@
     <li>
       <a href="{{ url_for('download_document', document_id=doc.id) }}">{{ doc.filename }}</a>
       <small>{{ doc.visibility }} · {{ doc.size }} bytes</small>
+      {% if doc.category or doc.tags %}<small>{% if doc.category %}{{ doc.category|capitalize }}{% endif %}{% if doc.category and doc.tags %} · {% endif %}{{ doc.tags|replace(',', ', ') }}</small>{% endif %}
       {% set is_epub = doc.media_type == 'application/epub+zip' %}
       {% set is_image = doc.media_type.startswith('image/') %}
       {% if doc.excerpt %}<p>{% if is_image %}<strong>OCR text:</strong> {% elif doc.page %}<strong>{{ 'Section' if is_epub else 'Page' }} {{ doc.page }}:</strong> {% endif %}{{ doc.excerpt }}</p>{% endif %}
@@ -21,6 +43,7 @@
         <form method="post" action="{{ url_for('update_document', document_id=doc.id) }}">
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
           <label>Access <select name="visibility"><option value="private">Only me</option><option value="shared"{% if doc.visibility == 'shared' %} selected{% endif %}>Household</option></select></label>
+          {{ classify(doc.collection, doc.category, doc.tags) }}
           {% if indexing_enabled and (not is_image or image_ocr_enabled) %}
           <label><input type="checkbox" name="index" value="1"{% if doc.indexed or doc.index_state %} checked{% endif %}> Index text</label>
           {% if doc.media_type == 'text/plain' %}
@@ -60,6 +83,7 @@
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <label>File <input type="file" name="file" accept=".pdf,.epub,.txt,.png,.jpg,.jpeg" required></label>
     <label>Access <select name="visibility"><option value="private">Only me</option><option value="shared">Household</option></select></label>
+    {{ classify('resource' if collection == 'resource' else 'auto', '', '') }}
     {% if indexing_enabled %}
     <label><input type="checkbox" name="index" value="1"> Index text</label>
     <label><input type="checkbox" name="chat" value="1"> Allow Chat to read excerpts from the index</label>

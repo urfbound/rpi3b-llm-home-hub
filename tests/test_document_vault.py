@@ -16,8 +16,8 @@ def upload(client, filename='instructions.txt', content=b'Boiler service code 41
     })
 
 
-def doc_id(client):
-    page = client.get('/documents').data
+def doc_id(client, collection='/documents'):
+    page = client.get(collection).data
     return int(re.findall(rb'/documents/(\d+)/download', page)[0])
 
 
