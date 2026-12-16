@@ -20,6 +20,50 @@ def import_edition(client, store_id, start, end, rows, *, retain=False):
     return preview.data
 
 
+def test_quick_price_entry_reuses_edition_and_appends_without_duplicates(app, monkeypatch):
+    today = date(2026, 12, 16)
+    monkeypatch.setattr('homehub.app.household_today', lambda db=None: today)
+    alice = sign_in(app, 'alice', 'alice chat password')
+    bob = sign_in(app, 'bob', 'bob chat password')
+    source = 'https://example.test/flyer'
+    assert post(alice, '/flyers/stores', name='Market', flyer_url=source).status_code == 302
+    assert b'Open official flyer' in alice.get('/flyers').data
+    assert post(bob, '/flyers/stores/1/link', flyer_url=source).status_code == 404
+    assert post(alice, '/flyers/stores/1/link', flyer_url='javascript:alert(1)').status_code == 400
+    import_edition(alice, 1, '2026-12-16', '2026-12-22', 'Pears\t$2.00/kg')
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        list_id = db.execute(
+            "INSERT INTO household_lists(title,visibility,created_by,kind) VALUES('Basket','private',2,'shopping')"
+        ).lastrowid
+        item_id = db.execute("INSERT INTO shopping_items(text,list_id,created_by) VALUES('Grapes',?,2)",
+                             (list_id,)).lastrowid
+    assert b'Log price' in alice.get(f'/lists?list_id={list_id}').data
+    quick = f'/flyers/quick?item_id={item_id}'
+    page = alice.get(quick).data
+    assert b'value="Grapes"' in page and b'value="2026-12-22"' in page and source.encode() in page
+    assert bob.get(quick).status_code == 404
+    assert bob.get('/flyers/quick?store_id=1').status_code == 404
+
+    common = dict(store_id='1', source=source, valid_from='2026-12-16', valid_to='2026-12-22')
+    review = post(alice, '/flyers/import', **common, mode='quick',
+                  title=['Grapes', 'Apples', ''], price=['$3.97 / 500 g', '$2.00/kg', ''],
+                  qualifier=['', 'Limit 2', ''])
+    assert review.status_code == 200 and b'$7.94/kg' in review.data
+    signature = re.search(rb'name="review" value="([^"]+)"', review.data)[1].decode()
+    payload = dict(common, rows='Grapes\t$3.97 / 500 g\t\nApples\t$2.00/kg\tLimit 2', review=signature)
+    assert post(alice, '/flyers/import', **payload).status_code == 409
+    for _ in range(2):
+        saved = post(alice, '/flyers/import', **payload, mode='quick')
+        assert saved.status_code == 302 and '/flyers/quick?store_id=1' in saved.location
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT title FROM flyer_offers ORDER BY title').fetchall() == [
+            ('Apples',), ('Grapes',), ('Pears',),
+        ]
+
+    today = date(2026, 12, 23)
+    assert b'value="2026-12-22"' not in alice.get(quick).data
+
+
 def test_flyer_retention_keeps_only_opted_in_price_history_after_two_weeks(app, monkeypatch):
     today = date(2026, 12, 16)
     monkeypatch.setattr('homehub.app.household_today', lambda db: today)

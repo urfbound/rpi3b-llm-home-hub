@@ -1,0 +1,43 @@
+{% extends 'base.html' %}
+{% block page_title %}Log flyer prices · {% endblock %}
+{% block content %}
+<div class="page-heading"><div><h1>Log flyer prices</h1></div></div>
+<section class="panel">
+  {% if store %}
+  {% if stores|length > 1 %}
+  <form method="get">
+    {% if item_id %}<input type="hidden" name="item_id" value="{{ item_id }}">{% endif %}
+    <label>Tracked store <select name="store_id">
+      {% for option in stores %}<option value="{{ option.id }}"{% if store.id == option.id %} selected{% endif %}>{{ option.name }}</option>{% endfor %}
+    </select></label>
+    <button>Use store</button>
+  </form>
+  {% endif %}
+  <h2>{{ store.name }}</h2>
+  {% if store.flyer_url or edition %}<p><a href="{{ store.flyer_url or edition.source }}" target="_blank" rel="noreferrer">Open official flyer (new tab)</a></p>{% endif %}
+  <form method="post" action="{{ url_for('flyer_import') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="store_id" value="{{ store.id }}">
+    <input type="hidden" name="mode" value="quick">
+    <label>Source URL <input type="url" name="source" maxlength="500" value="{{ edition.source if edition else store.flyer_url }}" required></label>
+    <label>From <input type="date" name="valid_from" value="{{ edition.valid_from if edition else '' }}" required></label>
+    <label>Through <input type="date" name="valid_to" value="{{ edition.valid_to if edition else '' }}" required></label>
+    <p class="muted">Check the dates against the edition you’re viewing.{% if edition and edition.valid_from > today %} These dates are for an upcoming edition.{% endif %}</p>
+    {% for index in range(5) %}
+    {% if index == 1 %}<details><summary>Add more offers</summary>{% endif %}
+    <fieldset>
+      <legend>Offer {{ index + 1 }}</legend>
+      <label>Item <input name="title" maxlength="300" value="{{ title if index == 0 else '' }}"></label>
+      <label>Advertised price <input name="price" maxlength="60" placeholder="e.g. $3.97 / 500 g"></label>
+      <label>Conditions (optional) <input name="qualifier" maxlength="300"></label>
+    </fieldset>
+    {% if loop.last %}</details>{% endif %}
+    {% endfor %}
+    <button class="primary">Review prices</button>
+  </form>
+  {% else %}
+  <p><a href="{{ url_for('flyers_page') }}#tracked-stores">Add a tracked store</a> before logging prices.</p>
+  {% endif %}
+</section>
+<p><a href="{{ url_for('flyers_page') }}">Back to Flyers</a></p>
+{% endblock %}

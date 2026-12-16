@@ -1047,6 +1047,13 @@ workflow is validated. Nothing contacts retailers or an agent from this tab.
   packages; label missing prices and don't treat them as zero. The agent
   explains the suggestions without changing recipes or lists. Keep reports
   private to their requester and use permission-filtered, bounded inputs.
+- **Quick manual entry is available.** Open a tracked store's saved official
+  flyer link in a separate tab, then log a price from a shopping-list item
+  or enter up to five offers at once. A store's latest unexpired edition
+  supplies its previous dates and source; confirm these against the viewer,
+  especially around changeover. Reviewed quick entries append to the
+  edition without replacing other offers. The bulk TSV replacement flow
+  remains available.
 - **Automated gathering is on hold.** [FlyerKit](https://api.flipp.com/flyerkit/v3.0/documentation)
   requires merchant-scoped access arranged through Flipp. The API reference
   does not establish pricing, self-serve access, or household-use rights.

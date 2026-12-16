@@ -78,6 +78,7 @@
     {% if request.path.startswith('/recipes/') %}{% set parent.label = 'Recipes' %}{% set parent.href = '/recipes' %}
     {% elif request.path.startswith('/events/') %}{% set parent.label = 'Calendar' %}{% set parent.href = '/calendar' %}
     {% elif request.path.startswith('/lists/') %}{% set parent.label = 'Lists' %}{% set parent.href = '/lists' %}
+    {% elif request.path.startswith('/flyers/') %}{% set parent.label = 'Flyers' %}{% set parent.href = url_for('flyers_page') %}
     {% elif request.path.startswith('/games/') %}{% set parent.label = 'Games' %}{% set parent.href = '/games' %}
     {% elif request.path.startswith('/admin/') %}{% set parent.label = 'Admin' %}{% set parent.href = url_for('accounts') %}
     {% endif %}

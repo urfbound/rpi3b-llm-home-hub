@@ -29,6 +29,7 @@ def test_flyer_retention_upgrade_does_not_opt_legacy_prices_into_history(tmp_pat
         db.executescript("""
             DROP TABLE flyer_price_history;
             ALTER TABLE flyer_offers DROP COLUMN retain_history;
+            ALTER TABLE flyer_stores DROP COLUMN flyer_url;
             INSERT INTO users(id,username,password_hash,role) VALUES(1,'owner','hash','user');
             INSERT INTO flyer_stores(id,owner_id,name) VALUES(1,1,'Market');
             INSERT INTO flyer_offers VALUES
@@ -39,6 +40,7 @@ def test_flyer_retention_upgrade_does_not_opt_legacy_prices_into_history(tmp_pat
     create_app(config(path))
     with sqlite3.connect(path) as db:
         assert db.execute('SELECT title,retain_history FROM flyer_offers').fetchall() == [('Pears', 0)]
+        assert db.execute('SELECT name,flyer_url FROM flyer_stores').fetchall() == [('Market', '')]
         assert db.execute('SELECT count(*) FROM flyer_price_history').fetchone() == (0,)
 
 
