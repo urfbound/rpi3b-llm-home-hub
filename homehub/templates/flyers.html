@@ -28,6 +28,19 @@
   <p class="muted">Prices are ranked only among matching product names and compatible units. Offers with conditions or multi-buy requirements are shown but not ranked.</p>
   {% endif %}
 </section>
+{% if history %}
+<section class="panel">
+  <h2>Price history</h2>
+  <p class="muted">Up to 100 past prices from editions marked for retention. Not current offers.</p>
+  <ul>{% for offer in history %}
+    <li><strong>{{ offer.title }}</strong> · {{ offer.store_name }} ·
+      {% if offer.offer_quantity > 1 %}{{ offer.offer_quantity }} for {% endif %}${{ '%.2f'|format(offer.price_cents / 100) }}{% if offer.basis_unit != 'each' or offer.basis_quantity != 1 %} / {% if offer.basis_quantity != 1 %}{{ offer.basis_quantity }} {% endif %}{{ offer.basis_unit }}{% endif %}
+      {% if offer.conditional %} · Conditional offer{% endif %}
+      <small>{{ offer.valid_from }} to {{ offer.valid_to }}</small>
+    </li>
+  {% endfor %}</ul>
+</section>
+{% endif %}
 <section class="panel" id="active-prices">
   <h2>All active prices</h2>
   {% if catalog %}
@@ -114,7 +127,7 @@
     <label>Source URL <input type="url" name="source" maxlength="500" required></label>
     <label>From <input type="date" name="valid_from" required></label>
     <label>Through <input type="date" name="valid_to" required></label>
-    <p class="muted">Select the edition in the retailer’s viewer and use the dates printed on it. The same source URL can show more than one edition.</p>
+    <p class="muted">Use the dates printed on the selected edition. The same source URL can show more than one edition. Full offer details are kept for 14 days after expiry.</p>
     <label>Offers <textarea name="rows" rows="6" required aria-describedby="offer-format"></textarea></label>
     <p id="offer-format" class="muted">Paste one offer per line, with tabs between the item name, advertised price (e.g. $2.99 / kg), and optional conditions.</p>
     <button class="primary">Review offers</button>

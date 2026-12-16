@@ -1,6 +1,6 @@
 """Local flyer imports and deterministic price comparisons."""
 
-from datetime import date
+from datetime import date, timedelta
 from fractions import Fraction
 import hashlib
 import json
@@ -13,6 +13,7 @@ from .flyer_parser import parse_text
 
 STORE_LIMIT = 16
 OFFER_LIMIT = 5000
+EDITION_GRACE = timedelta(days=14)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS flyer_stores (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -34,9 +35,23 @@ CREATE TABLE IF NOT EXISTS flyer_offers (
     basis_unit TEXT NOT NULL,
     qualifier TEXT NOT NULL,
     advertised_price TEXT NOT NULL,
+    retain_history INTEGER NOT NULL DEFAULT 0 CHECK(retain_history IN (0,1)),
     UNIQUE(store_id,source,valid_from,valid_to,title,advertised_price,qualifier)
 );
 CREATE INDEX IF NOT EXISTS flyer_offers_lookup ON flyer_offers(store_id,title_key,valid_to);
+CREATE TABLE IF NOT EXISTS flyer_price_history (
+    store_id INTEGER NOT NULL REFERENCES flyer_stores(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    valid_from TEXT NOT NULL,
+    valid_to TEXT NOT NULL,
+    price_cents INTEGER NOT NULL,
+    offer_quantity INTEGER NOT NULL,
+    basis_quantity INTEGER NOT NULL,
+    basis_unit TEXT NOT NULL,
+    conditional INTEGER NOT NULL CHECK(conditional IN (0,1)),
+    PRIMARY KEY (store_id,title,valid_from,valid_to,price_cents,
+                 offer_quantity,basis_quantity,basis_unit,conditional)
+) WITHOUT ROWID;
 """
 
 BASE_UNITS = {
@@ -83,26 +98,46 @@ def parse_import(form):
 
 def editions_revision(db, store_id, edition):
     rows = db.execute(
-        'SELECT title,advertised_price,qualifier FROM flyer_offers '
+        'SELECT title,advertised_price,qualifier,retain_history FROM flyer_offers '
         'WHERE store_id=? AND source=? AND valid_from=? AND valid_to=? ORDER BY id',
         (store_id, *edition),
     )
     return hashlib.sha256(json.dumps([tuple(row) for row in rows]).encode()).hexdigest()
 
 
-def replace_edition(db, store_id, edition, offers):
+def replace_edition(db, store_id, edition, offers, retain_history):
     db.execute(
         'DELETE FROM flyer_offers WHERE store_id=? AND source=? AND valid_from=? AND valid_to=?',
         (store_id, *edition),
     )
     db.executemany(
         'INSERT OR IGNORE INTO flyer_offers(store_id,source,valid_from,valid_to,title,title_key,'
-        'price_cents,offer_quantity,basis_quantity,basis_unit,qualifier,advertised_price) '
-        'VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+        'price_cents,offer_quantity,basis_quantity,basis_unit,qualifier,advertised_price,retain_history) '
+        'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
         ((store_id, *edition, row['title'], title_key(row['title']), row['price_cents'],
           row['offer_quantity'], row['basis_quantity'], row['basis_unit'], row['qualifier'],
-          row['advertised_price']) for row in offers),
+          row['advertised_price'], retain_history) for row in offers),
     )
+
+
+def retention_cutoff(today):
+    return (today - EDITION_GRACE).isoformat()
+
+
+def prune_editions(db, owner, cutoff):
+    expired = ('FROM flyer_offers WHERE valid_to<? AND store_id IN '
+               '(SELECT id FROM flyer_stores WHERE owner_id=?)')
+    params = cutoff, owner
+    if db.execute('SELECT 1 ' + expired + ' LIMIT 1', params).fetchone() is None:
+        return
+    with db:
+        db.execute(
+            'INSERT OR IGNORE INTO flyer_price_history '
+            'SELECT store_id,title,valid_from,valid_to,price_cents,offer_quantity,'
+            "basis_quantity,basis_unit,qualifier<>'' " + expired + ' AND retain_history=1',
+            params,
+        )
+        db.execute('DELETE ' + expired, params)
 
 
 def unit_price(row):
@@ -158,21 +193,46 @@ def recipe_cost(ingredients, offers_by_title):
     return total, missing
 
 
-def comparison(db, user_id, title, today, *, keywords=False):
-    terms = set(title_words(title)) if keywords else set()
-    params = [user_id, today]
-    title_filter = ''
-    if not terms:
-        title_filter = 'AND o.title_key=? '
-        params.append(title_key(title))
-    # Verify whole words in Python so punctuation and accents don't require new
-    # stored search keys or a migration of previously imported offers.
+def keyword_variants(title):
     variants = []
-    for term in terms:
+    for term in set(title_words(title)):
         choices = {term}
         if len(term.rstrip('s')) >= 3 and not term.endswith('ss'):
             choices.add(term[:-1] if term.endswith('s') else term + 's')
         variants.append(choices)
+    return variants
+
+
+def matches_keywords(title, variants):
+    words = set(title_words(title))
+    return all(words & choices for choices in variants)
+
+
+def price_history(db, owner, query):
+    variants = keyword_variants(query)
+    rows = db.execute(
+        'SELECT h.*,s.name AS store_name FROM flyer_price_history h '
+        'JOIN flyer_stores s ON s.id=h.store_id WHERE s.owner_id=? '
+        'ORDER BY h.valid_to DESC,h.valid_from DESC,h.store_id,h.title,h.price_cents',
+        (owner,),
+    )
+    matches = []
+    for row in rows:
+        if (matches_keywords(row['title'], variants) if variants
+                else title_key(row['title']) == title_key(query)):
+            matches.append(row)
+            if len(matches) == 100:
+                break
+    return matches
+
+
+def comparison(db, user_id, title, today, *, keywords=False):
+    variants = keyword_variants(title) if keywords else []
+    params = [user_id, today]
+    title_filter = ''
+    if not variants:
+        title_filter = 'AND o.title_key=? '
+        params.append(title_key(title))
     rows = db.execute(
         'SELECT o.* FROM flyer_offers o JOIN flyer_stores s ON s.id=o.store_id '
         'WHERE s.owner_id=? AND o.valid_from<=? ' + title_filter +
@@ -181,10 +241,8 @@ def comparison(db, user_id, title, today, *, keywords=False):
     )
     active, expired = {}, set()
     for row in rows:
-        if variants:
-            words = set(title_words(row['title']))
-            if not all(words & choices for choices in variants):
-                continue
+        if variants and not matches_keywords(row['title'], variants):
+            continue
         if row['valid_to'] < today:
             expired.add(row['store_id'])
         else:
