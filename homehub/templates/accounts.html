@@ -116,6 +116,7 @@
   </form>
 </section>
 <section class="panel" id="chat-settings-section"><p class="eyebrow">Optional household assistant</p><h2>Chat settings</h2>
+  {% if inference_enabled %}
   <form method="post" action="{{ url_for('update_chat_settings') }}" class="chat-settings-form">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <label class="system-status-check"><input type="checkbox" name="chat_enabled" value="1" {% if chat_enabled %}checked{% endif %}> Enable Chat</label>
@@ -183,6 +184,10 @@
     endpoint.required = !endpoint.disabled;
   })();
   </script>
+  {% else %}
+  <p>Inference is disabled on this installation. Chat settings are preserved.</p>
+  <p><a href="{{ url_for('admin_chat_history') }}">View and manage all chat histories</a></p>
+  {% endif %}
 </section>
 <section class="panel" id="system-status-settings-section"><p class="eyebrow">Dashboard visibility</p><h2>System status</h2>
   <form method="post" action="{{ url_for('update_system_status_settings') }}" class="system-status-settings">

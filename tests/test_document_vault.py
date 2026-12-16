@@ -168,6 +168,27 @@ def test_text_search_finds_terms_within_a_passage(app):
     assert alice.get('/documents?q=%22%29+OR+%2A').status_code == HTTPStatus.OK
 
 
+def test_document_indexing_can_be_paused_without_losing_opt_ins(app):
+    alice = sign_in(app, 'alice', 'alice chat password')
+    assert upload(alice, 'manual.pdf', text_pdf('Furnace filter 16x25'), index='1').status_code == HTTPStatus.FOUND
+    assert upload(alice, 'policy.txt', b'Return window 30 days', index='1', chat='1').status_code == HTTPStatus.FOUND
+    identity = doc_id(alice)
+    app.config['DOCUMENT_INDEXING_ENABLED'] = False
+    index_next_pdf(app)
+    assert b'policy.txt' in alice.get('/documents?q=policy').data
+    assert b'policy.txt' not in alice.get('/documents?q=30+days').data
+    assert b'name="index"' not in alice.get('/documents').data
+    assert upload(alice, 'another.txt', index='1').status_code == HTTPStatus.BAD_REQUEST
+    assert alice.post(f'/documents/{identity}/settings', data={
+        '_csrf': csrf(alice), 'visibility': 'shared',
+    }).status_code == HTTPStatus.FOUND
+    app.config['DOCUMENT_INDEXING_ENABLED'] = True
+    assert b'30 days' in alice.get('/documents?q=30+days').data
+    assert b'manual.pdf' not in alice.get('/documents?q=16x25').data
+    index_next_pdf(app)
+    assert b'16x25' in alice.get('/documents?q=16x25').data
+
+
 def test_v26_indexed_text_remains_searchable_after_upgrade(app):
     from homehub.app import initialize_database
 

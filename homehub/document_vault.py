@@ -141,14 +141,17 @@ def ensure_quota(db, owner_id, size):
         raise VaultFull('The document vault storage quota has been reached.')
 
 
-def visible_documents(db, user_id, query='', *, for_chat=False):
+def visible_documents(db, user_id, query='', *, for_chat=False, search_contents=True):
     filters = ["(owner_id=? OR visibility='shared')"]
     params = [user_id]
     if for_chat:
         filters.append('chat_enabled=1 AND indexed_text IS NOT NULL')
-    if query:
+    if query and search_contents:
         filters.append('(instr(lower(filename), lower(?))>0 OR instr(lower(indexed_text), lower(?))>0)')
         params.extend((query, query))
+    elif query:
+        filters.append('instr(lower(filename), lower(?))>0')
+        params.append(query)
     where = ' AND '.join(filters)
     fields = ('id,revision,owner_id,filename,visibility,media_type,size,'
               'indexed_text IS NOT NULL AS indexed,chat_enabled,pdf_index_state')
