@@ -707,14 +707,33 @@ def visible_list(db, user, list_id):
         abort(HTTPStatus.NOT_FOUND)
     return row
 
-def visible_recipes(db, user):
-    if user['role'] == 'admin':
-        return db.execute('SELECT * FROM recipes ORDER BY id DESC').fetchall()
-    return db.execute(
-        'SELECT r.* FROM recipes r WHERE r.visibility=\'shared\' OR r.created_by=? OR EXISTS '
-        '(SELECT 1 FROM recipe_access a WHERE a.recipe_id=r.id AND a.user_id=?) '
-        'ORDER BY r.id DESC', (user['id'], user['id'])
-    ).fetchall()
+def visible_recipes(db, user, *, query='', scope='all'):
+    visible = '''
+        SELECT r.* FROM recipes r
+        WHERE (? OR r.visibility='shared' OR r.created_by=? OR EXISTS (
+            SELECT 1 FROM recipe_access a WHERE a.recipe_id=r.id AND a.user_id=?
+        )) AND (?='all' OR (?='shared' AND r.visibility='shared')
+                       OR (?='mine' AND r.created_by=?))
+    '''
+    user_id = user['id']
+    params = (user['role'] == 'admin', user_id, user_id, scope, scope, scope, user_id)
+    terms = tuple(dict.fromkeys(re.findall(r'[^\W_]+', query.lower())))
+    if not terms:
+        return db.execute(visible + ' ORDER BY r.id DESC', params).fetchall()
+    placeholders = ','.join('(?)' for _ in terms)
+    return db.execute(f'''
+        WITH visible AS ({visible}), terms(term) AS (VALUES {placeholders})
+        SELECT r.*, count(*) AS matched_terms
+        FROM visible r CROSS JOIN terms
+        WHERE instr(lower(r.title), term) > 0 OR instr(lower(r.description), term) > 0
+           OR instr(lower(r.ingredients), term) > 0 OR instr(lower(r.instructions), term) > 0
+           OR EXISTS (SELECT 1 FROM recipe_ingredients i WHERE i.recipe_id=r.id
+                      AND (instr(lower(i.name), term) > 0 OR instr(lower(i.note), term) > 0))
+           OR EXISTS (SELECT 1 FROM recipe_steps s WHERE s.recipe_id=r.id
+                      AND instr(lower(s.text), term) > 0)
+        GROUP BY r.id
+        ORDER BY matched_terms DESC, (r.created_by=?) DESC, r.id DESC
+    ''', (*params, *terms, user_id)).fetchall()
 
 def visible_recipe(db, user, recipe_id):
     recipe = db.execute('SELECT * FROM recipes WHERE id=?', (recipe_id,)).fetchone()
@@ -2049,6 +2068,12 @@ def create_app(test_config=None):
         db = get_db()
         page_mode = {'/lists': 'lists', '/calendar': 'calendar',
                      '/recipes': 'recipes'}.get(request.path, 'home')
+        recipe_query, recipe_scope = '', 'all'
+        if page_mode == 'recipes':
+            recipe_query = request.args.get('q', '').strip()
+            recipe_scope = request.args.get('scope', 'all')
+            if len(recipe_query) > 80 or recipe_scope not in ('all', 'shared', 'mine'):
+                abort(HTTPStatus.BAD_REQUEST, description='Choose a recipe filter and use up to 80 characters.')
         today = household_today()
         try:
             calendar_month = int(request.args.get('month', today.month))
@@ -2272,7 +2297,9 @@ def create_app(test_config=None):
             'ORDER BY contacts.name COLLATE NOCASE,contacts.id', (g.user['id'],)
         ).fetchall()
         return render_template('index.html',
-          recipes=visible_recipes(db, g.user) if page_mode == 'recipes' else [],
+          recipes=visible_recipes(db, g.user, query=recipe_query, scope=recipe_scope)
+          if page_mode == 'recipes' else [],
+          recipe_query=recipe_query, recipe_scope=recipe_scope,
           events=month_events, calendar_weeks=calendar_weeks,
           selected_date=selected_date.isoformat() if selected_date else None,
           calendar_month=calendar_month, calendar_year=calendar_year,

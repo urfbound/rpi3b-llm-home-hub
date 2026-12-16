@@ -658,7 +658,12 @@ with the Chat suite:
   preferring the person's recipes over cookbooks. School email is a future
   source; choose an import path and sharing boundary before connecting a
   mailbox.
-- **Next candidates:** selected English books and recipe/list adapters,
+- **Recipe retrieval:** Recipes searches existing titles, descriptions,
+  ingredients, and methods without a model or a separate index. Results use
+  current recipe access, exclude personal notes, and prefer the reader's own
+  recipes when the same number of search terms match. This slice finds
+  existing recipes; it does not generate meal suggestions or search cookbooks.
+- **Next candidates:** selected English books and a list adapter,
   then broader image indexing. Compare keyword retrieval with embeddings
   only on misses from the evaluation set. Profile on the CPU-only inference
   node (8 GB RAM, four i5-8500T cores); keep keyword search independent of it,

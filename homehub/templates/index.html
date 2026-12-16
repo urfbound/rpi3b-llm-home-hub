@@ -407,12 +407,16 @@
   {% if page_mode == 'recipes' %}<section class="panel" id="recipes">
     <div class="recipe-library" aria-label="Recipe library">
       <h2>Recipe book</h2>
-      <div class="recipe-library-tools">
-        <input id="recipe-search" type="search" placeholder="Search recipes" aria-label="Search recipes" autocomplete="off">
-        <select id="recipe-filter" aria-label="Filter recipes"><option value="all">All recipes</option><option value="shared">Shared with household</option>{% if current_user['account_kind'] != 'house' %}<option value="mine">My recipes</option>{% endif %}</select>
-      </div>
-      <ul class="recipe-cards">{% for r in recipes %}<li data-visibility="{{ r['visibility'] }}" data-owner-id="{{ r['created_by'] }}"><a href="{{ url_for('recipe_detail', recipe_id=r['id']) }}">{{ r['title'] }}</a></li>{% else %}<li>Your recipe book is waiting.</li>{% endfor %}</ul>
-      <p id="recipe-search-empty" class="muted" hidden>No recipes match that search.</p>
+      <form class="recipe-library-tools" method="get" action="/recipes">
+        <input name="q" type="search" placeholder="Name, ingredient, or method" aria-label="Search recipes" maxlength="80" value="{{ recipe_query }}">
+        <select name="scope" aria-label="Filter recipes">
+          <option value="all">All recipes</option>
+          <option value="shared"{% if recipe_scope == 'shared' %} selected{% endif %}>Shared with household</option>
+          {% if current_user['account_kind'] != 'house' %}<option value="mine"{% if recipe_scope == 'mine' %} selected{% endif %}>My recipes</option>{% endif %}
+        </select>
+        <button>Search</button>
+      </form>
+      <ul class="recipe-cards">{% for r in recipes %}<li><a href="{{ url_for('recipe_detail', recipe_id=r['id']) }}">{{ r['title'] }}</a></li>{% else %}<li>{% if recipe_query or recipe_scope != 'all' %}No recipes match that search.{% else %}Your recipe book is waiting.{% endif %}</li>{% endfor %}</ul>
     </div>
     {% if current_user['account_kind'] != 'house' %}<details class="recipe-create-disclosure"><summary class="button primary">New recipe</summary>
     <form method="post" action="{{ url_for('add_recipe') }}" class="recipe-create">

@@ -53,11 +53,3 @@ test('app navigation arrows use drawn icons instead of Unicode arrow glyphs', ()
 
   for (const source of sources) assert.doesNotMatch(source, arrowGlyph);
 });
-
-test('recipe search and filters keep only matching visible cards', () => {
-  assert.equal(shell.recipeMatches('Lemon pasta', 'shared', 2, 1, 'LEMON', 'all'), true);
-  assert.equal(shell.recipeMatches('Lemon pasta', 'shared', 2, 1, 'soup', 'all'), false);
-  assert.equal(shell.recipeMatches('Lemon pasta', 'private', 2, 1, '', 'shared'), false);
-  assert.equal(shell.recipeMatches('Lemon pasta', 'private', 2, 2, '', 'mine'), true);
-  assert.equal(shell.recipeMatches('Lemon pasta', 'private', 2, 1, '', 'mine'), false);
-});

@@ -38,14 +38,7 @@ function cardArrow(step) {
   return step < 0 ? 'up' : 'down';
 }
 
-function recipeMatches(title, visibility, ownerId, viewerId, query, filter) {
-  const nameMatches = title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
-  return nameMatches && (filter === 'all' ||
-    filter === 'shared' && visibility === 'shared' ||
-    filter === 'mine' && Number(ownerId) === Number(viewerId));
-}
-
-if (typeof module !== 'undefined') module.exports = {restoreCardOrder, moveCard, shouldCollapseNav, navContentWidth, cardLabel, previewColumns, previewAbove, cardArrow, recipeMatches};
+if (typeof module !== 'undefined') module.exports = {restoreCardOrder, moveCard, shouldCollapseNav, navContentWidth, cardLabel, previewColumns, previewAbove, cardArrow};
 
 if (typeof document !== 'undefined') (() => {
   const menu = document.querySelector('#site-menu');
@@ -55,24 +48,6 @@ if (typeof document !== 'undefined') (() => {
   const crumbPage = document.querySelector('#breadcrumb-page');
   const main = document.querySelector('main[data-user-id]');
   if (!main || !main.dataset.userId) return;
-
-  const recipeSearch = main.querySelector('#recipe-search');
-  const recipeFilter = main.querySelector('#recipe-filter');
-  if (recipeSearch && recipeFilter) {
-    const cards = [...main.querySelectorAll('.recipe-cards li[data-owner-id]')];
-    const empty = main.querySelector('#recipe-search-empty');
-    const updateRecipes = () => {
-      let count = 0;
-      cards.forEach(card => {
-        card.hidden = !recipeMatches(card.textContent, card.dataset.visibility,
-          card.dataset.ownerId, main.dataset.userId, recipeSearch.value, recipeFilter.value);
-        if (!card.hidden) count += 1;
-      });
-      if (empty) empty.hidden = count !== 0;
-    };
-    recipeSearch.addEventListener('input', updateRecipes);
-    recipeFilter.addEventListener('change', updateRecipes);
-  }
 
   const returnKey = `homehub-return-section:${main.dataset.userId}`;
   try {
