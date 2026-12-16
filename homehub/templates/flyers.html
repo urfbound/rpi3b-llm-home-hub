@@ -1,7 +1,8 @@
 {% extends 'base.html' %}
+{% block page_title %}Flyers · {% endblock %}
 {% macro offer_line(offer) %}
   {{ offer.advertised_price }}{% if offer.qualifier %} · {{ offer.qualifier }}{% endif %}
-  <small>{{ offer.valid_from }} to {{ offer.valid_to }} · <a href="{{ offer.source }}" rel="noreferrer">Source</a></small>
+  <small>{{ offer.valid_from|friendly_date }} to {{ offer.valid_to|friendly_date }} · <a href="{{ offer.source }}" rel="noreferrer">Source</a></small>
 {% endmacro %}
 {% block content %}
 <div class="page-heading"><div><h1>Flyers</h1><p>Compare reviewed offers from your tracked stores.</p></div></div>
@@ -36,7 +37,7 @@
     <li><strong>{{ offer.title }}</strong> · {{ offer.store_name }} ·
       {% if offer.offer_quantity > 1 %}{{ offer.offer_quantity }} for {% endif %}${{ '%.2f'|format(offer.price_cents / 100) }}{% if offer.basis_unit != 'each' or offer.basis_quantity != 1 %} / {% if offer.basis_quantity != 1 %}{{ offer.basis_quantity }} {% endif %}{{ offer.basis_unit }}{% endif %}
       {% if offer.conditional %} · Conditional offer{% endif %}
-      <small>{{ offer.valid_from }} to {{ offer.valid_to }}</small>
+      <small>{{ offer.valid_from|friendly_date }} to {{ offer.valid_to|friendly_date }}</small>
     </li>
   {% endfor %}</ul>
 </section>
@@ -95,7 +96,7 @@
       {% if editions.get(store.id) %}
       <ul>{% for (source, start, end), offers in editions[store.id].items() %}
         <li><details>
-          <summary>{{ 'Upcoming' if start > today else 'Current' }} edition · {{ start }} to {{ end }} · {{ offers|length }} offers</summary>
+          <summary>{{ 'Upcoming' if start > today else 'Current' }} edition · {{ start|friendly_date }} to {{ end|friendly_date }} · {{ offers|length }} offers</summary>
           <p><a href="{{ source }}" rel="noreferrer">Source flyer</a></p>
           <ul>{% for offer in offers %}
             <li>{{ offer.title }} · {{ offer.advertised_price }}{% if offer.qualifier %} · {{ offer.qualifier }}{% endif %}</li>

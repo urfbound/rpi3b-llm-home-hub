@@ -1,20 +1,28 @@
 {% extends 'base.html' %}
+{% from 'form_controls.html' import confirm_delete %}
+{% block page_title %}{{ conversation.title ~ ' · Chat' if conversation else 'Chat' }} · {% endblock %}
 {% block content %}
 <div class="page-heading"><div><p class="eyebrow">Private household assistant</p><h1>Chat</h1><p class="muted">Responses may take a few minutes. Prompts are sent to the configured agent node.</p></div><span class="chip">{{ chat_model_location }} enabled</span></div>
 {% if digest_pending %}<p class="callout">Scheduled RSS digests run first. One new Chat message can wait.</p>{% endif %}
 <div class="chat-layout">
   <aside class="panel chat-history-panel">
     <div class="chat-history-head"><div><h2>Your chats</h2><p class="muted">{{ conversations|length }} / {{ chat_history_maximum }} · {{ conversations|selectattr('is_pinned')|list|length }} / {{ pinned_maximum }} pinned</p></div>
-      <form method="post" action="{{ url_for('create_chat_conversation') }}"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="primary">New chat</button></form>
+      <form method="post" action="{{ url_for('create_chat_conversation') }}"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button id="new-chat" class="primary">New chat</button></form>
     </div>
     {% if conversations %}<ul class="chat-list">
       {% for chat in conversations %}<li class="{% if conversation and conversation.id == chat.id %}selected{% endif %}">
         <a class="chat-list-title" href="{{ url_for('view_chat', conversation_id=chat.id) }}">{{ chat.title }}{% if chat.is_pinned %}<span aria-label="Pinned">★</span>{% endif %}</a>
-        <small>{{ chat.pair_count }} prompt-and-response pairs</small>
+        <small>{{ chat.pair_count }} {{ 'exchange' if chat.pair_count == 1 else 'exchanges' }}</small>
         {% if chat.last_prompt %}<small class="chat-list-preview">{{ chat.last_prompt }}</small>{% endif %}
-        {% if chat_enabled and (not conversation or conversation.owner_user_id == current_user['id']) %}<div class="chat-list-actions"><form method="post" action="{{ url_for('toggle_chat_pin', conversation_id=chat.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="quiet">{{ 'Unpin' if chat.is_pinned else 'Pin' }}</button></form><form method="post" action="{{ url_for('delete_own_chat', conversation_id=chat.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="quiet">Delete</button></form></div>{% endif %}
+        {% if chat_enabled and (not conversation or conversation.owner_user_id == current_user['id']) %}
+        <div class="chat-list-actions">
+          <form method="post" action="{{ url_for('toggle_chat_pin', conversation_id=chat.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="quiet">{{ 'Unpin' if chat.is_pinned else 'Pin' }}</button></form>
+          {{ confirm_delete('delete-chat-' ~ chat.id, url_for('delete_own_chat', conversation_id=chat.id), csrf_token,
+            'Delete ' ~ chat.title ~ '?', 'This conversation and its messages will be permanently deleted.',
+            'Delete conversation', 'Delete ' ~ chat.title) }}
+        </div>{% endif %}
       </li>{% endfor %}
-    </ul>{% else %}<p class="empty-state">Start a private chat when you are ready.</p>{% endif %}
+    </ul>{% else %}<p class="empty-state">No conversations yet. Choose <a href="#new-chat">New chat</a> to start.</p>{% endif %}
     <p class="chat-history-disclosure">Admins can review and delete chat histories. The house-wide account cannot use Chat.</p>
     {% if not show_digests and conversation and conversation.owner_user_id == current_user['id'] and chat_enabled %}
     <a href="{{ url_for('chat_page') }}#rss-digests">RSS digest settings</a>
@@ -22,7 +30,7 @@
   </aside>
   <section class="panel chat-conversation-panel" aria-label="Chat conversation">
     {% if conversation %}
-    <header class="chat-conversation-head"><div><p class="eyebrow">{% if conversation.owner_user_id == current_user['id'] %}Private conversation{% else %}Admin view · {{ conversation.display_name }}{% endif %}</p><h2>{{ conversation.title }}</h2><p>{{ pairs|length }} / {{ pair_limit }} prompt-and-response pairs</p></div>
+    <header class="chat-conversation-head"><div><p class="eyebrow">{% if conversation.owner_user_id == current_user['id'] %}Private conversation{% else %}Admin view · {{ conversation.display_name }}{% endif %}</p><h2>{{ conversation.title }}</h2><p>{{ pairs|length }} of {{ pair_limit }} exchanges</p></div>
       {% if conversation.owner_user_id == current_user['id'] and chat_enabled %}<div class="chat-header-actions"><form method="post" action="{{ url_for('toggle_chat_pin', conversation_id=conversation.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button class="quiet">{{ 'Unpin chat' if conversation.is_pinned else 'Pin chat' }}</button></form></div>{% endif %}
     </header>
     <div class="chat-messages" aria-live="polite">
@@ -51,14 +59,14 @@
         </div>
       </article>
       {% endfor %}
-      {% else %}<p class="empty-state">Ask a short question to begin. Model answers may take a few minutes.</p>{% endif %}
+      {% else %}<p class="empty-state">{% if chat_enabled and conversation.owner_user_id == current_user['id'] %}<a href="#chat-prompt">Write a message</a> to begin. Replies may take a few minutes.{% else %}No messages in this conversation yet.{% endif %}</p>{% endif %}
     </div>
     {% if conversation.owner_user_id == current_user['id'] and chat_enabled %}
     {% set pending = latest_request and latest_request.status in ('queued', 'running') %}
     <form id="chat-prompt-form" method="post" action="{{ url_for('send_chat_prompt', conversation_id=conversation.id) }}" class="chat-prompt-form">
       <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-      {% if confirm_pair_drop %}<label class="callout"><input type="checkbox" name="confirm_drop_oldest" value="1" required> This chat has reached its history limit. Sending another prompt will remove the oldest prompt-and-response pair.</label>{% endif %}
-      <label for="chat-prompt">Your prompt<textarea id="chat-prompt" name="prompt" rows="3" maxlength="{{ prompt_maximum }}" placeholder="Ask a short question…" required{% if pending %} disabled{% endif %}></textarea></label>
+      {% if confirm_pair_drop %}<label class="callout"><input type="checkbox" name="confirm_drop_oldest" value="1" required> Sending a new message will remove the oldest exchange (your message and its reply).</label>{% endif %}
+      <label for="chat-prompt">Your message<textarea id="chat-prompt" name="prompt" rows="3" maxlength="{{ prompt_maximum }}" placeholder="Ask a short question…" required{% if pending %} disabled{% endif %}></textarea></label>
       <div class="chat-submit-row"><small id="chat-prompt-count">0 / {{ prompt_maximum }} characters</small><div><small>Responses may take a few minutes.</small> <button id="chat-send-button" class="primary"{% if pending %} disabled{% endif %}>Send</button></div></div>
       <p id="chat-request-status" class="muted" role="status" aria-live="polite"><span id="chat-request-bubble"><span id="chat-request-phase-icon" aria-hidden="true"></span><span id="chat-request-status-text">{% if pending %}{{ 'Your request is queued.' if latest_request.status == 'queued' else 'Your request is running.' }}{% elif latest_request %}{{ latest_request.error }}{% endif %}</span><span id="chat-request-ellipsis" class="chat-working-ellipsis" aria-hidden="true" hidden>...</span></span></p>
       <p id="chat-stream-preview" class="preserve" aria-live="polite" hidden></p>

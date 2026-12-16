@@ -1,8 +1,9 @@
-const CACHE_NAME = 'homehub-away-v5';
+const CACHE_NAME = 'homehub-away-v6';
 const SHELL_FILES = [
   '/offline.html',
   '/static/style.css',
   '/static/away-mode.js',
+  '/static/theme.js',
 ];
 
 self.addEventListener('install', event => {

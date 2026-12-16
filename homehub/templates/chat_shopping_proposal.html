@@ -1,6 +1,7 @@
 {% extends 'base.html' %}
+{% block page_title %}Review shopping proposal · {% endblock %}
 {% block content %}
-<div class="page-heading"><div><h1>Review shopping proposal</h1><p>Calendar recipes for {{ day }}</p></div></div>
+<div class="page-heading"><div><h1>Review shopping proposal</h1><p>Calendar recipes for {{ day|friendly_date }}</p></div></div>
 <section class="panel">
   <ul>
     {% for group in groups %}

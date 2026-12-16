@@ -600,7 +600,7 @@ def grid_submit(game):
     if attempt is None:
         attempt = _create_grid(db, game, today, 'daily')
     _grid_submit(db, attempt, puzzle, board)
-    return redirect(url_for('games.grid_page', game=game))
+    return redirect(url_for('games.grid_page', game=game, _anchor='puzzle-board'))
 
 
 def _hint_cell(puzzle):
@@ -633,7 +633,7 @@ def grid_hint(game):
     if attempt is None:
         attempt = _create_grid(db, game, today, 'daily')
     _add_grid_hint(db, attempt, puzzle, cell)
-    return redirect(url_for('games.grid_page', game=game))
+    return redirect(url_for('games.grid_page', game=game, _anchor='puzzle-board'))
 
 
 def _add_grid_hint(db, attempt, puzzle, cell):
@@ -644,6 +644,8 @@ def _add_grid_hint(db, attempt, puzzle, cell):
     board[cell] = puzzle['answer'][cell]
     state['board'] = ''.join(board)
     state['revealed'].append(cell)
+    row, column = divmod(cell, puzzle['size'])
+    state['feedback'] = f'Revealed row {row + 1}, column {column + 1}.'
     db.execute('UPDATE game_attempts SET state=?,hints=hints+1 WHERE id=?',
                (json.dumps(state), attempt['id']))
     db.commit()
@@ -680,7 +682,8 @@ def grid_practice_submit(game, attempt_id):
     attempt = _grid_practice(db, game, attempt_id)
     puzzle = json.loads(attempt['state'])['puzzle']
     _grid_submit(db, attempt, puzzle, _board_from_form(puzzle))
-    return redirect(url_for('games.grid_practice_page', game=game, attempt_id=attempt_id))
+    return redirect(url_for('games.grid_practice_page', game=game, attempt_id=attempt_id,
+                            _anchor='puzzle-board'))
 
 
 @games.post('/games/<game>/practice/<int:attempt_id>/hint')
@@ -694,7 +697,8 @@ def grid_practice_hint(game, attempt_id):
     puzzle = json.loads(attempt['state'])['puzzle']
     cell = _hint_cell(puzzle)
     _add_grid_hint(db, attempt, puzzle, cell)
-    return redirect(url_for('games.grid_practice_page', game=game, attempt_id=attempt_id))
+    return redirect(url_for('games.grid_practice_page', game=game, attempt_id=attempt_id,
+                            _anchor='puzzle-board'))
 
 
 def _wumpus_attempt(db, day):

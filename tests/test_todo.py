@@ -54,6 +54,25 @@ def setup_todo(client, visibility='shared'):
     return db_path, bob_id, list_id, item_id
 
 
+def test_toggle_can_update_in_place_without_exposing_private_items(client):
+    sign_in(client)
+    _, _, list_id, item_id = setup_todo(client, visibility='private')
+    url = f'/shopping/{item_id}/toggle'
+    headers = {'Accept': 'application/json'}
+    assert client.post(url, headers=headers).status_code == HTTPStatus.BAD_REQUEST
+    response = client.post(url, headers=headers, data={'_csrf': token_for(client)})
+    assert response.status_code == HTTPStatus.OK
+    assert response.json == {'done': True}
+    page = client.get(f'/lists?kind=todo&list_id={list_id}').data
+    assert b'aria-label="Mark incomplete: Water plants"' in page
+    assert b'type="checkbox" name="allowed_user_ids" value="2"' in page
+    sign_in(client, 'bob', 'bob test password')
+    assert client.post(url, headers=headers, data={'_csrf': token_for(client)}).status_code == HTTPStatus.NOT_FOUND
+    sign_in(client)
+    response = client.post(url, data={'_csrf': token_for(client)})
+    assert response.headers['Location'].endswith(f'#list-item-{item_id}')
+
+
 def test_todo_creation_saves_optional_due_date_and_assignee(client):
     sign_in(client)
     db_path, bob_id, list_id, _ = setup_todo(client)
@@ -70,7 +89,8 @@ def test_todo_creation_saves_optional_due_date_and_assignee(client):
                          "WHERE text='Water plants' ORDER BY id DESC LIMIT 1").fetchone()
     assert row == ('2026-10-25', bob_id)
     page = client.get(f'/lists?kind=todo&list_id={list_id}').data.decode()
-    assert 'Due 2026-10-25 · Assigned to Bob' in page
+    assert '<time datetime="2026-10-25">October 25, 2026</time> · Assigned to Bob' in page
+    assert 'for="list-item-text">Task' in page
 
 
 def test_list_rail_opens_selection_immediately(client):

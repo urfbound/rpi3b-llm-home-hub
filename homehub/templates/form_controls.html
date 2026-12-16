@@ -1,0 +1,43 @@
+{% macro field_error(error, field) -%}
+  {%- if error and error.field == field %} aria-invalid="true" aria-describedby="form-error"{% endif -%}
+{%- endmacro %}
+
+{% macro form_error_notice(error) %}
+  {% if error %}<p class="notice" id="form-error" role="alert" tabindex="-1" data-focus-feedback>{{ error.description }}</p>{% endif %}
+{% endmacro %}
+
+{% macro game_notices(messages) %}
+  {% if messages %}
+  <div class="notice" role="alert" tabindex="-1" data-focus-feedback>
+    {% for message in messages %}<p>{{ message }}</p>{% endfor %}
+  </div>
+  {% endif %}
+{% endmacro %}
+
+{% macro people_choices(name, legend, users, selected=(), exclude_id=none, when=none, help=none, error=none) %}
+<fieldset class="people-choices"{% if when %} data-people-when="{{ when }}"{% endif %}{{ field_error(error, name) }}>
+  <legend>{{ legend }}</legend>
+  {% if help %}<p class="muted">{{ help }}</p>{% endif %}
+  {% for user in users if user['id'] != exclude_id %}
+  <label><input type="checkbox" name="{{ name }}" value="{{ user['id'] }}"{% if user['id'] in selected %} checked{% endif %}>
+    {{ user['display_name'] or user['username'] }}{% if user['account_kind'] == 'house' %} (house-wide account){% endif %}
+  </label>
+  {% else %}<p class="muted">No other accounts to choose.</p>{% endfor %}
+</fieldset>
+{% endmacro %}
+
+{% macro confirm_delete(id, action, token, title, description, submit_label, trigger_label) %}
+<button type="button" aria-haspopup="dialog" aria-controls="{{ id }}" aria-label="{{ trigger_label }}"
+        onclick="document.getElementById(this.getAttribute('aria-controls')).showModal()">Delete</button>
+<dialog id="{{ id }}" aria-labelledby="{{ id }}-title" aria-describedby="{{ id }}-description">
+  <form method="post" action="{{ action }}" class="dialog-form">
+    <input type="hidden" name="_csrf" value="{{ token }}">
+    <h2 id="{{ id }}-title">{{ title }}</h2>
+    <p id="{{ id }}-description">{{ description }}</p>
+    <div class="dialog-actions">
+      <button type="button" autofocus onclick="this.closest('dialog').close()">Cancel</button>
+      <button class="danger">{{ submit_label }}</button>
+    </div>
+  </form>
+</dialog>
+{% endmacro %}

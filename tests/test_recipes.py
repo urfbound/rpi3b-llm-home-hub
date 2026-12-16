@@ -81,6 +81,17 @@ def test_create_structured_recipe_and_render_detail(client):
     assert b'Add salt and stir.' in page.data
 
 
+def test_recipe_creation_is_easy_to_find_even_with_existing_recipes(client):
+    sign_in(client)
+    client.post('/recipes', data=recipe_form(client))
+    page = client.get('/recipes').data
+    assert page.index(b'New recipe') < page.index(b'>Lemon pasta</a>')
+    assert b'<label>Ingredient' in page
+    assert b'<a class="skip-link" href="#main-content">Skip to content</a>' in page
+    assert '<title>Recipes · Home Hub</title>'.encode() in page
+    assert b'Clear filters' in client.get('/recipes?q=unfindable').data
+
+
 @pytest.mark.parametrize('overrides', [
     {'title': 'x' * 129},
     {'description': 'x' * 257},
@@ -108,6 +119,18 @@ def test_recipe_limits_reject_invalid_content_without_partial_save(client, overr
         assert db.execute('SELECT COUNT(*) FROM recipes').fetchone()[0] == 0
         assert db.execute('SELECT COUNT(*) FROM recipe_ingredients').fetchone()[0] == 0
         assert db.execute('SELECT COUNT(*) FROM recipe_steps').fetchone()[0] == 0
+
+
+def test_invalid_create_reopens_recipe_form_with_draft_and_field_error(client):
+    sign_in(client)
+    response = client.post('/recipes', data=recipe_form(client, default_servings='0'))
+
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert b'value="Lemon pasta"' in response.data
+    assert b'Add salt and stir.</textarea>' in response.data
+    assert b'aria-invalid="true" aria-describedby="form-error"' in response.data
+    assert b'data-unsaved-form data-unsaved-draft' in response.data
+    assert b'Choose a serving count' in response.data
 
 
 def test_recipe_book_limit_is_per_user_and_rejects_129th(client):

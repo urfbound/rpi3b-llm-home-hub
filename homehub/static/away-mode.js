@@ -147,7 +147,7 @@
     const text = form && form.querySelector('span');
     if (toggle) {
       toggle.textContent = item.done ? '✓' : '◯';
-      toggle.setAttribute('aria-label', item.done ? 'Mark incomplete' : 'Mark complete');
+      toggle.setAttribute('aria-label', `${item.done ? 'Mark incomplete' : 'Mark complete'}: ${item.text}`);
       toggle.disabled = Boolean(pending && pending.status === 'deleted');
     }
     if (text) {

@@ -1,4 +1,5 @@
 {% extends 'base.html' %}
+{% block page_title %}Search lists · {% endblock %}
 {% block content %}
 <div class="page-heading"><div><h1>Search lists</h1></div><a href="/lists">Back to Lists</a></div>
 <section class="panel">
@@ -17,7 +18,7 @@
   </ul>
   {% if truncated %}<p>Showing the first 50 matches. Narrow your search to see other results.</p>{% endif %}
   {% elif query %}
-  <p>No matching lists or items.</p>
+  <p>No matching lists or items. Try a shorter search, or <a href="/lists">browse your lists</a>.</p>
   {% endif %}
 </section>
 {% endblock %}

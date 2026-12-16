@@ -72,6 +72,10 @@ def test_recipe_owner_can_edit_structured_content(users):
     response = bob.post(f'/recipes/{recipe_id}/edit', data=replacement_fields(bob))
 
     assert response.status_code == HTTPStatus.FOUND
+    editor = bob.get(f'/recipes/{recipe_id}/edit').data
+    assert b'<label>Ingredient' in editor
+    assert b'data-remove-row' in editor
+    assert b'<template' in editor
     with sqlite3.connect(users.config['DATABASE']) as db:
         assert db.execute('SELECT title,description,default_servings FROM recipes WHERE id=?',
                           (recipe_id,)).fetchone() == ('New soup', 'A brighter soup', 6)
@@ -88,6 +92,21 @@ def test_only_recipe_owner_can_edit_even_when_admin_views_it(users):
     response = admin.post(f'/recipes/{recipe_id}/edit', data=replacement_fields(admin))
 
     assert response.status_code == HTTPStatus.FORBIDDEN
+
+
+def test_invalid_edit_preserves_private_draft_and_existing_recipe(users):
+    recipe_id = add_recipe(users, owner_id=2)
+    bob = signed_in(users, 'bob', 'bob recipe password')
+    response = bob.post(f'/recipes/{recipe_id}/edit', data=replacement_fields(
+        bob, visibility='private', allowed_user_ids=['1'], step=['   '],
+    ))
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert b'value="New soup"' in response.data
+    assert b'value="private" selected' in response.data
+    assert b'type="checkbox" name="allowed_user_ids" value="1" checked' in response.data
+    assert b'Enter text for each method step' in response.data
+    with sqlite3.connect(users.config['DATABASE']) as db:
+        assert db.execute('SELECT title, visibility FROM recipes WHERE id=?', (recipe_id,)).fetchone() == ('Old soup', 'shared')
     with sqlite3.connect(users.config['DATABASE']) as db:
         assert db.execute('SELECT title FROM recipes WHERE id=?', (recipe_id,)).fetchone()[0] == 'Old soup'
 

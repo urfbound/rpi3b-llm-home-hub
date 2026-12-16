@@ -121,7 +121,8 @@ def test_shared_shell_marks_user_scope_for_card_layout(app):
     client = app.test_client()
     sign_in(client)
     page = client.get('/').data
-    assert b'<main data-user-id="1">' in page
+    main_tag = page.split(b'<main ', 1)[1].split(b'>', 1)[0]
+    assert b'data-user-id="1"' in main_tag
     shell = client.get('/static/app-shell.js').data
     assert b'homehub-card-layout:${main.dataset.userId}:${location.pathname}' in shell
     assert b'layout.__orders' in shell

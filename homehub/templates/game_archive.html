@@ -1,6 +1,7 @@
 {% extends 'base.html' %}
+{% block page_title %}{{ title }} · {{ day|friendly_date }} · {% endblock %}
 {% block content %}
 <p><a href="{{ url_for('games.page') }}"><span class="icon-arrow icon-arrow-left" aria-hidden="true"></span> All games</a></p>
-<p class="eyebrow">Past daily puzzle</p><h1>{{ title }} · {{ day.isoformat() }}</h1>
+<p class="eyebrow">Past daily puzzle</p><h1>{{ title }} · <time datetime="{{ day.isoformat() }}">{{ day|friendly_date }}</time></h1>
 <section class="panel"><h2>Solution</h2><pre>{{ solution }}</pre></section>
 {% endblock %}

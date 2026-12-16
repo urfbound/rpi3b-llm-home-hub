@@ -83,7 +83,7 @@ def test_flyer_changeover_distinguishes_preview_current_and_expired(app, monkeyp
     first = client.get('/flyers?q=grapes').data
     comparison = first.split(b'id="active-prices"', 1)[0]
     assert b'$2.99/kg' in comparison and b'$1.99/kg' not in comparison
-    assert b'Upcoming edition' in first and b'2026-12-17' in first
+    assert b'Upcoming edition' in first and b'December 17, 2026' in first
 
     monkeypatch.setattr('homehub.app.household_today', lambda db: date(2026, 12, 17))
     second = client.get('/flyers?q=grapes').data

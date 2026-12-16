@@ -83,6 +83,11 @@ def test_list_writes_return_to_the_selected_lists_page(client):
         'text': 'Apples', 'list_id': list_id, '_csrf': token,
     })
     assert added.headers['Location'] == f'/lists?kind=shopping&list_id={list_id}#shopping'
+    page = client.get(added.headers['Location']).data
+    assert b'for="list-item-text">Item to buy' in page
+    assert b'aria-label="Mark complete: Apples"' in page
+    actions = page.split(b'<details class="list-item-actions">', 1)[1].split(b'</details>', 1)[0]
+    assert b'Compare flyer prices' in actions and b'Delete item' in actions
     chore = client.post('/chores', data={
         'text': 'Sweep', 'weekday': '0', 'assignee': 'everyone', '_csrf': token,
     })
@@ -152,7 +157,8 @@ def test_shopping_item_controls_show_readable_symbols_and_delete_prompt(client):
 
     open_list = client.get('/lists').data.decode()
     assert '>○</button>' in open_list
-    assert 'Remove “Milk” from Groceries?' in open_list
+    assert 'Delete Milk?' in open_list
+    assert 'This item will be removed from Groceries.' in open_list
 
     client.post(f'/shopping/{item_id}/toggle', data={'_csrf': token})
     completed_list = client.get('/lists').data.decode()
@@ -247,10 +253,14 @@ def test_calendar_page_has_primary_action_in_heading(client):
     assert b'href="/events/new"' in intro
     assert b'href="/calendar.ics"' in intro
 
-def test_theme_switch_uses_approved_theme_label(client):
+def test_theme_picker_offers_system_light_and_dark(client):
     sign_in(client)
 
-    assert '◐ Theme'.encode() in client.get('/').data
+    page = client.get('/').data
+    assert b'for="theme-choice">Theme' in page
+    assert b'value="system">System' in page
+    assert b'value="light">Light' in page
+    assert b'value="dark">Dark' in page
 
 def test_shopping_list_rail_shows_category(client):
     sign_in(client)
@@ -266,7 +276,8 @@ def test_calendar_weekdays_include_responsive_abbreviations(client):
 
     assert b'<span class="weekday-full">Sunday</span>' in response.data
     assert b'<span class="weekday-short">Sun</span>' in response.data
-    assert b'<span class="weekday-narrow">S</span>' in response.data
+    assert b'<span class="weekday-narrow">Su</span>' in response.data
+    assert b'<span class="weekday-narrow">Th</span>' in response.data
 
 def test_list_and_recipe_remove_controls_have_inline_layout_hooks(client):
     sign_in(client)

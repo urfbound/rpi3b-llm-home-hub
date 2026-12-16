@@ -93,13 +93,13 @@ def test_chore_markers_are_readable_on_home_and_lists(household, monkeypatch):
 
     for route in ('/', '/lists?kind=chores&weekday=0'):
         page = client.get(route).data.decode()
-        assert '<button aria-label="Mark complete">◯</button>' in page
+        assert '<button aria-label="Mark complete: Put clothes away">◯</button>' in page
         assert '◯ Put clothes away</span>' in page
 
     client.post(f'/chores/{chore_id}/toggle', data={'_csrf': csrf_token(client)})
     for route in ('/', '/lists?kind=chores&weekday=0'):
         page = client.get(route).data.decode()
-        assert '<button aria-label="Mark incomplete">✓</button>' in page
+        assert '<button aria-label="Mark incomplete: Put clothes away">✓</button>' in page
 
 
 def test_everyone_chore_is_grouped_per_person_and_excludes_house_account(household):

@@ -1,0 +1,114 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { guardUnsavedForm, updatePeopleChoices, toggleListItem, setupRecipeRows } = require('../homehub/static/form-ux.js');
+
+test('recipe rows can add and remove the first row, but always keep one row', () => {
+  const rows = {children: [], append(row) { this.children.push(row); }};
+  const add = new EventTarget();
+  function makeRow() {
+    const remove = new EventTarget();
+    const input = {focus() { this.focused = true; }};
+    return {removeButton: remove, input, remove() {
+      rows.children.splice(rows.children.indexOf(this), 1);
+    }, querySelector(selector) { return selector === '[data-remove-row]' ? remove : input; }};
+  }
+  const first = makeRow();
+  rows.append(first);
+  const template = {content: {get firstElementChild() { return {cloneNode: makeRow}; }}};
+  const fields = {'[data-recipe-rows]': rows, '[data-add-row]': add, template};
+  setupRecipeRows({dataset: {limit: '2'}, querySelector: selector => fields[selector]});
+  assert.equal(first.removeButton.hidden, true);
+  add.dispatchEvent(new Event('click'));
+  const second = rows.children[1];
+  assert.equal(second.input.focused, true);
+  assert.equal(add.disabled, true);
+  first.removeButton.dispatchEvent(new Event('click'));
+  assert.deepEqual(rows.children, [second]);
+  assert.equal(second.removeButton.hidden, true);
+  second.removeButton.dispatchEvent(new Event('click'));
+  assert.equal(rows.children.length, 1);
+});
+
+function setupForm({draft = false} = {}) {
+  const view = new EventTarget();
+  const form = new EventTarget();
+  form.ownerDocument = {defaultView: view};
+  form.hasAttribute = name => name === 'data-unsaved-draft' && draft;
+  form.values = [['title', 'Original']];
+  view.FormData = function (form) { return form.values; };
+  let mutation;
+  view.MutationObserver = class {
+    constructor(callback) { mutation = callback; }
+    observe() {}
+  };
+  guardUnsavedForm(form);
+  return {
+    form,
+    mutation: () => mutation(),
+    wouldWarn: () => !view.dispatchEvent(new Event('beforeunload', {cancelable: true})),
+    submit: () => form.dispatchEvent(new Event('submit', {cancelable: true})),
+    restore: () => view.dispatchEvent(new Event('pageshow')),
+  };
+}
+
+test('unsaved guard warns for edits and structural changes but not untouched forms or a save', async () => {
+  const {form, wouldWarn, mutation, submit, restore} = setupForm();
+  assert.equal(wouldWarn(), false);
+  form.values[0][1] = 'Edited';
+  form.dispatchEvent(new Event('input'));
+  assert.equal(wouldWarn(), true);
+  form.values[0][1] = 'Original';
+  form.dispatchEvent(new Event('input'));
+  assert.equal(wouldWarn(), false);
+  form.values.push(['step', '']);
+  mutation();
+  assert.equal(wouldWarn(), true);
+  submit();
+  await Promise.resolve();
+  assert.equal(wouldWarn(), false);
+  restore();
+  assert.equal(wouldWarn(), true);
+});
+
+test('server-returned drafts are guarded even before another edit', () => {
+  assert.equal(setupForm({draft: true}).wouldWarn(), true);
+});
+
+test('household sharing hides and disables private grants without clearing selections', () => {
+  const form = {elements: {visibility: {value: 'shared'}}};
+  const group = {dataset: {peopleWhen: 'private'}, hidden: false, disabled: false};
+  updatePeopleChoices(form, group);
+  assert.equal(group.hidden, true);
+  assert.equal(group.disabled, true);
+  form.elements.visibility.value = 'private';
+  updatePeopleChoices(form, group);
+  assert.equal(group.hidden, false);
+  assert.equal(group.disabled, false);
+});
+
+test('in-place list completion updates only the submitted row and keeps the same button', async () => {
+  const button = {
+    getAttribute(name) { return this[name]; },
+    setAttribute(name, value) { this[name] = value; },
+  };
+  const item = {textContent: 'Water plants', classList: {
+    toggle(name, value) { this[name] = value; },
+  }};
+  const status = {textContent: '', removeAttribute() {}};
+  const form = {
+    action: '/shopping/3/toggle',
+    querySelector: selector => selector === 'button' ? button : item,
+    ownerDocument: {defaultView: {
+      FormData: function () {},
+      fetch: async (url, options) => {
+        assert.equal(url, '/shopping/3/toggle');
+        assert.equal(options.headers.Accept, 'application/json');
+        return {ok: true, json: async () => ({done: true})};
+      },
+    }},
+  };
+  await toggleListItem(form, status);
+  assert.equal(item.classList.done, true);
+  assert.equal(button['aria-label'], 'Mark incomplete: Water plants');
+  assert.match(status.textContent, /Water plants.*complete/i);
+});

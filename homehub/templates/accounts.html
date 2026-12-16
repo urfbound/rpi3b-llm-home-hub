@@ -1,4 +1,5 @@
 {% extends 'base.html' %}
+{% block page_title %}Admin · {% endblock %}
 {% block content %}
 <style>.account-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:1rem;align-items:start}.account-grid>.panel,.account-side,.account-side>.panel{min-width:0;max-width:100%}.account-side{display:grid;gap:1rem}</style>
 <div class="crumb">Admin / <strong>Accounts</strong></div>
@@ -147,7 +148,7 @@
     <label>Maximum distinct models<input type="number" name="model_limit" min="1" max="4" value="{{ chat_model_limit }}" required></label>
     <p class="muted">The limit counts the default model plus task overrides. It does not control how many models your inference server keeps in memory.</p>
     <label>Maximum waiting requests<input type="number" name="max_queue_depth" min="{{ limits.CHAT_MAX_QUEUE_DEPTH_MINIMUM }}" max="{{ limits.CHAT_MAX_QUEUE_DEPTH_MAXIMUM }}" value="{{ chat_max_queue_depth }}" required></label>
-    <label>Prompt-and-response pairs per chat<input type="number" name="pairs_per_chat" min="{{ limits.CHAT_PAIRS_PER_CHAT_MINIMUM }}" max="{{ limits.CHAT_PAIRS_PER_CHAT_MAXIMUM }}" value="{{ chat_pairs_per_chat }}" required></label>
+    <label>Exchanges per chat (one message and its reply)<input type="number" name="pairs_per_chat" min="{{ limits.CHAT_PAIRS_PER_CHAT_MINIMUM }}" max="{{ limits.CHAT_PAIRS_PER_CHAT_MAXIMUM }}" value="{{ chat_pairs_per_chat }}" required></label>
     <p class="muted">Chat stays hidden until enabled. Read-only data tools are off by default. When enabled, Chat can read lists, recipes, calendar events, and cached weather within the requesting user's permissions. It can also read the Home Hub host's local date and time. Chat history access is limited to chats owned by the requesting user, even for admins. RSS summaries use only cached excerpts from household feeds and the requester's personal feeds; Chat does not visit publishers. Each request is limited to 3 tool calls, 100 rows and 16 KiB per result. Chat may propose shopping items, but only the user can review and confirm a change. Prompts and any enabled household context are sent to the selected agent node.</p>
     <p><a href="{{ url_for('admin_chat_history') }}">View and manage all chat histories</a></p>
     <button class="primary">Save Chat settings</button>

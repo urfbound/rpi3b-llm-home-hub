@@ -1,4 +1,6 @@
 {% extends 'base.html' %}
+{% block page_title %}Sticky notes · {% endblock %}
+{% from 'form_controls.html' import people_choices %}
 {% block content %}
 <section class="intro">
   <h1>Sticky notes</h1>
@@ -9,13 +11,13 @@
   <p class="muted">{{ active_count }} / {{ note_limit }} of your active notes</p>
   <form method="post" action="{{ url_for('create_sticky_note') }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-    <label>Note <textarea name="text" maxlength="128" required rows="3"></textarea></label>
+    <label>Note <textarea id="new-sticky-text" name="text" maxlength="128" required rows="3"></textarea></label>
     <div class="sticky-form-row">
       <label>Color <select name="color">{% for color in colors %}<option value="{{ color }}">{{ color|capitalize }}</option>{% endfor %}</select></label>
       <label>Expire after (days, optional) <input type="number" name="expires_in_days" min="1" max="{{ expiry_maximum }}" placeholder="Never"></label>
     </div>
     <label class="checkbox-line"><input type="checkbox" name="everyone" value="1"> Everyone's wall</label>
-    <label>Or choose people <select name="recipient_ids" multiple size="4">{% for user in users %}<option value="{{ user['id'] }}">{{ user['display_name'] or user['username'] }}</option>{% endfor %}</select></label>
+    {{ people_choices('recipient_ids', 'Choose people', users, when='not-everyone') }}
     <button class="primary" {% if active_count >= note_limit %}disabled{% endif %}>Post sticky note</button>
   </form>
 </section>
@@ -30,10 +32,10 @@
       <button type="button" class="danger" data-delete-action="{{ url_for('delete_sticky_note', note_id=note['id']) }}">Delete</button>
     </div>
     {% endif %}
-    <footer><span>From {{ note['author_name'] or 'Household member' }} · <time datetime="{{ note['created_at'] }}">{{ note['created_at'][:10] }}</time> · {{ note['recipient_scope'] }}{% if note['expires_at'] %} · Expires {{ note['expires_at'][:10] }}{% endif %}</span>
+    <footer><span>From {{ note['author_name'] or 'Household member' }} · <time datetime="{{ note['created_at'] }}">{{ note['created_at'][:10]|friendly_date }}</time> · {{ note['recipient_scope'] }}{% if note['expires_at'] %} · Expires <time datetime="{{ note['expires_at'] }}">{{ note['expires_at'][:10]|friendly_date }}</time>{% endif %}</span>
     </footer>
   </article>
-  {% else %}<p class="muted">No sticky notes for you yet.</p>{% endfor %}
+  {% else %}<p class="muted">No sticky notes for you yet. <a href="#new-sticky-text">Write a note</a> for someone at home.</p>{% endfor %}
 </section>
 <dialog id="sticky-delete-dialog"><form id="sticky-delete-form" method="post" class="dialog-form">
   <input type="hidden" name="_csrf" value="{{ csrf_token }}"><h2>Delete this note?</h2>

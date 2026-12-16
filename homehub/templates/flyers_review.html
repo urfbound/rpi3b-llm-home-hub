@@ -1,6 +1,7 @@
 {% extends 'base.html' %}
+{% block page_title %}Review flyer import · {% endblock %}
 {% block content %}
-<div class="page-heading"><div><h1>Review flyer import</h1><p>{{ store.name }} · {{ edition[1] }} to {{ edition[2] }}</p></div></div>
+<div class="page-heading"><div><h1>Review flyer import</h1><p>{{ store.name }} · {{ edition[1]|friendly_date }} to {{ edition[2]|friendly_date }}</p></div></div>
 <section class="panel">
   <p><strong>{{ edition_status }} edition</strong> · <a href="{{ edition[0] }}" rel="noreferrer">Check source flyer</a></p>
   <p>Verify the store, dates and offers against the selected edition before saving.
