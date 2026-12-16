@@ -6,8 +6,10 @@
 <style>
 .games-heading{display:flex;justify-content:space-between;align-items:end;gap:1rem;flex-wrap:wrap}
 .games-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.8rem;margin:1.2rem 0}
-.games-card{padding:1rem;border:1px solid var(--line);border-radius:1rem;background:var(--panel)}
+.games-card{display:flex;flex-direction:column;align-items:start;gap:.25rem;padding:1rem;border:1px solid var(--line);border-radius:1rem;background:var(--panel);overflow-wrap:anywhere}
 .games-card h2{margin:.2rem 0}.games-card p{margin:.25rem 0}
+.games-card .games-play{margin-top:auto;align-self:stretch;text-align:center}
+.games-card .games-streak{margin-bottom:.7rem}
 .games-layout{display:grid;grid-template-columns:minmax(0,2fr) minmax(240px,1fr);gap:1rem}
 .games-board{display:grid;grid-template-columns:repeat(5,2.6rem);gap:.35rem;margin:1rem 0}
 .games-tile{display:grid;place-items:center;height:2.6rem;border:1px solid currentColor;border-radius:.3rem;font-weight:bold}
@@ -15,6 +17,7 @@
 .games-form{display:flex;gap:.5rem;flex-wrap:wrap}.games-form input{width:9rem;text-transform:uppercase;letter-spacing:.14em}
 .games-scoreboard{margin-top:1.2rem}.games-scoreboard ol{display:flex;flex-wrap:wrap;gap:1rem;padding-left:1.4rem}.games-scoreboard li{padding-right:1rem}.games-progress{padding:.65rem .8rem;border-radius:10px;background:var(--button);font-weight:650}
 @media(max-width:750px){.games-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.games-layout{grid-template-columns:1fr}}
+@media(max-width:480px){.games-grid{grid-template-columns:1fr}}
 </style>
 <div class="games-heading"><div><p class="eyebrow">Daily puzzles</p><h1>Games</h1><p class="muted"><time datetime="{{ day.isoformat() }}">{{ day|friendly_date }}</time> · A little brain break</p></div><span>Six daily puzzles</span></div>
 {% set progress = namespace(finished=0) %}{% for state in statuses.values() %}{% if state in ('won', 'lost') %}{% set progress.finished = progress.finished + 1 %}{% endif %}{% endfor %}
@@ -24,7 +27,18 @@
 <details><summary>All-time scores</summary>{% if all_scores %}<ol>{% for score in all_scores %}<li>{{ score['display_name'] }} · {{ score['points'] }} points</li>{% endfor %}</ol>{% else %}<p>No scored wins yet.</p>{% endif %}</details>
 </section>
 <section class="games-grid" aria-label="Games">
-{% for id, name, status in games %}<article class="games-card"><h2>{{ name }}</h2><p>{{ status }} · {{ statuses.get(id, 'not started') }}</p><p>{{ name }} streak: {{ streaks[id] }} day{{ '' if streaks[id] == 1 else 's' }}</p>{% if id == 'ladder' %}<a href="{{ url_for('games.ladder_page') }}">Play {{ name }}</a>{% elif id == 'wumpus' %}<a href="{{ url_for('games.wumpus_page') }}">Play {{ name }}</a>{% elif id == 'word' %}<a href="#word-title">Play {{ name }}</a>{% else %}<a href="{{ url_for('games.grid_page', game=id) }}">Play {{ name }}</a>{% endif %}</article>{% endfor %}
+{% for id, name, status in games %}
+  {% if id == 'ladder' %}{% set play_url = url_for('games.ladder_page') %}
+  {% elif id == 'wumpus' %}{% set play_url = url_for('games.wumpus_page') %}
+  {% elif id == 'word' %}{% set play_url = '#word-title' %}
+  {% else %}{% set play_url = url_for('games.grid_page', game=id) %}{% endif %}
+  <article class="games-card">
+    <h2>{{ name }}</h2>
+    <p>{{ status }} · {{ statuses.get(id, 'not started') }}</p>
+    <p class="games-streak">{{ name }} streak: {{ streaks[id] }} day{{ '' if streaks[id] == 1 else 's' }}</p>
+    <a class="button primary games-play" href="{{ play_url }}">Play {{ name }}</a>
+  </article>
+{% endfor %}
 </section>
 <div class="games-layout"><section class="panel" id="word-garden-board" aria-labelledby="word-title">
 <p class="eyebrow">Daily challenge</p><h2 id="word-title">Word Garden</h2>

@@ -6,8 +6,8 @@
   <title>{% block page_title %}{% endblock %}Home Hub</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v=5) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='contacts-sticky.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='form-ux.css', v=2) }}">
-  <script src="{{ url_for('static', filename='app-shell.js', v=6) }}" defer></script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='form-ux.css', v=3) }}">
+  <script src="{{ url_for('static', filename='app-shell.js', v=7) }}" defer></script>
   <script src="{{ url_for('static', filename='theme.js') }}"></script>
   {% if current_user %}
   <meta name="homehub-user-id" content="{{ current_user['id'] }}">
@@ -20,39 +20,6 @@
   <a class="skip-link" href="#main-content">Skip to content</a>
   <header>
     <a class="brand" href="{{ url_for('index') }}">⌂ Home Hub</a>
-    {% if current_user %}
-    <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="site-menu">Menu</button>
-    <nav class="site-nav" id="site-menu" aria-label="Main navigation">
-      <a href="{{ url_for('index') }}" {% if request.path == '/' %}aria-current="page"{% endif %}>Home</a>
-      {% for tab in feature_tabs if tab['visible'] %}
-      <a href="{{ tab['href'] }}" {% if tab['active'] %}aria-current="page"{% endif %}>{{ tab['label'] }}</a>
-      {% endfor %}
-      {% if current_user['role'] == 'admin' %}<a href="{{ url_for('accounts') }}" {% if request.endpoint == 'accounts' %}aria-current="page"{% endif %}>Admin</a>{% endif %}
-    </nav>
-    {% set top_level = request.path in ('/', '/lists', '/recipes', '/calendar', '/weather', '/rss', '/games', '/chat', '/sticky-notes', '/admin/accounts') or request.endpoint == 'documents_page' %}
-    {% if (page_mode == 'calendar' and selected_date) or event_calendar_date %}
-    <nav class="breadcrumb-nav" aria-label="Breadcrumb">
-      <a href="{{ url_for('index') }}">Home Hub</a><span aria-hidden="true">&gt;</span>
-      {% if event_calendar_date %}
-      <a href="/calendar">Calendar</a><span aria-hidden="true">&gt;</span>
-      <a href="{{ calendar_date_link(event_calendar_date) }}">{{ event_calendar_date|friendly_date }}</a><span aria-hidden="true">&gt;</span>
-      <span aria-current="page">Add event</span>
-      {% else %}
-      <a href="/calendar?year={{ calendar_year }}&amp;month={{ calendar_month }}">Calendar</a><span aria-hidden="true">&gt;</span>
-      <span aria-current="page">{{ selected_date|friendly_date }}</span>
-      {% endif %}
-    </nav>
-    {% elif not top_level %}
-    {% set parent = namespace(label='Home', href=url_for('index')) %}
-    {% if request.path.startswith('/recipes/') %}{% set parent.label = 'Recipes' %}{% set parent.href = '/recipes' %}
-    {% elif request.path.startswith('/events/') %}{% set parent.label = 'Calendar' %}{% set parent.href = '/calendar' %}
-    {% elif request.path.startswith('/lists/') %}{% set parent.label = 'Lists' %}{% set parent.href = '/lists' %}
-    {% elif request.path.startswith('/games/') %}{% set parent.label = 'Games' %}{% set parent.href = '/games' %}
-    {% elif request.path.startswith('/admin/') %}{% set parent.label = 'Admin' %}{% set parent.href = url_for('accounts') %}
-    {% endif %}
-    <nav class="breadcrumb-nav" aria-label="Breadcrumb"><a href="{{ url_for('index') }}">Home Hub</a><span aria-hidden="true">&gt;</span><a id="breadcrumb-tab" href="{{ parent.href }}">{{ parent.label }}</a><span id="breadcrumb-page"></span></nav>
-    {% endif %}
-    {% endif %}
     <div class="toolbar">
       <label class="theme-control" for="theme-choice">Theme
         <select id="theme-choice" disabled><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
@@ -76,6 +43,47 @@
       </details>
       {% endif %}
     </div>
+    {% if current_user %}
+    {% set visible_tabs = feature_tabs|selectattr('visible')|list %}
+    <div class="compact-navigation">
+      <nav class="quick-navigation" aria-label="Quick navigation">
+        {% for tab in visible_tabs[:3] %}
+        <a href="{{ tab['href'] }}" {% if tab['active'] %}aria-current="page"{% endif %}>{{ tab['label'] }}</a>
+        {% endfor %}
+      </nav>
+      <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="site-menu">More</button>
+    </div>
+    <nav class="site-nav" id="site-menu" aria-label="Main navigation">
+      <a href="{{ url_for('index') }}" {% if request.path == '/' %}aria-current="page"{% endif %}>Home</a>
+      {% for tab in visible_tabs %}
+      <a href="{{ tab['href'] }}" {% if tab['active'] %}aria-current="page"{% endif %}>{{ tab['label'] }}</a>
+      {% endfor %}
+      {% if current_user['role'] == 'admin' %}<a href="{{ url_for('accounts') }}" {% if request.endpoint == 'accounts' %}aria-current="page"{% endif %}>Admin</a>{% endif %}
+    </nav>
+    {% set top_level = request.path in ('/', '/lists', '/recipes', '/calendar', '/weather', '/rss', '/games', '/chat', '/sticky-notes', '/admin/accounts') or request.endpoint == 'documents_page' %}
+    {% if (page_mode == 'calendar' and selected_date) or event_calendar_date %}
+    <nav class="breadcrumb-nav" aria-label="Breadcrumb">
+      <a href="{{ url_for('index') }}">Home Hub</a><span aria-hidden="true">&gt;</span>
+      {% if event_calendar_date %}
+      <a href="{{ calendar_date_link(event_calendar_date, month_only=true) }}">Calendar</a><span aria-hidden="true">&gt;</span>
+      <a href="{{ calendar_date_link(event_calendar_date) }}">{{ event_calendar_date|friendly_date }}</a><span aria-hidden="true">&gt;</span>
+      <span aria-current="page">Add event</span>
+      {% else %}
+      <a href="{{ calendar_date_link(selected_date, month_only=true) }}">Calendar</a><span aria-hidden="true">&gt;</span>
+      <span aria-current="page">{{ selected_date|friendly_date }}</span>
+      {% endif %}
+    </nav>
+    {% elif not top_level %}
+    {% set parent = namespace(label='Home', href=url_for('index')) %}
+    {% if request.path.startswith('/recipes/') %}{% set parent.label = 'Recipes' %}{% set parent.href = '/recipes' %}
+    {% elif request.path.startswith('/events/') %}{% set parent.label = 'Calendar' %}{% set parent.href = '/calendar' %}
+    {% elif request.path.startswith('/lists/') %}{% set parent.label = 'Lists' %}{% set parent.href = '/lists' %}
+    {% elif request.path.startswith('/games/') %}{% set parent.label = 'Games' %}{% set parent.href = '/games' %}
+    {% elif request.path.startswith('/admin/') %}{% set parent.label = 'Admin' %}{% set parent.href = url_for('accounts') %}
+    {% endif %}
+    <nav class="breadcrumb-nav" aria-label="Breadcrumb"><a href="{{ url_for('index') }}">Home Hub</a><span aria-hidden="true">&gt;</span><a id="breadcrumb-tab" href="{{ parent.href }}">{{ parent.label }}</a><span id="breadcrumb-page"></span></nav>
+    {% endif %}
+    {% endif %}
   </header>
   <main id="main-content" tabindex="-1" data-user-id="{{ current_user['id'] if current_user else '' }}">
     {% block page_notices %}
