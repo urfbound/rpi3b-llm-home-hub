@@ -1,0 +1,97 @@
+{% extends 'base.html' %}
+{% macro offer_line(offer) %}
+  {{ offer.advertised_price }}{% if offer.qualifier %} · {{ offer.qualifier }}{% endif %}
+  <small>{{ offer.valid_from }} to {{ offer.valid_to }} · <a href="{{ offer.source }}" rel="noreferrer">Source</a></small>
+{% endmacro %}
+{% block content %}
+<div class="page-heading"><div><h1>Flyers</h1><p>Compare reviewed offers from your tracked stores.</p></div></div>
+<section class="panel">
+  <h2>Compare an item</h2>
+  <form method="get">
+    <label>Advertised item name <input name="q" value="{{ query }}" maxlength="300" required></label>
+    <button>Compare</button>
+  </form>
+  {% if query %}
+  <ul>
+    {% for store in stores %}
+    <li><strong>{{ store.name }}</strong>
+      {% if store.id in active %}
+      <ul>{% for offer in active[store.id] %}
+      <li>{{ offer_line(offer) }}{% if offer.id in best %} · Lowest comparable unit price{% endif %}</li>
+      {% endfor %}</ul>
+      {% elif store.id in expired %} · Only expired offers
+      {% else %} · No current offer
+      {% endif %}
+    </li>
+    {% else %}<li>Add a store before comparing offers.</li>{% endfor %}
+  </ul>
+  <p class="muted">Exact item names only. Offers with conditions or multi-buy requirements are shown but not ranked.</p>
+  {% endif %}
+</section>
+<section class="panel">
+  <h2>Shopping-list deals</h2>
+  <form method="get">
+    <label>Shopping list
+      <select name="list_id" required>
+        <option value="">Choose a list</option>
+        {% for shopping_list in shopping_lists %}<option value="{{ shopping_list.id }}"{% if list_id == shopping_list.id|string %} selected{% endif %}>{{ shopping_list.title }}</option>{% endfor %}
+      </select>
+    </label>
+    <button>Show deals</button>
+  </form>
+  {% if digest is not none %}
+  <ul>{% for item, offers in digest %}
+    <li><strong>{{ item }}</strong>
+      <ul>{% for offer in offers %}<li>{{ store_names[offer.store_id] }} · {{ offer_line(offer) }}</li>
+      {% else %}<li>No comparable current price</li>{% endfor %}</ul>
+    </li>
+  {% else %}<li>No unchecked items.</li>{% endfor %}</ul>
+  {% endif %}
+</section>
+{% if current_user.account_kind == 'person' %}
+<section class="panel">
+  <h2>Low-cost recipes</h2>
+  <p><a href="{{ url_for('flyers_page', recipes='1') }}">Estimate recipes from current offers</a></p>
+  {% if recipe_prices is not none %}
+  <p class="muted">Estimated cost of the ingredients used, per serving. Full packages can cost more; prices may come from different stores.</p>
+  <ol>{% for cost, title in recipe_prices %}<li>{{ title }} · ${{ cost }} per serving</li>
+    {% else %}<li>No recipes have a complete comparable estimate.</li>{% endfor %}</ol>
+  {% if missing_recipes %}<p>{{ missing_recipes }} recipes left unranked because a price or compatible quantity was missing.</p>{% endif %}
+  {% endif %}
+</section>
+<section class="panel">
+  <h2>Tracked stores <small>{{ stores|length }} / {{ store_limit }}</small></h2>
+  <ul>{% for store in stores %}
+    <li>{{ store.name }}
+      <form method="post" action="{{ url_for('flyer_remove_store', store_id=store.id) }}">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        <label><input type="checkbox" required> Remove this store and its offers</label>
+        <button>Remove</button>
+      </form>
+    </li>
+  {% endfor %}</ul>
+  {% if stores|length < store_limit %}
+  <form method="post" action="{{ url_for('flyer_add_store') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <label>Store name and location <input name="name" maxlength="100" required></label>
+    <button>Add store</button>
+  </form>
+  {% endif %}
+</section>
+{% if stores %}
+<section class="panel">
+  <h2>Import an edition</h2>
+  <form method="post" action="{{ url_for('flyer_import') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <label>Store <select name="store_id">{% for store in stores %}<option value="{{ store.id }}">{{ store.name }}</option>{% endfor %}</select></label>
+    <label>Source URL <input type="url" name="source" maxlength="500" required></label>
+    <label>From <input type="date" name="valid_from" required></label>
+    <label>Through <input type="date" name="valid_to" required></label>
+    <label>Offers <textarea name="rows" rows="6" required aria-describedby="offer-format"></textarea></label>
+    <p id="offer-format" class="muted">Paste one offer per line, with tabs between the item name, advertised price (e.g. $2.99 / kg), and optional conditions.</p>
+    <button class="primary">Review offers</button>
+  </form>
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

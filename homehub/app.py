@@ -28,6 +28,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError
 from . import constants as limits
 from . import document_vault, poster_events
+from . import flyers
 from .chat import (ChatAlreadyPending, ChatProviderError, ChatQueueFull, ChatRequestQueue,
                    OllamaProvider, OpenAICompatibleProvider, list_ollama_models,
                    list_openai_models, validate_chat_endpoint)
@@ -523,6 +524,7 @@ CREATE TABLE IF NOT EXISTS chore_completions (
 );
 {GAMES_SCHEMA}
 {rss_digest.SCHEMA}
+{flyers.SCHEMA}
 {document_vault.SCHEMA}
 """
 
@@ -3246,6 +3248,149 @@ def create_app(test_config=None):
         if row is None:
             abort(HTTPStatus.NOT_FOUND)
         return row
+
+    @app.get('/flyers')
+    @login_required
+    def flyers_page():
+        db = get_db()
+        owner = g.user['id']
+        stores = db.execute('SELECT * FROM flyer_stores WHERE owner_id=? ORDER BY name',
+                            (owner,)).fetchall()
+        query = request.args.get('q', '').strip()
+        item_id = request.args.get('item_id', type=int)
+        if 'item_id' in request.args:
+            item = db.execute('SELECT list_id,text FROM shopping_items WHERE id=?', (item_id,)).fetchone()
+            if not item or visible_list(db, g.user, item['list_id'])['kind'] != 'shopping':
+                abort(HTTPStatus.NOT_FOUND)
+            query = item['text']
+        list_id = request.args.get('list_id')
+        if len(query) > 300:
+            abort(HTTPStatus.BAD_REQUEST)
+        today = household_today(db).isoformat()
+        active, expired = flyers.comparison(db, owner, query, today) if query else ({}, set())
+        best = flyers.best_prices(row for rows in active.values() for row in rows)
+        digest = None
+        recipe_prices = None
+        if list_id:
+            shopping_list = visible_list(db, g.user, list_id)
+            if shopping_list['kind'] != 'shopping':
+                abort(HTTPStatus.NOT_FOUND)
+            items = db.execute(
+                'SELECT text FROM shopping_items WHERE list_id=? AND done=0 ORDER BY id LIMIT 100',
+                (shopping_list['id'],),
+            )
+            digest = []
+            for item in items:
+                results, _ = flyers.comparison(db, owner, item['text'], today)
+                rows = [row for offers in results.values() for row in offers]
+                featured = flyers.best_prices(rows)
+                digest.append((item['text'], [row for row in rows if row['id'] in featured]))
+        if request.args.get('recipes') == '1':
+            recipe_prices = []
+            missing_recipes = 0
+            prices_by_title = {}
+            for recipe in visible_recipes(db, g.user):
+                ingredients = []
+                for row in db.execute(
+                    'SELECT name,quantity,unit FROM recipe_ingredients WHERE recipe_id=? ORDER BY position',
+                    (recipe['id'],),
+                ):
+                    unit = row['unit'].strip().lower() or 'each'
+                    key = flyers.title_key(row['name'])
+                    if key not in prices_by_title:
+                        results, _ = flyers.comparison(db, owner, row['name'], today)
+                        prices_by_title[key] = [offer for offers in results.values() for offer in offers]
+                    ingredients.append((row['name'], parse_recipe_amount(row['quantity']), unit))
+                total, missing = flyers.recipe_cost(ingredients, prices_by_title)
+                if ingredients and not missing:
+                    recipe_prices.append((total / recipe['default_servings'], recipe['title']))
+                else:
+                    missing_recipes += 1
+            recipe_prices.sort()
+            recipe_prices = [(f'{float(cents / 100):.2f}', title) for cents, title in recipe_prices[:10]]
+        else:
+            missing_recipes = 0
+        response = make_response(render_template(
+            'flyers.html', stores=stores, query=query, active=active, expired=expired, best=best,
+            shopping_lists=visible_lists(db, g.user, kind='shopping'), digest=digest,
+            list_id=list_id, store_limit=flyers.STORE_LIMIT,
+            store_names={store['id']: store['name'] for store in stores},
+            recipe_prices=recipe_prices, missing_recipes=missing_recipes,
+        ))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @app.post('/flyers/stores')
+    @login_required
+    def flyer_add_store():
+        name = ' '.join(request.form.get('name', '').split())
+        if not 1 <= len(name) <= 100:
+            abort(HTTPStatus.BAD_REQUEST)
+        db = get_db()
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            if db.execute('SELECT COUNT(*) FROM flyer_stores WHERE owner_id=?',
+                          (g.user['id'],)).fetchone()[0] >= flyers.STORE_LIMIT:
+                abort(HTTPStatus.CONFLICT, description='Up to 16 stores can be tracked.')
+            db.execute('INSERT OR IGNORE INTO flyer_stores(owner_id,name) VALUES(?,?)',
+                       (g.user['id'], name))
+        return redirect(url_for('flyers_page'))
+
+    @app.post('/flyers/stores/<int:store_id>/remove')
+    @login_required
+    def flyer_remove_store(store_id):
+        db = get_db()
+        with db:
+            deleted = db.execute('DELETE FROM flyer_stores WHERE id=? AND owner_id=?',
+                                 (store_id, g.user['id']))
+            if deleted.rowcount != 1:
+                abort(HTTPStatus.NOT_FOUND)
+        return redirect(url_for('flyers_page'))
+
+    @app.post('/flyers/import')
+    @login_required
+    def flyer_import():
+        db = get_db()
+        owner = g.user['id']
+        approval = request.form.get('review')
+        with db:
+            if approval:
+                db.execute('BEGIN IMMEDIATE')
+            store = db.execute('SELECT * FROM flyer_stores WHERE id=? AND owner_id=?',
+                               (request.form.get('store_id', ''), owner)).fetchone()
+            if store is None:
+                abort(HTTPStatus.NOT_FOUND)
+            try:
+                edition, rows, offers, review = flyers.parse_import(request.form)
+            except ValueError:
+                abort(HTTPStatus.BAD_REQUEST, description='Check the source, dates, and import size.')
+            current = flyers.editions_revision(db, store['id'], edition)
+
+            def signature(revision):
+                return login_key(app.config['SECRET_KEY'], 'flyer-import',
+                                 json.dumps([owner, store['id'], edition, rows, revision]))
+
+            if approval:
+                revision, _, key = approval.partition('.')
+                if not hmac.compare_digest(key.encode(), signature(revision).encode()) or not offers:
+                    abort(HTTPStatus.CONFLICT, description='Review this import again before saving.')
+                wanted = list(dict.fromkeys((row['title'], row['advertised_price'], row['qualifier'])
+                                            for row in offers))
+                desired = hashlib.sha256(json.dumps(wanted).encode()).hexdigest()
+                if current != desired:
+                    if revision != current:
+                        abort(HTTPStatus.CONFLICT, description='This edition changed; review the import again.')
+                    flyers.replace_edition(db, store['id'], edition, offers)
+                    if db.execute('SELECT COUNT(*) FROM flyer_offers').fetchone()[0] > flyers.OFFER_LIMIT:
+                        abort(HTTPStatus.CONFLICT, description='The flyer pilot cache has reached 5,000 offers.')
+                flash(f'Flyer saved for {store["name"]}.')
+                return redirect(url_for('flyers_page'))
+        response = make_response(render_template(
+            'flyers_review.html', store=store, edition=edition, rows=rows, offers=offers,
+            excluded=len(review), review=review, token=f'{current}.{signature(current)}',
+        ))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
 
     @app.get('/resources', defaults={'collection': 'resource'})
     @app.get('/documents', defaults={'collection': 'document'})
