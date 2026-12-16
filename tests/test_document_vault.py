@@ -20,6 +20,26 @@ def doc_id(client):
     return int(re.findall(rb'/documents/(\d+)/download', page)[0])
 
 
+def test_documents_is_a_top_level_tab_and_not_a_home_action(app):
+    alice = sign_in(app, 'alice', 'alice chat password')
+    assert upload(alice).status_code == HTTPStatus.FOUND
+
+    home = alice.get('/').data
+    navigation = home.split(b'aria-label="Main navigation">', 1)[1].split(b'</nav>', 1)[0]
+    assert re.search(rb'<a href="/documents"\s*>Documents</a>', navigation)
+    home_content = home.split(b'<main ', 1)[1].split(b'</main>', 1)[0]
+    assert b'"/documents' not in home_content
+    assert b'instructions.txt' not in home_content
+
+    page = alice.get('/documents?q=instructions')
+    assert page.status_code == HTTPStatus.OK
+    assert b'<a href="/documents" aria-current="page">Documents</a>' in page.data
+    assert b'aria-label="Breadcrumb"' not in page.data
+    assert b'<h1>Documents</h1>' in page.data
+    assert b'instructions.txt</a>' in page.data
+    assert b'action="/documents/upload"' in page.data
+
+
 def test_vault_defaults_to_owner_only_and_indexes_text_only_when_requested(app):
     alice = sign_in(app, 'alice', 'alice chat password')
     bob = sign_in(app, 'bob', 'bob chat password')
