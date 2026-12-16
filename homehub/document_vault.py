@@ -111,11 +111,14 @@ def next_pdf(db):
                       'ORDER BY id LIMIT 1').fetchone()
 
 
-def extract_pdf(content):
+def extract_pdf(content, *, allow_ocr=False):
+    command = [sys.executable, '-m', 'homehub.pdf_text']
+    if allow_ocr:
+        command.append('--ocr')
     try:
         process = subprocess.run(
-            [sys.executable, '-m', 'homehub.pdf_text'], input=content,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20, check=True,
+            command, input=content, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=45 if allow_ocr else 20, check=True,
         )
         pages = json.loads(process.stdout)
         state = 'ready' if pages else 'no_text'

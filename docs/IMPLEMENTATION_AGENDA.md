@@ -637,8 +637,11 @@ with the Chat suite:
   using the same database as the service. Alternatively set
   `HOMEHUB_SCHEDULE_DOCUMENT_INDEXING=1` to process one queued PDF per
   background check (about once a minute). It does not send PDFs or excerpts to a model, and the existing
-  separate Chat opt-in remains available for indexed UTF-8 text only. Scanned
-  PDFs need a later OCR step.
+  separate Chat opt-in remains available for indexed UTF-8 text only.
+  Scanned PDFs can opt into local English OCR at deployment level with
+  `HOMEHUB_DOCUMENT_OCR=1`; the worker tries the first four pages only if
+  embedded-text extraction finds nothing. Live LXC OCR quality and resource
+  profiling are pending.
 - **Standardize the passage contract, not the model.** Add adapters in small
   increments, keeping permissions in each source module. Identify each
   passage by the source, its revision, and a page, section, or timestamp.
@@ -655,8 +658,8 @@ with the Chat suite:
   preferring the person's recipes over cookbooks. School email is a future
   source; choose an import path and sharing boundary before connecting a
   mailbox.
-- **Next candidates:** OCR for scanned receipts/manuals, then selected English
-  books and recipe/list adapters. Compare keyword retrieval with embeddings
+- **Next candidates:** selected English books and recipe/list adapters,
+  then broader image indexing. Compare keyword retrieval with embeddings
   only on misses from the evaluation set. Profile on the CPU-only inference
   node (8 GB RAM, four i5-8500T cores); keep keyword search independent of it,
   and bound background model work so interactive Chat can take the next slot.

@@ -41,6 +41,22 @@ The app processes one queued PDF per background check (about once a minute),
 in a bounded subprocess. No additional daemon or inference server is needed.
 Leave this variable unset, or set it to `0`, for manual-only indexing.
 
+For scanned PDFs, install the Ubuntu packages `poppler-utils`,
+`tesseract-ocr`, and `tesseract-ocr-eng` on the Home Hub LXC, then set
+`HOMEHUB_DOCUMENT_OCR=1` and restart. This adds local English OCR for up to
+the first four pages of opted-in PDFs that have no extractable text in the
+normal indexing window. The same worker handles scheduled and manual jobs.
+For an older scan marked “No extractable text,” save its document settings
+with **Index text** checked to queue it again. Leave OCR unset or set it to
+`0` to skip OCR while retaining embedded-text extraction and existing search
+results. Neither stage sends the document or images to an inference server.
+For the live smoke test, leave inference disabled and upload a two-page
+image-only test PDF with a distinctive printed phrase on page two. Enable
+**Index text**, allow a background check to run, and search for the phrase.
+Confirm **Page 2** displays for the owner but not another account. Compare
+peak memory and elapsed time while indexing with the idle service, then
+disable indexing and confirm that filename search and downloads still work.
+
 In **Admin → Chat settings**, select either **Ollama on another node** or
 **OpenAI-compatible API on another node**. Enter an origin with scheme, host,
 and port, such as `http://192.168.1.50:11434` or

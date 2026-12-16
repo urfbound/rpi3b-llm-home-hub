@@ -1326,6 +1326,7 @@ def create_app(test_config=None):
         INFERENCE_ENABLED=os.environ.get('HOMEHUB_INFERENCE', '1') != '0',
         DOCUMENT_INDEXING_ENABLED=os.environ.get('HOMEHUB_DOCUMENT_INDEXING', '1') != '0',
         DOCUMENT_INDEX_SCHEDULED=os.environ.get('HOMEHUB_SCHEDULE_DOCUMENT_INDEXING', '0') == '1',
+        DOCUMENT_OCR_ENABLED=os.environ.get('HOMEHUB_DOCUMENT_OCR', '0') == '1',
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE='Lax',
         SESSION_COOKIE_SECURE=os.environ.get('HOMEHUB_COOKIE_SECURE', '').strip().lower()
@@ -1728,7 +1729,8 @@ def create_app(test_config=None):
                 document = document_vault.next_pdf(db)
             if document is None:
                 return None
-            pages, state = document_vault.extract_pdf(document['content'])
+            pages, state = document_vault.extract_pdf(
+                document['content'], allow_ocr=app.config['DOCUMENT_OCR_ENABLED'])
             with background_database(epoch) as db:
                 return document_vault.save_pdf_index(db, document, pages, state)
         except BackgroundInterrupted:
@@ -3117,7 +3119,8 @@ def create_app(test_config=None):
         documents = (document_vault.search_documents(db, user_id, query) if indexing else
                      document_vault.visible_documents(db, user_id, query, search_contents=False))
         response = make_response(render_template('documents.html', documents=documents, query=query,
-                                                 indexing_enabled=indexing))
+                                                 indexing_enabled=indexing,
+                                                 ocr_enabled=app.config['DOCUMENT_OCR_ENABLED']))
         response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -3184,7 +3187,8 @@ def create_app(test_config=None):
                                (secrets.token_urlsafe(18), visibility, document_id))
                     return redirect(url_for('documents_page'))
                 pdf_state = row['pdf_index_state'] if index_pdf else None
-                if index_pdf and pdf_state not in ('ready', 'no_text'):
+                if index_pdf and pdf_state != 'ready' and (
+                        pdf_state != 'no_text' or app.config['DOCUMENT_OCR_ENABLED']):
                     pdf_state = 'queued'
                 db.execute(
                     'UPDATE vault_documents SET revision=?,visibility=?,indexed_text=?,chat_enabled=?,'
