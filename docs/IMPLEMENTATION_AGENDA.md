@@ -670,6 +670,18 @@ with the Chat suite:
   leave room for timestamps in shared infrastructure without building a
   voice-specific subsystem now. A dictated list should likewise be reviewed
   before applying changes.
+- **Email intake feasibility study (end of this LLM round):** Compare
+  read-only access to explicitly selected mail (for example, a dedicated IMAP
+  folder) with a private local receiver for messages intentionally forwarded
+  to Home Hub. Use school communications as the pilot: summarize selected
+  messages with links or references to the originals, and optionally propose
+  calendar events or supported changes in other modules. Require user review
+  before any write; the study does not authorize connecting a mailbox or
+  running a receiver. Compare consent and account mapping, forwarded-message
+  authenticity, duplicate and revised announcements, timezone/relative-date
+  handling, attachment scope, retention and deletion, and prompt-injection
+  isolation. Measure operating cost on the target LXC and identify what still
+  works without an inference server. Do not expose the receiver publicly.
 
 ### Home
 
