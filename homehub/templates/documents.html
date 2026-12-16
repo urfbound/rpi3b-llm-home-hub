@@ -12,15 +12,21 @@
     <li>
       <a href="{{ url_for('download_document', document_id=doc.id) }}">{{ doc.filename }}</a>
       <small>{{ doc.visibility }} · {{ doc.size }} bytes</small>
+      {% if doc.excerpt %}<p>{% if doc.page %}<strong>Page {{ doc.page }}:</strong> {% endif %}{{ doc.excerpt }}</p>{% endif %}
       {% if doc.owner_id == current_user['id'] and current_user['account_kind'] == 'person' %}
       <details>
         <summary>Manage {{ doc.filename }}</summary>
         <form method="post" action="{{ url_for('update_document', document_id=doc.id) }}">
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
           <label>Access <select name="visibility"><option value="private">Only me</option><option value="shared"{% if doc.visibility == 'shared' %} selected{% endif %}>Household</option></select></label>
+          {% if indexing_enabled %}
+          <label><input type="checkbox" name="index" value="1"{% if doc.indexed or doc.pdf_index_state %} checked{% endif %}> Index text</label>
           {% if doc.media_type == 'text/plain' %}
-          <label><input type="checkbox" name="index" value="1"{% if doc.indexed %} checked{% endif %}> Index text</label>
           <label><input type="checkbox" name="chat" value="1"{% if doc.chat_enabled %} checked{% endif %}> Allow Chat to read excerpts from the index</label>
+          {% endif %}
+          {% if doc.pdf_index_state == 'queued' %}<p>Waiting for PDF indexing.</p>{% endif %}
+          {% if doc.pdf_index_state == 'no_text' %}<p>No extractable text in the indexed pages. Scans need OCR, which is not available yet.</p>{% endif %}
+          {% if doc.pdf_index_state == 'failed' %}<p>PDF indexing failed. Save settings to retry.</p>{% endif %}
           {% endif %}
           <button>Save settings</button>
         </form>
@@ -42,9 +48,13 @@
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <label>File <input type="file" name="file" accept=".pdf,.txt" required></label>
     <label>Access <select name="visibility"><option value="private">Only me</option><option value="shared">Household</option></select></label>
+    {% if indexing_enabled %}
     <label><input type="checkbox" name="index" value="1"> Index text</label>
     <label><input type="checkbox" name="chat" value="1"> Allow Chat to read excerpts from the index</label>
-    <p class="muted">PDF or UTF-8 text, up to 8 MiB. Search indexes the first 64 KiB of opted-in text files. Allowing Chat sends matching excerpts to the configured model when requested.</p>
+    <p class="muted">PDF or UTF-8 text, up to 8 MiB. Search indexes up to 64 KiB of text, from the first 100 pages for PDFs. PDF indexing runs separately and does not include scans. Chat access is only available for UTF-8 files and sends matching excerpts to the configured model when requested.</p>
+    {% else %}
+    <p class="muted">PDF or UTF-8 text, up to 8 MiB. This installation searches filenames only.</p>
+    {% endif %}
     <button class="primary">Upload</button>
   </form>
 </section>

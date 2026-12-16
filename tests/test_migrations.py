@@ -452,6 +452,8 @@ def test_v25_upgrade_creates_empty_vault_without_replacing_users(tmp_path):
     create_app(config(path))
     with sqlite3.connect(path) as db:
         db.execute("INSERT INTO users(username,password_hash,role) VALUES('owner','hash','user')")
+        db.execute('DROP TABLE IF EXISTS vault_passages')
+        db.execute('DROP TABLE IF EXISTS vault_passage_search')
         db.execute('DROP TABLE IF EXISTS vault_documents')
         db.execute('PRAGMA user_version=25')
 

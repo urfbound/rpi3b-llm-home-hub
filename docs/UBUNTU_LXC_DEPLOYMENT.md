@@ -27,6 +27,20 @@ same container. No local model runtime is needed for the planned setup.
 
 ## Remote Chat API
 
+For an installation without an inference server, set `HOMEHUB_INFERENCE=0`
+in `/etc/homehub/homehub.env` and restart Home Hub. Model discovery, Chat
+requests, and scheduled RSS digests stop; their settings and history stay
+in the database. RSS refresh and local document search do not need inference.
+For a filename-only document vault, also set `HOMEHUB_DOCUMENT_INDEXING=0`.
+This pauses extraction and content search, including Chat access to indexed
+text. Originals, existing indexes, and pending opt-ins are retained.
+
+To process opted-in PDFs automatically, set
+`HOMEHUB_SCHEDULE_DOCUMENT_INDEXING=1` in the service environment and restart.
+The app processes one queued PDF per background check (about once a minute),
+in a bounded subprocess. No additional daemon or inference server is needed.
+Leave this variable unset, or set it to `0`, for manual-only indexing.
+
 In **Admin → Chat settings**, select either **Ollama on another node** or
 **OpenAI-compatible API on another node**. Enter an origin with scheme, host,
 and port, such as `http://192.168.1.50:11434` or

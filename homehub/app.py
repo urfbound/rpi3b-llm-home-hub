@@ -849,6 +849,8 @@ def initialize_database(db_path):
                 default_list_id = default_list[0]
             db.execute('UPDATE shopping_items SET list_id=? WHERE list_id IS NULL',
                        (default_list_id,))
+            if 'pdf_index_state' not in {row[1] for row in db.execute('PRAGMA table_info(vault_documents)')}:
+                document_vault.upgrade_passages(db)
             if db.execute('PRAGMA foreign_key_check').fetchone():
                 raise RuntimeError('Database relationships failed verification')
             db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
@@ -1323,6 +1325,9 @@ def create_app(test_config=None):
     app.config.update(
         SECRET_KEY=os.environ.get('HOMEHUB_SECRET_KEY'),
         DATABASE=os.environ.get('HOMEHUB_DB', str(Path.home()/'.local/share/homehub/homehub.sqlite3')),
+        INFERENCE_ENABLED=os.environ.get('HOMEHUB_INFERENCE', '1') != '0',
+        DOCUMENT_INDEXING_ENABLED=os.environ.get('HOMEHUB_DOCUMENT_INDEXING', '1') != '0',
+        DOCUMENT_INDEX_SCHEDULED=os.environ.get('HOMEHUB_SCHEDULE_DOCUMENT_INDEXING', '0') == '1',
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE='Lax',
         SESSION_COOKIE_SECURE=os.environ.get('HOMEHUB_COOKIE_SECURE', '').strip().lower()
@@ -1359,6 +1364,8 @@ def create_app(test_config=None):
         return list_ollama_models(app.config['OLLAMA_BASE_URL'])
 
     def process_chat_job(job):
+        if not app.config['INFERENCE_ENABLED']:
+            raise ChatProviderError('Inference is disabled on this installation.')
         with app.app_context():
             g.app_db_path = str(db_path)
             db = get_db()
@@ -1400,6 +1407,9 @@ def create_app(test_config=None):
                 data_tools = ChatDataTools(db_path, job['owner_id'])
                 tool_completion = app.config.get('CHAT_COMPLETION_WITH_TOOLS')
                 tool_definitions = data_tools.definitions()
+                if not app.config['DOCUMENT_INDEXING_ENABLED']:
+                    tool_definitions = [tool for tool in tool_definitions
+                                        if tool['function']['name'] != document_vault.CHAT_TOOL]
                 tool_calls_used = 0
                 while True:
                     if tool_completion is not None:
@@ -1432,6 +1442,8 @@ def create_app(test_config=None):
                     vault_call = next((function for function in functions if isinstance(function, dict)
                                        and function.get('name') == document_vault.CHAT_TOOL), None)
                     if vault_call is not None:
+                        if not app.config['DOCUMENT_INDEXING_ENABLED']:
+                            raise ChatProviderError('Chat document access is not available.')
                         arguments = vault_call.get('arguments', {})
                         try:
                             if isinstance(arguments, str):
@@ -1612,16 +1624,16 @@ def create_app(test_config=None):
     chat_queue = ChatRequestQueue(process_chat_job)
     app.extensions['homehub_chat_queue'] = chat_queue
 
-    class DigestInterrupted(Exception):
+    class BackgroundInterrupted(Exception):
         pass
 
     @contextmanager
-    def digest_database(epoch):
+    def background_database(epoch):
         # Serialize short DB operations with restore, but never hold the lock
-        # (or a database connection) while waiting for the model.
+        # (or a database connection) while extracting text or waiting for the model.
         with maintenance:
             if request_state['restoring'] or epoch != request_state['restore_epoch']:
-                raise DigestInterrupted
+                raise BackgroundInterrupted
             with app.app_context():
                 g.app_db_path = str(db_path)
                 db = get_db()
@@ -1634,14 +1646,14 @@ def create_app(test_config=None):
 
     def current_schedules(db, instant):
         model = setting_text(db, 'chat_model')
-        if not model or not setting(db, 'chat_enabled', limits.CHAT_ENABLED_DEFAULT):
+        if not model or not chat_is_enabled(db):
             return []
         return rss_digest.due_schedules(db, instant, setting_text(db, 'weather_timezone'))
 
     def run_user_digest(epoch, instant, schedule):
         user_id = schedule['user_id']
         cutoff = rss_digest.utc_stamp(instant)
-        with digest_database(epoch) as db:
+        with background_database(epoch) as db:
             db.execute('BEGIN IMMEDIATE')
             if schedule not in current_schedules(db, instant):
                 return
@@ -1656,7 +1668,7 @@ def create_app(test_config=None):
             completion = app.config.get('CHAT_COMPLETION')
 
             def complete(messages):
-                with digest_database(epoch) as db:
+                with background_database(epoch) as db:
                     if (schedule not in current_schedules(db, instant)
                             or articles != rss_digest.private_articles(db, user_id, lower, lower_id, cutoff)):
                         raise ValueError('The digest snapshot is no longer available.')
@@ -1665,7 +1677,7 @@ def create_app(test_config=None):
                 return provider.complete(model, messages)
 
             sections = rss_digest.summarize_articles(articles[:rss_digest.MAX_ARTICLES], complete)
-        with digest_database(epoch) as db:
+        with background_database(epoch) as db:
             db.execute('BEGIN IMMEDIATE')
             if schedule not in current_schedules(db, instant):
                 return
@@ -1677,15 +1689,17 @@ def create_app(test_config=None):
     digest_retry_after = {}
 
     def digest_tick(instant=None):
+        if not app.config['INFERENCE_ENABLED']:
+            return
         instant = instant if instant is not None else digest_now()
         if chat_queue.digest_pending():
             return
         with maintenance:
             epoch = request_state['restore_epoch']
         try:
-            with digest_database(epoch) as db:
+            with background_database(epoch) as db:
                 due = current_schedules(db, instant)
-        except DigestInterrupted:
+        except BackgroundInterrupted:
             return
         for user_id in list(digest_retry_after):
             if digest_retry_after[user_id] <= instant:
@@ -1698,7 +1712,7 @@ def create_app(test_config=None):
             for schedule in due:
                 try:
                     run_user_digest(epoch, instant, schedule)
-                except DigestInterrupted:
+                except BackgroundInterrupted:
                     return
                 except Exception:
                     digest_retry_after[schedule['user_id']] = max(instant, digest_now()) + timedelta(minutes=10)
@@ -1707,6 +1721,26 @@ def create_app(test_config=None):
         chat_queue.schedule_digest(run_batch)
 
     app.extensions['homehub_rss_digest_tick'] = digest_tick
+
+    def run_document_index():
+        with maintenance:
+            epoch = request_state['restore_epoch']
+        try:
+            with background_database(epoch) as db:
+                document = document_vault.next_pdf(db)
+            if document is None:
+                return None
+            pages, state = document_vault.extract_pdf(document['content'])
+            with background_database(epoch) as db:
+                return document_vault.save_pdf_index(db, document, pages, state)
+        except BackgroundInterrupted:
+            return 'discarded'
+
+    def document_index_tick():
+        if app.config['DOCUMENT_INDEXING_ENABLED'] and app.config['DOCUMENT_INDEX_SCHEDULED']:
+            run_document_index()
+
+    app.extensions['homehub_document_index_tick'] = document_index_tick
 
     @app.before_request
     def enter_request():
@@ -1777,7 +1811,7 @@ def create_app(test_config=None):
         user = g.get('user')
         chat_nav_enabled = bool(
             user and user['account_kind'] != 'house'
-            and setting(get_db(), 'chat_enabled', limits.CHAT_ENABLED_DEFAULT))
+            and chat_is_enabled(get_db()))
         feature_tabs = []
         feature_order = list(FEATURE_TAB_DEFAULT_ORDER)
         if user:
@@ -2661,7 +2695,8 @@ def create_app(test_config=None):
         chat_provider_kind = setting_text(db, 'chat_provider', 'local_ollama')
         chat_endpoint = setting_text(db, 'chat_endpoint')
         try:
-            chat_models = chat_models_for(chat_provider_kind, chat_endpoint)
+            chat_models = (chat_models_for(chat_provider_kind, chat_endpoint)
+                           if app.config['INFERENCE_ENABLED'] else [])
             chat_models_error = ''
         except ChatProviderError as exc:
             chat_models = []
@@ -2704,6 +2739,7 @@ def create_app(test_config=None):
                                    db, 'system_metrics_house_account', 0),
                                chat_enabled=setting(
                                    db, 'chat_enabled', limits.CHAT_ENABLED_DEFAULT),
+                               inference_enabled=app.config['INFERENCE_ENABLED'],
                                chat_model=chat_model,
                                chat_provider=chat_provider_kind,
                                chat_endpoint=chat_endpoint,
@@ -2721,6 +2757,8 @@ def create_app(test_config=None):
     @app.get('/admin/chat/models')
     @admin_required
     def discover_chat_models():
+        if not app.config['INFERENCE_ENABLED']:
+            abort(HTTPStatus.NOT_FOUND)
         kind = request.args.get('provider', '')
         endpoint = request.args.get('endpoint', '').strip()
         if kind not in ('local_ollama', 'remote_ollama', 'openai_compatible'):
@@ -2760,6 +2798,8 @@ def create_app(test_config=None):
     @app.post('/admin/chat/settings')
     @admin_required
     def update_chat_settings():
+        if not app.config['INFERENCE_ENABLED']:
+            abort(HTTPStatus.NOT_FOUND)
         enabled = request.form.get('chat_enabled') == '1'
         data_tools_enabled = request.form.get('chat_data_tools_enabled') == '1'
         model = request.form.get('model', '').strip()
@@ -2813,10 +2853,13 @@ def create_app(test_config=None):
             )
         return redirect(url_for('accounts') + '#chat-settings-section')
 
+    def chat_is_enabled(db):
+        return app.config['INFERENCE_ENABLED'] and setting(db, 'chat_enabled', limits.CHAT_ENABLED_DEFAULT)
+
     def require_chat_user():
         if g.user['account_kind'] == 'house':
             abort(HTTPStatus.FORBIDDEN)
-        if not setting(get_db(), 'chat_enabled', limits.CHAT_ENABLED_DEFAULT):
+        if not chat_is_enabled(get_db()):
             abort(HTTPStatus.NOT_FOUND)
 
     def load_chat(conversation_id, *, owner_only=False):
@@ -2881,7 +2924,7 @@ def create_app(test_config=None):
             show_digests=show_digests, digest_settings=digest_settings, digests=digests,
             can_schedule_digest=can_schedule_digest, digest_pending=chat_queue.digest_pending(),
             digest_default_time=rss_digest.DEFAULT_TIME,
-            chat_enabled=setting(db, 'chat_enabled', limits.CHAT_ENABLED_DEFAULT),
+            chat_enabled=chat_is_enabled(db),
             confirm_pair_drop=bool(conversation and len(pairs) >= pair_limit),
             prompt_maximum=limits.CHAT_PROMPT_MAXIMUM,
             chat_history_maximum=limits.CHAT_HISTORY_MAXIMUM,
@@ -2962,7 +3005,7 @@ def create_app(test_config=None):
     def view_chat(conversation_id):
         if g.user['account_kind'] == 'house':
             abort(HTTPStatus.FORBIDDEN)
-        if not setting(get_db(), 'chat_enabled', limits.CHAT_ENABLED_DEFAULT) \
+        if not chat_is_enabled(get_db()) \
                 and g.user['role'] != 'admin':
             abort(HTTPStatus.NOT_FOUND)
         conversation = load_chat(conversation_id)
@@ -3049,7 +3092,7 @@ def create_app(test_config=None):
             if status['owner_id'] != g.user['id']:
                 abort(HTTPStatus.NOT_FOUND)
             db = get_db()
-            if (time.monotonic() < result['expires_at']
+            if (app.config['DOCUMENT_INDEXING_ENABLED'] and time.monotonic() < result['expires_at']
                     and setting(db, 'chat_data_tools_enabled', limits.CHAT_DATA_TOOLS_DEFAULT)
                     and result['revisions'] == [item['revision'] for item in
                         document_vault.chat_sources(db, g.user['id'], result['query'])]):
@@ -3214,32 +3257,39 @@ def create_app(test_config=None):
         query = request.args.get('q', '').strip()
         if len(query) > 80:
             abort(HTTPStatus.BAD_REQUEST, description='Search text must be at most 80 characters.')
-        response = make_response(render_template(
-            'documents.html', documents=document_vault.visible_documents(get_db(), g.user['id'], query),
-            query=query,
-        ))
+        indexing = app.config['DOCUMENT_INDEXING_ENABLED']
+        db, user_id = get_db(), g.user['id']
+        documents = (document_vault.search_documents(db, user_id, query) if indexing else
+                     document_vault.visible_documents(db, user_id, query, search_contents=False))
+        response = make_response(render_template('documents.html', documents=documents, query=query,
+                                                 indexing_enabled=indexing))
         response.headers['Cache-Control'] = 'no-store'
         return response
 
     @app.post('/documents/upload')
     @login_required
     def upload_document():
+        if not app.config['DOCUMENT_INDEXING_ENABLED'] and (request.form.get('index') == '1'
+                                                           or request.form.get('chat') == '1'):
+            abort(HTTPStatus.BAD_REQUEST, description='Document indexing is disabled.')
         uploaded = request.files.get('file')
         if uploaded is None:
             abort(HTTPStatus.BAD_REQUEST, description='Choose a document to upload.')
         db = get_db()
         try:
             filename, media_type, content = document_vault.validate_upload(uploaded)
-            visibility, index, chat_enabled = document_vault.options(request.form, media_type, content)
+            visibility, index, chat_enabled, index_pdf = document_vault.options(request.form, media_type, content)
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 document_vault.ensure_quota(db, g.user['id'], len(content))
-                db.execute(
+                inserted = db.execute(
                     'INSERT INTO vault_documents(revision,owner_id,filename,visibility,media_type,'
-                    'size,content,indexed_text,chat_enabled) VALUES(?,?,?,?,?,?,?,?,?)',
+                    'size,content,indexed_text,chat_enabled,pdf_index_state) VALUES(?,?,?,?,?,?,?,?,?,?)',
                     (secrets.token_urlsafe(18), g.user['id'], filename, visibility, media_type,
-                     len(content), content, index, chat_enabled),
+                     len(content), content, index, chat_enabled, 'queued' if index_pdf else None),
                 )
+                if index:
+                    document_vault.add_passages(db, inserted.lastrowid, [(None, index)])
         except document_vault.VaultFull as exc:
             abort(HTTPStatus.CONFLICT, description=str(exc))
         except document_vault.VaultError as exc:
@@ -3265,15 +3315,31 @@ def create_app(test_config=None):
     @login_required
     def update_document(document_id):
         db = get_db()
+        indexing = app.config['DOCUMENT_INDEXING_ENABLED']
+        if not indexing and (request.form.get('index') == '1' or request.form.get('chat') == '1'):
+            abort(HTTPStatus.BAD_REQUEST, description='Document indexing is disabled.')
         try:
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 row = owned_document(db, document_id)
-                visibility, index, chat_enabled = document_vault.options(request.form, row['media_type'], row['content'])
+                visibility, index, chat_enabled, index_pdf = document_vault.options(
+                    request.form, row['media_type'], row['content'])
+                if not indexing:
+                    db.execute('UPDATE vault_documents SET revision=?,visibility=? WHERE id=?',
+                               (secrets.token_urlsafe(18), visibility, document_id))
+                    return redirect(url_for('documents_page'))
+                pdf_state = row['pdf_index_state'] if index_pdf else None
+                if index_pdf and pdf_state not in ('ready', 'no_text'):
+                    pdf_state = 'queued'
                 db.execute(
-                    'UPDATE vault_documents SET revision=?,visibility=?,indexed_text=?,chat_enabled=? WHERE id=?',
-                    (secrets.token_urlsafe(18), visibility, index, chat_enabled, document_id),
+                    'UPDATE vault_documents SET revision=?,visibility=?,indexed_text=?,chat_enabled=?,'
+                    'pdf_index_state=? WHERE id=?',
+                    (secrets.token_urlsafe(18), visibility, index, chat_enabled, pdf_state, document_id),
                 )
+                if pdf_state != 'ready':
+                    db.execute('DELETE FROM vault_passages WHERE document_id=?', (document_id,))
+                    if index:
+                        document_vault.add_passages(db, document_id, [(None, index)])
         except document_vault.VaultError as exc:
             abort(HTTPStatus.BAD_REQUEST, description=str(exc))
         return redirect(url_for('documents_page'))
@@ -4867,6 +4933,15 @@ def create_app(test_config=None):
         lines.append('END:VCALENDAR')
         return Response('\r\n'.join(lines)+'\r\n',mimetype='text/calendar',headers={'Content-Disposition':'attachment; filename="homehub.ics"'})
 
+    @app.cli.command('index-documents')
+    def index_documents():
+        """Process one opted-in PDF from the local document vault."""
+        if not app.config['DOCUMENT_INDEXING_ENABLED']:
+            click.echo('Document indexing is disabled.')
+            return
+        state = run_document_index()
+        click.echo(f'PDF indexing: {state}.' if state else 'No PDF waiting for indexing.')
+
     @app.cli.command('create-admin')
     @click.option('--username', 'provided_username', default=None)
     @click.option('--password-stdin', is_flag=True,
@@ -4897,15 +4972,18 @@ def main():
     host=os.environ.get('HOMEHUB_BIND', limits.APP_DEFAULT_HOST)
     stop = threading.Event()
 
-    def schedule_digests():
+    def run_background_checks():
         while not stop.is_set():
-            try:
-                app.extensions['homehub_rss_digest_tick']()
-            except sqlite3.Error:
-                app.logger.warning('Could not check scheduled RSS digests.')
+            for check in ('rss_digest', 'document_index'):
+                try:
+                    app.extensions[f'homehub_{check}_tick']()
+                except sqlite3.Error:
+                    app.logger.warning('Could not run background check: %s.', check)
             stop.wait(60)
 
-    threading.Thread(target=schedule_digests, name='homehub-rss-digest-clock', daemon=True).start()
+    if app.config['INFERENCE_ENABLED'] or (app.config['DOCUMENT_INDEXING_ENABLED']
+                                           and app.config['DOCUMENT_INDEX_SCHEDULED']):
+        threading.Thread(target=run_background_checks, name='homehub-background-checks', daemon=True).start()
     try:
         serve(app,host=host,port=int(os.environ.get('HOMEHUB_PORT', str(limits.APP_DEFAULT_PORT))),threads=2)
     finally:

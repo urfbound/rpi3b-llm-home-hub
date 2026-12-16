@@ -627,6 +627,47 @@ with the Chat suite:
   authorized excerpts in a tool-free model call, does not save the answer in
   Chat history, and rechecks access before returning the short-lived answer.
 
+#### Shared indexing pipeline
+
+- **First slice — document passage search:** The v27 migration indexes already
+  opted-in UTF-8 text in SQLite FTS5. Newly opted-in PDFs queue for a bounded
+  local worker (up to the first 100 pages and 64 KiB of extracted text per
+  document). PDF hits show a page number and excerpt. Run one queued PDF with
+  `flask --app homehub.app index-documents` in the application environment
+  using the same database as the service. Alternatively set
+  `HOMEHUB_SCHEDULE_DOCUMENT_INDEXING=1` to process one queued PDF per
+  background check (about once a minute). It does not send PDFs or excerpts to a model, and the existing
+  separate Chat opt-in remains available for indexed UTF-8 text only. Scanned
+  PDFs need a later OCR step.
+- **Standardize the passage contract, not the model.** Add adapters in small
+  increments, keeping permissions in each source module. Identify each
+  passage by the source, its revision, and a page, section, or timestamp.
+  Extend the contract with extractor/model versions when adding reprocessing.
+  Group small household records (receipts/bills, recipes, lists), manuals, and
+  English reference collections. Treat offline English Wikipedia as a
+  separate, optional collection with its own storage budget and retrieval
+  adapter; do not copy a whole archive into the household SQLite database.
+- **Evaluate on real household questions:** find the furnace filter size from
+  the manual; retrieve a receipt and the relevant return policy (identify
+  missing evidence rather than guessing a deadline); answer what is happening
+  at the kids' school this week from authorized school email; find a slow
+  cooker roux method; and suggest three meals from three ingredients,
+  preferring the person's recipes over cookbooks. School email is a future
+  source; choose an import path and sharing boundary before connecting a
+  mailbox.
+- **Next candidates:** OCR for scanned receipts/manuals, then selected English
+  books and recipe/list adapters. Compare keyword retrieval with embeddings
+  only on misses from the evaluation set. Profile on the CPU-only inference
+  node (8 GB RAM, four i5-8500T cores); keep keyword search independent of it,
+  and bound background model work so interactive Chat can take the next slot.
+- **Images and voice:** Raw images and audio may go to the trusted inference
+  node only with explicit opt-in. Prefer indexing extracted text where it
+  suffices. An event poster should yield reviewable calendar proposals, not
+  immediate writes. Put voice capture/transcription and dictated lists last;
+  leave room for timestamps in shared infrastructure without building a
+  voice-specific subsystem now. A dictated list should likewise be reviewed
+  before applying changes.
+
 ### Home
 
 - **F1 — Maintenance tracker:** Schedule household work such as changing

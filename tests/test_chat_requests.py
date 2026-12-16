@@ -478,6 +478,23 @@ def test_chat_requires_enabled_feature_and_a_selected_model(app):
     assert submit(alice, 'No model').status_code == HTTPStatus.SERVICE_UNAVAILABLE
 
 
+def test_installation_can_disable_inference_without_changing_chat_settings(app, monkeypatch):
+    from unittest.mock import Mock
+
+    models = Mock(side_effect=AssertionError('No model discovery on this installation'))
+    monkeypatch.setattr(app_module, 'list_ollama_models', models)
+    app.config['INFERENCE_ENABLED'] = False
+    admin = sign_in(app, 'admin', 'admin chat password')
+    alice = sign_in(app, 'alice', 'alice chat password')
+    assert admin.get('/admin/accounts').status_code == HTTPStatus.OK
+    assert admin.get('/admin/chat/models?provider=local_ollama').status_code == HTTPStatus.NOT_FOUND
+    assert submit(alice, 'Hello').status_code == HTTPStatus.NOT_FOUND
+    assert alice.get('/documents').status_code == HTTPStatus.OK
+    models.assert_not_called()
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute("SELECT value FROM app_settings WHERE key='chat_enabled'").fetchone() == ('1',)
+
+
 def test_rss_summary_is_local_scoped_and_never_enters_tool_enabled_context(app, monkeypatch):
     dispatches = []
     isolated = []
