@@ -174,15 +174,19 @@ approves the completed change.
 
 ## Shared foundations and Admin
 
-- UX audit **12 — Design and implement navigation that keeps frequent
-  destinations within one tap on narrow screens.** Compare navigation layouts
-  with the feature set enabled and disabled, including house-wide and admin
-  accounts. Design first; preserve configurable tab order and the existing
-  lightweight shell.
-- UX audit **13 — Design and implement grouped Admin settings navigation.**
-  Group account, feature, and system settings around administrator tasks and
-  preserve links to individual settings sections. Design and verify the
-  information architecture before moving settings.
+- UX audit **12 — Mobile quick navigation:** implemented one-tap access to
+  the first three visible tabs in the configured feature order, with the full
+  navigation under More and Home reachable from the brand link.
+- UX audit **13 — Grouped Admin settings navigation:** implemented an index
+  for People & access, Features, and System & data. Existing settings links,
+  sections, and forms stay in place.
+- Visual follow-up: give Games full-width Play actions and single-column
+  cards on phones; keep the selected month and day in event creation
+  breadcrumbs; add a direct jump to Calendar's existing agenda.
+- **Design a more readable mobile calendar for busy months.** Compare an
+  agenda-first layout and a compact month grid with day selection. Keep day
+  links, date-aware creation, and event visibility rules; use months with
+  several events per day to evaluate how quickly people can find a plan.
 - UX audit first pass: add confirmation before deleting contacts and chat
   histories; recover recipe/event drafts from validation errors; keep list
   completion in place; clarify private sharing and replace people

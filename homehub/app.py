@@ -1967,12 +1967,15 @@ def create_app(test_config=None):
         return f'{value:%B} {value.day}, {value.year}'
 
     @app.template_global()
-    def calendar_date_link(value):
+    def calendar_date_link(value, *, month_only=False):
         try:
             day = date.fromisoformat(value)
         except ValueError:
             return '/calendar'
-        return f'/calendar?year={day.year}&month={day.month}&day={day.day}#calendar-agenda'
+        month_url = f'/calendar?year={day.year}&month={day.month}'
+        if month_only:
+            return month_url
+        return f'{month_url}&day={day.day}#calendar-agenda'
 
     @app.context_processor
     def inject_globals():

@@ -257,7 +257,8 @@ if (typeof document !== 'undefined') (() => {
   const updateNavigation = () => {
     const style = getComputedStyle(header);
     const available = header.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-    const collapsed = shouldCollapseNav(available, navWidth);
+    const collapsed = shouldCollapseNav(available, navWidth) || available < 540;
+    if (header.classList.contains('nav-collapsed') === collapsed) return;
     header.classList.toggle('nav-collapsed', collapsed);
     menu.hidden = collapsed;
     toggle.setAttribute('aria-expanded', 'false');
@@ -273,6 +274,15 @@ if (typeof document !== 'undefined') (() => {
     if (event.target.closest('a') && header.classList.contains('nav-collapsed')) closeMenu();
   });
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && header.classList.contains('nav-collapsed')) closeMenu();
+    if (event.key === 'Escape' && !menu.hidden && header.classList.contains('nav-collapsed') &&
+        (menu.contains(document.activeElement) || document.activeElement === toggle)) {
+      closeMenu();
+      toggle.focus();
+    }
+  });
+  document.addEventListener('click', event => {
+    if (header.classList.contains('nav-collapsed') && !menu.contains(event.target) && !toggle.contains(event.target)) {
+      closeMenu();
+    }
   });
 })();

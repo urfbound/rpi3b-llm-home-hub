@@ -197,6 +197,7 @@
       </form>
       <a class="calendar-today" href="{{ calendar_today_url }}">Today</a>
     </nav>
+    <a class="button calendar-agenda-jump{{ ' calendar-agenda-jump-month' if not selected_date }}" href="#calendar-agenda">{{ 'Jump to day agenda' if selected_date else 'Jump to month agenda' }}</a>
     <div class="calendar-month-container"><table class="calendar-month-grid">
       <thead><tr>{% for day_name in calendar_days %}<th scope="col" aria-label="{{ day_name }}"><span class="weekday-full">{{ day_name }}</span><span class="weekday-short">{{ day_name[:3] }}</span><span class="weekday-narrow">{{ day_name[:2] }}</span></th>{% endfor %}</tr></thead>
       <tbody>

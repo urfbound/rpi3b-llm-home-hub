@@ -117,6 +117,50 @@ def test_shared_shell_has_collapsible_navigation_and_breadcrumb(app):
     assert b'app-shell.js' in page
 
 
+@pytest.mark.parametrize(('username', 'chat_enabled', 'expected'), [
+    ('alex', True, [b'/chat', b'/games', b'/calendar']),
+    ('alex', False, [b'/games', b'/calendar', b'/lists']),
+    ('display', True, [b'/games', b'/calendar', b'/lists']),
+])
+def test_quick_navigation_prefers_first_visible_tabs_in_configured_order(
+        app, username, chat_enabled, expected):
+    app.config['INFERENCE_ENABLED'] = chat_enabled
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.execute("INSERT INTO users(username,display_name,password_hash,role,account_kind) "
+                   "VALUES('display','Display',?,'user','house')", (PH.hash('correct horse battery'),))
+        db.executemany('INSERT OR REPLACE INTO app_settings(key,value) VALUES(?,?)', [
+            ('feature_tab_order', '["chat","games","calendar","lists","flyers","recipes",'
+                                  '"documents","weather","rss","sticky_notes"]'),
+            ('chat_enabled', '1'),
+        ])
+    client = app.test_client()
+    sign_in(client, username)
+    page = client.get('/calendar').data
+    quick = page.split(b'aria-label="Quick navigation"', 1)[1].split(b'</nav>', 1)[0]
+    assert re.findall(rb'href="([^"]+)"', quick) == expected
+    assert b'href="/calendar" aria-current="page"' in quick
+    main = page.split(b'aria-label="Main navigation"', 1)[1].split(b'</nav>', 1)[0]
+    assert (b'href="/admin/accounts"' in main) == (username == 'alex')
+    assert (b'href="/chat"' in main) == (chat_enabled and username != 'display')
+
+
+def test_admin_settings_index_groups_tasks_and_preserves_section_links(app):
+    client = app.test_client()
+    sign_in(client)
+    page = client.get('/admin/accounts').data
+    index = page.split(b'aria-label="Admin settings"', 1)[1].split(b'</nav>', 1)[0]
+    groups = re.findall(rb'<h2>([^<]+)</h2>(.*?)</ul>', index, re.S)
+    assert [(heading, re.findall(rb'href="#([^"]+)"', links)) for heading, links in groups] == [
+        (b'People &amp; access', [b'accounts-section', b'access-section', b'house-wide-section']),
+        (b'Features', [b'tab-order-section', b'calendar-limits-section', b'calendar-retention-section',
+                       b'weather-settings-section', b'rss-settings-section', b'chat-settings-section']),
+        (b'System &amp; data', [b'system-status-settings-section', b'backup-restore-section']),
+    ]
+    for _, links in groups:
+        for target in re.findall(rb'href="#([^"]+)"', links):
+            assert b'id="' + target + b'"' in page
+
+
 def test_shared_shell_marks_user_scope_for_card_layout(app):
     client = app.test_client()
     sign_in(client)

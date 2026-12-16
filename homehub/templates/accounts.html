@@ -4,7 +4,34 @@
 <style>.account-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:1rem;align-items:start}.account-grid>.panel,.account-side,.account-side>.panel{min-width:0;max-width:100%}.account-side{display:grid;gap:1rem}</style>
 <div class="crumb">Admin / <strong>Accounts</strong></div>
 <div class="page-heading"><div><p class="eyebrow">Your household</p><h1>People at home</h1><p class="muted">Give each person their own space, and manage access to the shared home.</p></div><button class="primary" type="button" onclick="document.getElementById('create-dialog').showModal()">+ Add account</button></div>
-<nav class="admin-jumps" aria-label="Jump to admin section"><a href="#accounts-section">Accounts</a><a href="#tab-order-section">Navigation</a><a href="#access-section">Access</a><a href="#calendar-limits-section">Calendar limits</a><a href="#calendar-retention-section">Calendar retention</a><a href="#weather-settings-section">Weather</a><a href="#rss-settings-section">RSS</a><a href="#chat-settings-section">Chat</a><a href="#system-status-settings-section">System status</a><a href="#backup-restore-section">Backup and restore</a><a href="#house-wide-section">House-wide access</a></nav>
+<nav class="admin-jumps" aria-label="Admin settings">
+  <div>
+    <h2>People &amp; access</h2>
+    <ul>
+      <li><a href="#accounts-section">Accounts</a></li>
+      <li><a href="#access-section">Passwords &amp; sessions</a></li>
+      <li><a href="#house-wide-section">House-wide access</a></li>
+    </ul>
+  </div>
+  <div>
+    <h2>Features</h2>
+    <ul>
+      <li><a href="#tab-order-section">Navigation</a></li>
+      <li><a href="#calendar-limits-section">Calendar limits</a></li>
+      <li><a href="#calendar-retention-section">Calendar retention</a></li>
+      <li><a href="#weather-settings-section">Weather</a></li>
+      <li><a href="#rss-settings-section">RSS</a></li>
+      <li><a href="#chat-settings-section">Chat</a></li>
+    </ul>
+  </div>
+  <div>
+    <h2>System &amp; data</h2>
+    <ul>
+      <li><a href="#system-status-settings-section">System status</a></li>
+      <li><a href="#backup-restore-section">Backup and restore</a></li>
+    </ul>
+  </div>
+</nav>
 <section class="stats" aria-label="Account counts">
   <div class="stat"><strong>{{ counts.users }} <small>/ 32</small></strong><span>Accounts</span></div>
   <div class="stat"><strong>{{ counts.admins }} <small>/ 4</small></strong><span>Admins</span></div>
@@ -29,6 +56,7 @@
 </div>
 <section class="panel tab-order-settings" id="tab-order-section">
   <p class="eyebrow">Navigation</p><h2>Feature tab order</h2>
+  <p class="muted">On narrow screens, the first three visible feature tabs appear before More.</p>
   <p class="muted">Home stays first and Admin stays last. Move feature tabs to set the same order for everyone.</p>
   <ol class="tab-order-list">
     <li class="tab-order-fixed"><span>Home</span><small>Always first</small></li>

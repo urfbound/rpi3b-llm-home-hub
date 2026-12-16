@@ -62,6 +62,19 @@ def test_games_landing_puts_daily_play_before_yesterdays_solutions(game_app):
     assert b'0 of 6 daily puzzles finished' in page
 
 
+def test_each_game_card_has_a_play_button_linking_to_its_puzzle(game_app):
+    page = sign_in(game_app, 'alex').get('/games').data
+    actions = re.findall(rb'<a class="button primary games-play" href="([^"]+)">Play ([^<]+)</a>', page)
+    assert actions == [
+        (b'#word-title', b'Word Garden'),
+        (b'/games/crossword', b'Mini Crossword'),
+        (b'/games/wumpus', b'Hunt the Wumpus'),
+        (b'/games/ladder', b'Word Ladder'),
+        (b'/games/nonogram', b'Mini Nonogram'),
+        (b'/games/sudoku', b'Mini Sudoku'),
+    ]
+
+
 def test_games_hub_is_reachable_from_main_navigation_and_stays_active_on_game_pages(game_app):
     alex = sign_in(game_app, 'alex')
 

@@ -80,6 +80,7 @@ def test_calendar_day_selection_sets_event_date_and_keeps_month_heading(client):
     assert b'href="/events/new?date=2026-10-09">New event' in calendar
     event = client.get('/events/new?date=2026-10-09').data
     assert b'name="event_date" value="2026-10-09"' in event
+    assert b'href="/calendar?year=2026&amp;month=10">Calendar</a>' in event
     assert b'day=9#calendar-agenda">October 9, 2026</a>' in event
     assert b'day=9#calendar-agenda">Cancel</a>' in event
 
@@ -97,8 +98,10 @@ def test_calendar_agenda_lists_month_or_selected_day_without_exposing_private_de
     month = client.get(url).data
     assert b'>Th</span>' in month
     agenda = month.split(b'id="calendar-agenda"', 1)[1].split(b'</section>', 1)[0]
+    assert b'href="#calendar-agenda">Jump to month agenda</a>' in month
     assert b'Morning walk' in agenda and b'Household dinner' in agenda
     selected = client.get(url + '&day=9').data
+    assert b'href="#calendar-agenda">Jump to day agenda</a>' in selected
     agenda = selected.split(b'id="calendar-agenda"', 1)[1].split(b'</section>', 1)[0]
     assert b'Morning walk' in agenda and b'Household dinner' not in agenda
     assert b'Busy' in agenda and b'Private appointment' not in selected
