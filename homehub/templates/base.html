@@ -25,6 +25,7 @@
     <nav class="site-nav" id="site-menu" aria-label="Main navigation">
       <a href="{{ url_for('index') }}" {% if request.path == '/' %}aria-current="page"{% endif %}>Home</a>
       <a href="/lists" {% if request.path.startswith('/lists') %}aria-current="page"{% endif %}>Lists</a>
+      <a href="/flyers" {% if request.path.startswith('/flyers') %}aria-current="page"{% endif %}>Flyers</a>
       <a href="/recipes" {% if request.path.startswith('/recipes') %}aria-current="page"{% endif %}>Recipes</a>
       <a href="/calendar" {% if request.path.startswith('/calendar') or request.path.startswith('/events') %}aria-current="page"{% endif %}>Calendar</a>
       {% for tab in feature_tabs if tab['visible'] %}

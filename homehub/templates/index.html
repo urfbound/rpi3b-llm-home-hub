@@ -282,6 +282,7 @@
           <button aria-label="{{ 'Mark incomplete' if item['done'] else 'Mark complete' }}">{{ '✓' if item['done'] else '○' }}</button>
           <span class="{{ 'done' if item['done'] else '' }}">{{ item['text'] }}</span>
         </form>
+        {% if list_kind == 'shopping' %}<a href="{{ url_for('flyers_page', item_id=item['id']) }}">Compare flyer prices</a>{% endif %}
         {% if list_kind == 'todo' %}
         {% if item['due_date'] or item['assignee_id'] %}<small class="todo-metadata">{% if item['due_date'] %}Due {{ item['due_date'] }}{% endif %}{% if item['assignee_id'] %}{% if item['due_date'] %} · {% endif %}Assigned to {{ item['assignee_name'] or item['assignee_username'] }}{% endif %}</small>{% endif %}
         <button type="button" onclick="document.getElementById('edit-todo-{{ item['id'] }}').showModal()">Edit task</button>
