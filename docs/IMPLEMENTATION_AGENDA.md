@@ -685,8 +685,15 @@ with the Chat suite:
   raster or text to an inference node. Disabling image OCR pauses queued
   image jobs and hides their text results without deleting originals;
   the PDF OCR setting is independent. Native LXC smoke testing is pending.
-- **Next candidates:** reviewable calendar proposals from poster text.
-  Compare keyword retrieval with embeddings
+- **Poster calendar proposals:** Enable with `HOMEHUB_POSTER_EVENTS=1` on
+  an installation with local image OCR and Chat enabled. The image owner
+  may send a bounded OCR excerpt (not the image) to the configured model
+  through the shared Chat queue. Proposals use quoted ISO or English
+  month-name dates with an explicit year, expire after ten minutes, and
+  open the normal Calendar editor with private visibility preselected.
+  No event or Chat history entry is created automatically. Live small-model
+  extraction quality remains to be checked.
+- **Next candidates:** Compare keyword retrieval with embeddings
   only on misses from the evaluation set. Profile on the CPU-only inference
   node (8 GB RAM, four i5-8500T cores); keep keyword search independent of it,
   and bound background model work so interactive Chat can take the next slot.

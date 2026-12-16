@@ -1,0 +1,28 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="panel">
+  <h1>Poster event proposals</h1>
+  <p>Source: <a href="{{ url_for('download_document', document_id=poster.id) }}">{{ poster.filename }}</a></p>
+  {% if status.status in ('queued', 'running') %}
+  <p role="status">{{ 'Waiting for the model.' if status.status == 'queued' else 'Reading the recognized text.' }}</p>
+  <p><a href="{{ url_for('review_poster_events', document_id=poster.id, request_id=status.id) }}">Check again</a></p>
+  <script>setTimeout(() => location.reload(), 3000);</script>
+  {% elif status.status == 'failed' %}
+  <p>The model could not prepare proposals. Return to Documents to retry or add the events manually.</p>
+  {% elif status.result.proposals %}
+  <p>Check each proposal against the poster. Open an event in the editor to change or save it.</p>
+  <ul>
+    {% for event in status.result.proposals %}
+    <li>
+      <strong>{{ event.title }}</strong> · {{ event.event_date }}{% if event.start_time %} · {{ event.start_time }}{% if event.end_time %}–{{ event.end_time }}{% endif %}{% endif %}
+      <p>{{ event.evidence }}</p>
+      <a href="{{ url_for('new_event', poster=poster.id, request_id=status.id, candidate=loop.index0) }}">Review in Calendar</a>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p>No events with a confirmed date were found in the recognized text.</p>
+  {% endif %}
+  <p><a href="{{ url_for('documents_page') }}">Back to Documents</a></p>
+</section>
+{% endblock %}

@@ -35,6 +35,13 @@
           {% endif %}
           <button>Save settings</button>
         </form>
+        {% if is_image and doc.index_state == 'ready' and poster_events_enabled %}
+        <form method="post" action="{{ url_for('request_poster_events', document_id=doc.id) }}">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <button>Suggest calendar events</button>
+          <small>Sends recognized text, not the image, to the configured Chat model. Nothing is added automatically.</small>
+        </form>
+        {% endif %}
         <form method="post" action="{{ url_for('delete_document', document_id=doc.id) }}">
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
           <label><input type="checkbox" name="confirm" value="1" required> Delete this document from the vault</label>

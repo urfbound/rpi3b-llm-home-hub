@@ -22,11 +22,12 @@ from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from flask import (Flask, Response, abort, flash, g, has_app_context, jsonify, make_response, redirect,
                    render_template, request, send_file, send_from_directory, session, url_for)
+from werkzeug.exceptions import BadRequest
 from werkzeug.middleware.proxy_fix import ProxyFix
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError
 from . import constants as limits
-from . import document_vault
+from . import document_vault, poster_events
 from .chat import (ChatAlreadyPending, ChatProviderError, ChatQueueFull, ChatRequestQueue,
                    OllamaProvider, OpenAICompatibleProvider, list_ollama_models,
                    list_openai_models, validate_chat_endpoint)
@@ -1376,6 +1377,7 @@ def create_app(test_config=None):
         DOCUMENT_INDEX_SCHEDULED=os.environ.get('HOMEHUB_SCHEDULE_DOCUMENT_INDEXING', '0') == '1',
         DOCUMENT_OCR_ENABLED=os.environ.get('HOMEHUB_DOCUMENT_OCR', '0') == '1',
         IMAGE_OCR_ENABLED=os.environ.get('HOMEHUB_IMAGE_OCR', '0') == '1',
+        POSTER_EVENTS_ENABLED=os.environ.get('HOMEHUB_POSTER_EVENTS', '0') == '1',
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE='Lax',
         SESSION_COOKIE_SECURE=os.environ.get('HOMEHUB_COOKIE_SECURE', '').strip().lower()
@@ -1411,12 +1413,61 @@ def create_app(test_config=None):
             return list_openai_models(endpoint, api_key=app.config['CHAT_API_KEY'])
         return list_ollama_models(app.config['OLLAMA_BASE_URL'])
 
+    def poster_enabled(db):
+        return (app.config['POSTER_EVENTS_ENABLED'] and app.config['IMAGE_OCR_ENABLED']
+                and app.config['DOCUMENT_INDEXING_ENABLED'] and chat_is_enabled(db))
+
+    def poster_source(db, owner_id, document_id):
+        return db.execute('''
+            SELECT d.id,d.filename,d.revision FROM vault_documents d JOIN users u ON u.id=d.owner_id
+            WHERE d.id=? AND d.owner_id=? AND d.media_type IN ('image/png','image/jpeg')
+              AND d.index_state='ready' AND u.active=1 AND u.account_kind='person'
+        ''', (document_id, owner_id)).fetchone()
+
+    def process_poster_job(db, job):
+        _, owner_id, document_id, revision = job['chat_key']
+        poster = poster_source(db, owner_id, document_id)
+        if not poster_enabled(db) or poster is None or poster['revision'] != revision:
+            raise ChatProviderError('This poster is no longer available for event proposals.')
+        passages = db.execute('''
+            SELECT p.text FROM vault_passages p JOIN vault_documents d ON d.id=p.document_id
+            WHERE d.id=? AND d.revision=? ORDER BY p.id LIMIT 8
+        ''', (document_id, revision))
+        # Each passage includes 20 overlapping words for search; send each word only once.
+        source = ' '.join(' '.join(row['text'].split()[:100]) for row in passages)
+        encoded = source.encode('utf-8')
+        if len(encoded) > poster_events.MAX_SOURCE_BYTES:
+            source = encoded[:poster_events.MAX_SOURCE_BYTES].decode('utf-8', errors='ignore').rsplit(' ', 1)[0]
+        db.close()
+        g.pop('db', None)
+        if not source:
+            raise ChatProviderError('No recognized text is available for this poster.')
+        provider = chat_provider(job['provider'], job['endpoint'])
+        completion = app.config.get('CHAT_COMPLETION') or provider.complete
+        response = completion(job['model'], poster_events.messages(source))
+        proposals = []
+        for candidate, evidence in poster_events.candidates(response, source):
+            if candidate['end_time'] and not candidate['start_time']:
+                continue
+            form = {**candidate, 'event_date': candidate['date'],
+                    'all_day': '1' if not candidate['start_time'] else '0'}
+            try:
+                event = event_form_values(form)
+            except BadRequest:
+                continue
+            event['evidence'] = evidence
+            if event not in proposals:
+                proposals.append(event)
+        return {'proposals': proposals, 'expires_at': time.monotonic() + poster_events.REVIEW_SECONDS}
+
     def process_chat_job(job):
         if not app.config['INFERENCE_ENABLED']:
             raise ChatProviderError('Inference is disabled on this installation.')
         with app.app_context():
             g.app_db_path = str(db_path)
             db = get_db()
+            if job['chat_key'][0] == 'poster':
+                return process_poster_job(db, job)
             conversation = db.execute(
                 'SELECT id,owner_user_id,title FROM chat_conversations '
                 'WHERE id=? AND owner_user_id=? AND created_at=?', job['chat_key'],
@@ -3134,7 +3185,7 @@ def create_app(test_config=None):
     def chat_request_status(request_id):
         require_chat_user()
         status = app.extensions['homehub_chat_queue'].status(request_id)
-        if (status is None or (status['owner_id'] != g.user['id']
+        if (status is None or status['conversation_id'] is None or (status['owner_id'] != g.user['id']
                                and g.user['role'] != 'admin')):
             abort(HTTPStatus.NOT_FOUND)
         conversation = load_chat(status['conversation_id'])
@@ -3179,7 +3230,52 @@ def create_app(test_config=None):
         response = make_response(render_template('documents.html', documents=documents, query=query,
                                                  indexing_enabled=indexing,
                                                  ocr_enabled=app.config['DOCUMENT_OCR_ENABLED'],
-                                                 image_ocr_enabled=image_ocr))
+                                                 image_ocr_enabled=image_ocr,
+                                                 poster_events_enabled=poster_enabled(db)))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    def load_poster_review(document_id, request_id):
+        db = get_db()
+        owner_id = g.user['id']
+        poster = poster_source(db, owner_id, document_id) if poster_enabled(db) else None
+        status = chat_queue.status(request_id) if poster else None
+        if status is None or status['chat_key'] != ('poster', owner_id, document_id, poster['revision']):
+            abort(HTTPStatus.NOT_FOUND)
+        if status['result'] and time.monotonic() >= status['result']['expires_at']:
+            abort(HTTPStatus.NOT_FOUND)
+        return poster, status
+
+    @app.post('/documents/<int:document_id>/poster-events')
+    @login_required
+    def request_poster_events(document_id):
+        db, owner_id = get_db(), g.user['id']
+        poster = poster_source(db, owner_id, document_id) if poster_enabled(db) else None
+        if poster is None:
+            abort(HTTPStatus.NOT_FOUND)
+        model = setting_text(db, 'chat_model')
+        if not model:
+            abort(HTTPStatus.SERVICE_UNAVAILABLE, description='An administrator must select a Chat model.')
+        job_id = secrets.token_urlsafe(18)
+        job = {
+            'id': job_id, 'owner_id': owner_id,
+            'chat_key': ('poster', owner_id, document_id, poster['revision']),
+            'model': model, 'provider': setting_text(db, 'chat_provider', 'local_ollama'),
+            'endpoint': setting_text(db, 'chat_endpoint'), 'is_admin': False,
+        }
+        try:
+            chat_queue.enqueue(job, max_waiting=setting(db, 'chat_max_queue_depth', limits.CHAT_MAX_QUEUE_DEPTH_DEFAULT))
+        except ChatAlreadyPending as exc:
+            job_id = str(exc)
+        except ChatQueueFull:
+            abort(HTTPStatus.TOO_MANY_REQUESTS, description='The model queue is full. Try again shortly.')
+        return redirect(url_for('review_poster_events', document_id=document_id, request_id=job_id))
+
+    @app.get('/documents/<int:document_id>/poster-events/<request_id>')
+    @login_required
+    def review_poster_events(document_id, request_id):
+        poster, status = load_poster_review(document_id, request_id)
+        response = make_response(render_template('poster_events.html', poster=poster, status=status))
         response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -4680,12 +4776,28 @@ def create_app(test_config=None):
                  'recipe_title_auto': int(bool(recipe))}
         if default_title:
             event['title'] = default_title
+        from_poster = 'poster' in request.args
+        if from_poster:
+            poster_id = request.args.get('poster', type=int)
+            request_id = request.args.get('request_id', '')
+            candidate_index = request.args.get('candidate', type=int)
+            if poster_id is None or candidate_index is None or candidate_index < 0 or not request_id:
+                abort(HTTPStatus.NOT_FOUND)
+            _, status = load_poster_review(poster_id, request_id)
+            proposals = (status['result'] or {}).get('proposals', [])
+            if candidate_index >= len(proposals):
+                abort(HTTPStatus.NOT_FOUND)
+            event.update(proposals[candidate_index], visibility='private', recipe_id=None,
+                         recipe_servings=None, meal_prep=0, meal_slot=None, recipe_title_auto=0)
         users = db.execute(
             'SELECT id,display_name,username,account_kind FROM users '
             'WHERE active=1 ORDER BY account_kind,display_name COLLATE NOCASE,id'
         ).fetchall()
-        return render_template('event_form.html', event=event, editing=False,
-                               users=users, selected_participant_ids=[], recipes=recipes)
+        response = make_response(render_template('event_form.html', event=event, editing=False,
+                                                 users=users, selected_participant_ids=[], recipes=recipes))
+        if from_poster:
+            response.headers['Cache-Control'] = 'no-store'
+        return response
 
     @app.post('/events')
     @login_required

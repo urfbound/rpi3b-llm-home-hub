@@ -82,6 +82,18 @@ account. Disable image OCR, restart, and confirm the hit disappears and the
 original still downloads. Measure peak memory and elapsed time on a
 representative receipt or poster.
 
+### Optional poster event proposals
+
+Set `HOMEHUB_POSTER_EVENTS=1` and restart to enable the feature on an
+installation with document indexing, image OCR, and Chat enabled. On an
+indexed image you own, choose **Suggest calendar events** to send limited
+recognized text to the configured Chat model; Home Hub never sends the
+image. Use a poster with a spelled-out English date and year (or an ISO
+date). Compare the proposed dates and times to the poster, then use
+**Review in Calendar** to edit or save. Drafts are private by default,
+expire after ten minutes, and are not added to Chat history. Turning either
+inference or poster proposals off disables the action.
+
 In **Admin → Chat settings**, select either **Ollama on another node** or
 **OpenAI-compatible API on another node**. Enter an origin with scheme, host,
 and port, such as `http://192.168.1.50:11434` or
