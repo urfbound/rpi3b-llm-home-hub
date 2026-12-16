@@ -678,7 +678,15 @@ with the Chat suite:
   are not presented as complete recipes. Recheck current recipe and book
   access. There is no model call, and disabling document indexing removes
   the cookbook option without disabling saved-recipe matching.
-- **Next candidates:** broader image indexing. Compare keyword retrieval with embeddings
+- **Local image OCR:** Documents stores PNG and JPEG originals and can index
+  English text from opted-in images (for example, receipts or event posters).
+  `HOMEHUB_IMAGE_OCR=1` enables the optional Pillow/Tesseract worker path.
+  It accepts up to 16 megapixels for OCR, resizes on the LXC, and sends no
+  raster or text to an inference node. Disabling image OCR pauses queued
+  image jobs and hides their text results without deleting originals;
+  the PDF OCR setting is independent. Native LXC smoke testing is pending.
+- **Next candidates:** reviewable calendar proposals from poster text.
+  Compare keyword retrieval with embeddings
   only on misses from the evaluation set. Profile on the CPU-only inference
   node (8 GB RAM, four i5-8500T cores); keep keyword search independent of it,
   and bound background model work so interactive Chat can take the next slot.

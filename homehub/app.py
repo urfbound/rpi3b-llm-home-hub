@@ -819,13 +819,12 @@ def initialize_database(db_path):
                 db.backup(backup)
                 if backup.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                     raise RuntimeError('Pre-upgrade backup failed verification')
-        vault_columns = {row[1] for row in db.execute('PRAGMA table_info(vault_documents)')}
         # Only a legacy vault parent-table swap needs constraint actions paused.
         # The full foreign_key_check below still runs before committing.
-        if not vault_columns or 'index_state' in vault_columns:
-            db.execute('PRAGMA foreign_keys=ON')
-        else:
+        if document_vault.needs_vault_rebuild(db):
             db.execute('PRAGMA foreign_keys=OFF')
+        else:
+            db.execute('PRAGMA foreign_keys=ON')
         try:
             db.execute('BEGIN IMMEDIATE')
             for statement in SCHEMA.split(';'):
@@ -1376,6 +1375,7 @@ def create_app(test_config=None):
         DOCUMENT_INDEXING_ENABLED=os.environ.get('HOMEHUB_DOCUMENT_INDEXING', '1') != '0',
         DOCUMENT_INDEX_SCHEDULED=os.environ.get('HOMEHUB_SCHEDULE_DOCUMENT_INDEXING', '0') == '1',
         DOCUMENT_OCR_ENABLED=os.environ.get('HOMEHUB_DOCUMENT_OCR', '0') == '1',
+        IMAGE_OCR_ENABLED=os.environ.get('HOMEHUB_IMAGE_OCR', '0') == '1',
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE='Lax',
         SESSION_COOKIE_SECURE=os.environ.get('HOMEHUB_COOKIE_SECURE', '').strip().lower()
@@ -1775,7 +1775,7 @@ def create_app(test_config=None):
             epoch = request_state['restore_epoch']
         try:
             with background_database(epoch) as db:
-                document = document_vault.next_document(db)
+                document = document_vault.next_document(db, allow_image_ocr=app.config['IMAGE_OCR_ENABLED'])
             if document is None:
                 return None
             pages, state = document_vault.extract_document(
@@ -3173,11 +3173,13 @@ def create_app(test_config=None):
             abort(HTTPStatus.BAD_REQUEST, description='Search text must be at most 80 characters.')
         indexing = app.config['DOCUMENT_INDEXING_ENABLED']
         db, user_id = get_db(), g.user['id']
-        documents = (document_vault.search_documents(db, user_id, query) if indexing else
+        image_ocr = app.config['IMAGE_OCR_ENABLED']
+        documents = (document_vault.search_documents(db, user_id, query, include_images=image_ocr) if indexing else
                      document_vault.visible_documents(db, user_id, query, search_contents=False))
         response = make_response(render_template('documents.html', documents=documents, query=query,
                                                  indexing_enabled=indexing,
-                                                 ocr_enabled=app.config['DOCUMENT_OCR_ENABLED']))
+                                                 ocr_enabled=app.config['DOCUMENT_OCR_ENABLED'],
+                                                 image_ocr_enabled=image_ocr))
         response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -3193,7 +3195,8 @@ def create_app(test_config=None):
         db = get_db()
         try:
             filename, media_type, content = document_vault.validate_upload(uploaded)
-            visibility, index, chat_enabled, queue_index = document_vault.options(request.form, media_type, content)
+            visibility, index, chat_enabled, queue_index = document_vault.options(
+                request.form, media_type, content, allow_image_ocr=app.config['IMAGE_OCR_ENABLED'])
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 document_vault.ensure_quota(db, g.user['id'], len(content))
@@ -3237,14 +3240,16 @@ def create_app(test_config=None):
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 row = owned_document(db, document_id)
+                image_ocr = app.config['IMAGE_OCR_ENABLED']
                 visibility, index, chat_enabled, queue_index = document_vault.options(
-                    request.form, row['media_type'], row['content'])
-                if not indexing:
+                    request.form, row['media_type'], row['content'], allow_image_ocr=image_ocr)
+                is_image = row['media_type'].startswith('image/')
+                if not indexing or (is_image and not image_ocr):
                     db.execute('UPDATE vault_documents SET revision=?,visibility=? WHERE id=?',
                                (secrets.token_urlsafe(18), visibility, document_id))
                     return redirect(url_for('documents_page'))
                 index_state = row['index_state'] if queue_index else None
-                retry_ocr = row['media_type'] == 'application/pdf' and app.config['DOCUMENT_OCR_ENABLED']
+                retry_ocr = is_image or (row['media_type'] == 'application/pdf' and app.config['DOCUMENT_OCR_ENABLED'])
                 if queue_index and index_state != 'ready' and (index_state != 'no_text' or retry_ocr):
                     index_state = 'queued'
                 db.execute(
@@ -4908,7 +4913,7 @@ def create_app(test_config=None):
 
     @app.cli.command('index-documents')
     def index_documents():
-        """Process one opted-in PDF or EPUB from the local document vault."""
+        """Process one opted-in document from the local vault."""
         if not app.config['DOCUMENT_INDEXING_ENABLED']:
             click.echo('Document indexing is disabled.')
             return

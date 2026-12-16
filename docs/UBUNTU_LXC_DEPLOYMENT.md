@@ -35,7 +35,7 @@ For a filename-only document vault, also set `HOMEHUB_DOCUMENT_INDEXING=0`.
 This pauses extraction and content search, including Chat access to indexed
 text. Originals, existing indexes, and pending opt-ins are retained.
 
-To process opted-in PDFs and EPUBs automatically, set
+To process opted-in document jobs automatically, set
 `HOMEHUB_SCHEDULE_DOCUMENT_INDEXING=1` in the service environment and restart.
 The app processes one queued document per background check (about once a minute),
 in a bounded subprocess. No additional daemon or inference server is needed.
@@ -62,6 +62,25 @@ image-only test PDF with a distinctive printed phrase on page two. Enable
 Confirm **Page 2** displays for the owner but not another account. Compare
 peak memory and elapsed time while indexing with the idle service, then
 disable indexing and confirm that filename search and downloads still work.
+
+### Optional image OCR
+
+PNG and JPEG originals can be stored without OCR. For local English image
+search, install `tesseract-ocr` and `tesseract-ocr-eng` plus the optional
+Python `image-ocr` extra (Pillow) in the service virtual environment.
+For an existing standard install, add Pillow with
+`sudo /opt/homehub/.venv/bin/python -m pip install 'Pillow>=12,<13'`.
+Set `HOMEHUB_IMAGE_OCR=1` and restart. The same scheduled check or manual
+`index-documents` command processes opted-in images. This does not require
+Poppler or a model server. The worker accepts up to 16 megapixels for OCR
+and reduces the longest side to at most 1600 pixels. Turning the switch off
+pauses those jobs and hides OCR hits while keeping originals and indexes.
+
+To verify the feature on the LXC, opt a private PNG or JPEG with a distinctive
+printed phrase into indexing, then search for it as the owner and a second
+account. Disable image OCR, restart, and confirm the hit disappears and the
+original still downloads. Measure peak memory and elapsed time on a
+representative receipt or poster.
 
 In **Admin → Chat settings**, select either **Ollama on another node** or
 **OpenAI-compatible API on another node**. Enter an origin with scheme, host,

@@ -14,6 +14,11 @@ USER_LIMIT = 64 * 1024 * 1024
 VAULT_LIMIT = 256 * 1024 * 1024
 INDEX_LIMIT = 64 * 1024
 EPUB_MEDIA_TYPE = 'application/epub+zip'
+IMAGE_FORMATS = {
+    '.png': ('image/png', b'\x89PNG\r\n\x1a\n'),
+    '.jpg': ('image/jpeg', b'\xff\xd8\xff'),
+    '.jpeg': ('image/jpeg', b'\xff\xd8\xff'),
+}
 CHAT_TOOL = 'search_document_vault'
 DOCUMENT_TABLE = """
 CREATE TABLE IF NOT EXISTS {table} (
@@ -22,7 +27,7 @@ CREATE TABLE IF NOT EXISTS {table} (
     owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     filename TEXT NOT NULL,
     visibility TEXT NOT NULL CHECK(visibility IN ('private','shared')),
-    media_type TEXT NOT NULL CHECK(media_type IN ('application/pdf','text/plain','application/epub+zip')),
+    media_type TEXT NOT NULL CHECK(media_type IN ('application/pdf','text/plain','application/epub+zip','image/png','image/jpeg')),
     size INTEGER NOT NULL,
     content BLOB NOT NULL,
     indexed_text TEXT,
@@ -56,8 +61,8 @@ class VaultFull(VaultError):
 def validate_upload(upload):
     name = secure_filename(upload.filename or '')
     suffix = PurePath(name).suffix.lower()
-    if not name or len(name) > 160 or suffix not in ('.txt', '.pdf', '.epub'):
-        raise VaultError('Choose a PDF, EPUB, or UTF-8 text file with a short name.')
+    if not name or len(name) > 160 or suffix not in ('.txt', '.pdf', '.epub', *IMAGE_FORMATS):
+        raise VaultError('Choose a PDF, EPUB, PNG, JPEG, or UTF-8 text file with a short name.')
     content = upload.stream.read(FILE_LIMIT + 1)
     if not 0 < len(content) <= FILE_LIMIT:
         raise VaultError('The document must be between 1 byte and 8 MiB.')
@@ -72,6 +77,11 @@ def validate_upload(upload):
                 or content[30:58] != b'mimetypeapplication/epub+zip'):
             raise VaultError('The file does not have an EPUB container header.')
         return name, EPUB_MEDIA_TYPE, content
+    if suffix in IMAGE_FORMATS:
+        media_type, signature = IMAGE_FORMATS[suffix]
+        if not content.startswith(signature):
+            raise VaultError('The image header does not match the file extension.')
+        return name, media_type, content
     try:
         content.decode('utf-8-sig')
     except UnicodeDecodeError as exc:
@@ -81,7 +91,7 @@ def validate_upload(upload):
     return name, 'text/plain', content
 
 
-def options(form, media_type, content):
+def options(form, media_type, content, *, allow_image_ocr=False):
     visibility = form.get('visibility', 'private')
     indexed = form.get('index') == '1'
     chat_enabled = form.get('chat') == '1'
@@ -89,6 +99,8 @@ def options(form, media_type, content):
         raise VaultError('Choose who can access the document.')
     if chat_enabled and (not indexed or media_type != 'text/plain'):
         raise VaultError('Chat access requires an indexed UTF-8 text file.')
+    if indexed and media_type.startswith('image/') and not allow_image_ocr:
+        raise VaultError('Image OCR is disabled on this installation.')
     text = None
     if indexed and media_type == 'text/plain':
         text = content[:INDEX_LIMIT].decode('utf-8-sig', errors='ignore')
@@ -103,14 +115,21 @@ def add_passages(db, document_id, pages):
                        (document_id, page, ' '.join(words[start:start + 120])))
 
 
+def needs_vault_rebuild(db):
+    definition = db.execute("SELECT sql FROM sqlite_master WHERE name='vault_documents'").fetchone()
+    return definition is not None and (
+        'image/png' not in definition[0] or 'index_state' not in definition[0] or 'pdf_index_state' in definition[0]
+    )
+
+
 def upgrade_vault(db):
-    columns = {row[1] for row in db.execute('PRAGMA table_info(vault_documents)')}
-    if 'index_state' not in columns:
+    if needs_vault_rebuild(db):
         # The migration connection suspends foreign keys while swapping the parent
         # table so the existing passage rows are not cascaded away.
         db.execute(DOCUMENT_TABLE.format(table='vault_documents_new'))
         fields = 'id,revision,owner_id,filename,visibility,media_type,size,content,indexed_text,chat_enabled,created_at'
-        old_state = 'pdf_index_state' if 'pdf_index_state' in columns else 'NULL'
+        columns = {row[1] for row in db.execute('PRAGMA table_info(vault_documents)')}
+        old_state = next((name for name in ('index_state', 'pdf_index_state') if name in columns), 'NULL')
         db.execute(f'INSERT INTO vault_documents_new({fields},index_state) '
                    f'SELECT {fields},{old_state} FROM vault_documents')
         db.execute('DROP TABLE vault_documents')
@@ -129,15 +148,21 @@ def upgrade_vault(db):
         add_passages(db, document_id, [(None, text)])
 
 
-def next_document(db):
-    return db.execute("SELECT id,revision,media_type,content FROM vault_documents WHERE index_state='queued' "
-                      'ORDER BY id LIMIT 1').fetchone()
+def next_document(db, *, allow_image_ocr=False):
+    return db.execute(
+        "SELECT id,revision,media_type,content FROM vault_documents WHERE index_state='queued' "
+        "AND (? OR media_type NOT IN ('image/png','image/jpeg')) ORDER BY id LIMIT 1",
+        (allow_image_ocr,),
+    ).fetchone()
 
 
 def extract_document(content, media_type, *, allow_ocr=False):
     command = [sys.executable, '-m', 'homehub.pdf_text']
     if media_type == EPUB_MEDIA_TYPE:
         command.append('--epub')
+        allow_ocr = False
+    elif media_type.startswith('image/'):
+        command.append('--image')
         allow_ocr = False
     elif allow_ocr:
         command.append('--ocr')
@@ -196,12 +221,14 @@ def visible_documents(db, user_id, query='', *, for_chat=False, search_contents=
     ).fetchall()
 
 
-def matching_passages(db, user_id, expression, book_id=None):
+def matching_passages(db, user_id, expression, book_id=None, *, include_images=False):
     filters = ''
     params = [expression, user_id]
     if book_id is not None:
         filters = " AND d.id=? AND d.media_type=? AND d.index_state='ready'"
         params.extend((book_id, EPUB_MEDIA_TYPE))
+    elif not include_images:
+        filters = " AND d.media_type NOT IN ('image/png','image/jpeg')"
     return db.execute(f'''
         SELECT d.id,d.owner_id,d.filename,d.visibility,d.media_type,d.size,d.chat_enabled,
                d.index_state,d.indexed_text IS NOT NULL AS indexed,p.page,
@@ -214,12 +241,13 @@ def matching_passages(db, user_id, expression, book_id=None):
     ''', params)
 
 
-def search_documents(db, user_id, query):
+def search_documents(db, user_id, query, *, include_images=False):
     documents = {doc['id']: dict(doc) for doc in visible_documents(db, user_id, query)}
     terms = re.findall(r'[^\W_]+', query)
     if not terms:
         return list(documents.values())
-    matches = matching_passages(db, user_id, ' AND '.join(f'"{term}"' for term in terms))
+    matches = matching_passages(db, user_id, ' AND '.join(f'"{term}"' for term in terms),
+                                include_images=include_images)
     ranked = {}
     for match in matches:
         ranked.setdefault(match['id'], dict(match))

@@ -11,6 +11,7 @@ from .document_vault import FILE_LIMIT, INDEX_LIMIT
 
 PAGE_LIMIT = 100
 OCR_PAGE_LIMIT = 4
+IMAGE_PIXEL_LIMIT = 16_000_000
 
 
 def recognize_page(content, page):
@@ -20,12 +21,38 @@ def recognize_page(content, page):
          '-gray', '-png', '-'],
         input=content, stdout=subprocess.PIPE, timeout=2, check=True,
     ).stdout
+    return recognize_image(image)
+
+
+def recognize_image(image):
     text = subprocess.run(
         ['tesseract', 'stdin', 'stdout', '-l', 'eng'],
         input=image, stdout=subprocess.PIPE, timeout=6, check=True,
         env={**os.environ, 'OMP_THREAD_LIMIT': '1'},
     ).stdout
     return text.decode('utf-8', errors='replace')
+
+
+def extract_image(content):
+    from PIL import Image, ImageOps
+
+    raster = BytesIO()
+    with Image.open(BytesIO(content), formats=['PNG', 'JPEG']) as image:
+        if image.width * image.height > IMAGE_PIXEL_LIMIT:
+            raise ValueError('Image exceeds the OCR pixel limit.')
+        image.thumbnail((1600, 1600))
+        # A fresh grayscale raster strips input metadata before local OCR.
+        oriented = ImageOps.exif_transpose(image)
+        gray = oriented.convert('L')
+        if oriented.has_transparency_data:
+            alpha = oriented.convert('RGBA').getchannel('A')
+            background = Image.new('L', oriented.size, 255)
+            background.paste(gray, mask=alpha)
+            gray = background
+        gray.info.clear()
+        gray.save(raster, 'PNG')
+    text = recognize_image(raster.getvalue()).strip().encode('utf-8')[:INDEX_LIMIT]
+    return [(None, text.decode('utf-8', errors='ignore'))] if text else []
 
 
 def collect_pages(texts, limit=INDEX_LIMIT):
@@ -64,6 +91,8 @@ def main():
         from .epub_text import BOOK_TEXT_LIMIT, chapter_texts
 
         passages = collect_pages(chapter_texts(content), BOOK_TEXT_LIMIT)
+    elif '--image' in sys.argv[1:]:
+        passages = extract_image(content)
     else:
         passages = extract_pages(content, allow_ocr='--ocr' in sys.argv[1:])
     sys.stdout.write(json.dumps(passages))
