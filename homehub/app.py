@@ -1325,6 +1325,7 @@ def create_app(test_config=None):
         DATABASE=os.environ.get('HOMEHUB_DB', str(Path.home()/'.local/share/homehub/homehub.sqlite3')),
         INFERENCE_ENABLED=os.environ.get('HOMEHUB_INFERENCE', '1') != '0',
         DOCUMENT_INDEXING_ENABLED=os.environ.get('HOMEHUB_DOCUMENT_INDEXING', '1') != '0',
+        DOCUMENT_INDEX_SCHEDULED=os.environ.get('HOMEHUB_SCHEDULE_DOCUMENT_INDEXING', '0') == '1',
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE='Lax',
         SESSION_COOKIE_SECURE=os.environ.get('HOMEHUB_COOKIE_SECURE', '').strip().lower()
@@ -1621,16 +1622,16 @@ def create_app(test_config=None):
     chat_queue = ChatRequestQueue(process_chat_job)
     app.extensions['homehub_chat_queue'] = chat_queue
 
-    class DigestInterrupted(Exception):
+    class BackgroundInterrupted(Exception):
         pass
 
     @contextmanager
-    def digest_database(epoch):
+    def background_database(epoch):
         # Serialize short DB operations with restore, but never hold the lock
-        # (or a database connection) while waiting for the model.
+        # (or a database connection) while extracting text or waiting for the model.
         with maintenance:
             if request_state['restoring'] or epoch != request_state['restore_epoch']:
-                raise DigestInterrupted
+                raise BackgroundInterrupted
             with app.app_context():
                 g.app_db_path = str(db_path)
                 db = get_db()
@@ -1650,7 +1651,7 @@ def create_app(test_config=None):
     def run_user_digest(epoch, instant, schedule):
         user_id = schedule['user_id']
         cutoff = rss_digest.utc_stamp(instant)
-        with digest_database(epoch) as db:
+        with background_database(epoch) as db:
             db.execute('BEGIN IMMEDIATE')
             if schedule not in current_schedules(db, instant):
                 return
@@ -1665,7 +1666,7 @@ def create_app(test_config=None):
             completion = app.config.get('CHAT_COMPLETION')
 
             def complete(messages):
-                with digest_database(epoch) as db:
+                with background_database(epoch) as db:
                     if (schedule not in current_schedules(db, instant)
                             or articles != rss_digest.private_articles(db, user_id, lower, lower_id, cutoff)):
                         raise ValueError('The digest snapshot is no longer available.')
@@ -1674,7 +1675,7 @@ def create_app(test_config=None):
                 return provider.complete(model, messages)
 
             sections = rss_digest.summarize_articles(articles[:rss_digest.MAX_ARTICLES], complete)
-        with digest_database(epoch) as db:
+        with background_database(epoch) as db:
             db.execute('BEGIN IMMEDIATE')
             if schedule not in current_schedules(db, instant):
                 return
@@ -1694,9 +1695,9 @@ def create_app(test_config=None):
         with maintenance:
             epoch = request_state['restore_epoch']
         try:
-            with digest_database(epoch) as db:
+            with background_database(epoch) as db:
                 due = current_schedules(db, instant)
-        except DigestInterrupted:
+        except BackgroundInterrupted:
             return
         for user_id in list(digest_retry_after):
             if digest_retry_after[user_id] <= instant:
@@ -1709,7 +1710,7 @@ def create_app(test_config=None):
             for schedule in due:
                 try:
                     run_user_digest(epoch, instant, schedule)
-                except DigestInterrupted:
+                except BackgroundInterrupted:
                     return
                 except Exception:
                     digest_retry_after[schedule['user_id']] = max(instant, digest_now()) + timedelta(minutes=10)
@@ -1718,6 +1719,26 @@ def create_app(test_config=None):
         chat_queue.schedule_digest(run_batch)
 
     app.extensions['homehub_rss_digest_tick'] = digest_tick
+
+    def run_document_index():
+        with maintenance:
+            epoch = request_state['restore_epoch']
+        try:
+            with background_database(epoch) as db:
+                document = document_vault.next_pdf(db)
+            if document is None:
+                return None
+            pages, state = document_vault.extract_pdf(document['content'])
+            with background_database(epoch) as db:
+                return document_vault.save_pdf_index(db, document, pages, state)
+        except BackgroundInterrupted:
+            return 'discarded'
+
+    def document_index_tick():
+        if app.config['DOCUMENT_INDEXING_ENABLED'] and app.config['DOCUMENT_INDEX_SCHEDULED']:
+            run_document_index()
+
+    app.extensions['homehub_document_index_tick'] = document_index_tick
 
     @app.before_request
     def enter_request():
@@ -4773,8 +4794,7 @@ def create_app(test_config=None):
         if not app.config['DOCUMENT_INDEXING_ENABLED']:
             click.echo('Document indexing is disabled.')
             return
-        g.app_db_path = str(db_path)
-        state = document_vault.index_next_pdf(get_db())
+        state = run_document_index()
         click.echo(f'PDF indexing: {state}.' if state else 'No PDF waiting for indexing.')
 
     @app.cli.command('create-admin')
@@ -4807,16 +4827,18 @@ def main():
     host=os.environ.get('HOMEHUB_BIND', limits.APP_DEFAULT_HOST)
     stop = threading.Event()
 
-    def schedule_digests():
+    def run_background_checks():
         while not stop.is_set():
-            try:
-                app.extensions['homehub_rss_digest_tick']()
-            except sqlite3.Error:
-                app.logger.warning('Could not check scheduled RSS digests.')
+            for check in ('rss_digest', 'document_index'):
+                try:
+                    app.extensions[f'homehub_{check}_tick']()
+                except sqlite3.Error:
+                    app.logger.warning('Could not run background check: %s.', check)
             stop.wait(60)
 
-    if app.config['INFERENCE_ENABLED']:
-        threading.Thread(target=schedule_digests, name='homehub-rss-digest-clock', daemon=True).start()
+    if app.config['INFERENCE_ENABLED'] or (app.config['DOCUMENT_INDEXING_ENABLED']
+                                           and app.config['DOCUMENT_INDEX_SCHEDULED']):
+        threading.Thread(target=run_background_checks, name='homehub-background-checks', daemon=True).start()
     try:
         serve(app,host=host,port=int(os.environ.get('HOMEHUB_PORT', str(limits.APP_DEFAULT_PORT))),threads=2)
     finally:

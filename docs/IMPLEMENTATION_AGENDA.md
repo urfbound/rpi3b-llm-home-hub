@@ -634,8 +634,9 @@ with the Chat suite:
   local worker (up to the first 100 pages and 64 KiB of extracted text per
   document). PDF hits show a page number and excerpt. Run one queued PDF with
   `flask --app homehub.app index-documents` in the application environment
-  using the same database as the service. This pilot does not add an automatic
-  timer. It does not send PDFs or excerpts to a model, and the existing
+  using the same database as the service. Alternatively set
+  `HOMEHUB_SCHEDULE_DOCUMENT_INDEXING=1` to process one queued PDF per
+  background check (about once a minute). It does not send PDFs or excerpts to a model, and the existing
   separate Chat opt-in remains available for indexed UTF-8 text only. Scanned
   PDFs need a later OCR step.
 - **Standardize the passage contract, not the model.** Add adapters in small

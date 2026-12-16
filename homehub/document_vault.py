@@ -106,29 +106,33 @@ def upgrade_passages(db):
         add_passages(db, document_id, [(None, text)])
 
 
-def index_next_pdf(db):
-    row = db.execute("SELECT id,revision,content FROM vault_documents WHERE pdf_index_state='queued' "
-                     'ORDER BY id LIMIT 1').fetchone()
-    if row is None:
-        return None
+def next_pdf(db):
+    return db.execute("SELECT id,revision,content FROM vault_documents WHERE pdf_index_state='queued' "
+                      'ORDER BY id LIMIT 1').fetchone()
+
+
+def extract_pdf(content):
     try:
         process = subprocess.run(
-            [sys.executable, '-m', 'homehub.pdf_text'], input=row['content'],
+            [sys.executable, '-m', 'homehub.pdf_text'], input=content,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20, check=True,
         )
         pages = json.loads(process.stdout)
         state = 'ready' if pages else 'no_text'
     except (subprocess.SubprocessError, OSError, ValueError):
         pages, state = [], 'failed'
-    with db:
-        updated = db.execute(
-            "UPDATE vault_documents SET pdf_index_state=? WHERE id=? AND revision=? AND pdf_index_state='queued'",
-            (state, row['id'], row['revision']),
-        )
-        if updated.rowcount:
-            add_passages(db, row['id'], pages)
-            return state
-    return 'discarded'
+    return pages, state
+
+
+def save_pdf_index(db, document, pages, state):
+    updated = db.execute(
+        "UPDATE vault_documents SET pdf_index_state=? WHERE id=? AND revision=? AND pdf_index_state='queued'",
+        (state, document['id'], document['revision']),
+    )
+    if not updated.rowcount:
+        return 'discarded'
+    add_passages(db, document['id'], pages)
+    return state
 
 
 def ensure_quota(db, owner_id, size):

@@ -189,6 +189,25 @@ def test_document_indexing_can_be_paused_without_losing_opt_ins(app):
     assert b'16x25' in alice.get('/documents?q=16x25').data
 
 
+def test_scheduled_pdf_indexing_is_opt_in_and_processes_one_document(app):
+    alice = sign_in(app, 'alice', 'alice chat password')
+    assert upload(alice, 'first.pdf', text_pdf('First furnace filter'), index='1').status_code == HTTPStatus.FOUND
+    assert upload(alice, 'second.pdf', text_pdf('Second furnace filter'), index='1').status_code == HTTPStatus.FOUND
+    tick = app.extensions['homehub_document_index_tick']
+    tick()
+    assert b'first.pdf' not in alice.get('/documents?q=furnace').data
+    app.config.update(DOCUMENT_INDEX_SCHEDULED=True, INFERENCE_ENABLED=False)
+    tick()
+    page = alice.get('/documents?q=furnace').data
+    assert b'first.pdf' in page and b'second.pdf' not in page
+    app.config['DOCUMENT_INDEXING_ENABLED'] = False
+    tick()
+    app.config['DOCUMENT_INDEXING_ENABLED'] = True
+    assert b'second.pdf' not in alice.get('/documents?q=furnace').data
+    tick()
+    assert b'second.pdf' in alice.get('/documents?q=furnace').data
+
+
 def test_v26_indexed_text_remains_searchable_after_upgrade(app):
     from homehub.app import initialize_database
 
