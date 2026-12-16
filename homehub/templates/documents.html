@@ -12,7 +12,8 @@
     <li>
       <a href="{{ url_for('download_document', document_id=doc.id) }}">{{ doc.filename }}</a>
       <small>{{ doc.visibility }} · {{ doc.size }} bytes</small>
-      {% if doc.excerpt %}<p>{% if doc.page %}<strong>Page {{ doc.page }}:</strong> {% endif %}{{ doc.excerpt }}</p>{% endif %}
+      {% set is_epub = doc.media_type == 'application/epub+zip' %}
+      {% if doc.excerpt %}<p>{% if doc.page %}<strong>{{ 'Section' if is_epub else 'Page' }} {{ doc.page }}:</strong> {% endif %}{{ doc.excerpt }}</p>{% endif %}
       {% if doc.owner_id == current_user['id'] and current_user['account_kind'] == 'person' %}
       <details>
         <summary>Manage {{ doc.filename }}</summary>
@@ -20,15 +21,15 @@
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
           <label>Access <select name="visibility"><option value="private">Only me</option><option value="shared"{% if doc.visibility == 'shared' %} selected{% endif %}>Household</option></select></label>
           {% if indexing_enabled %}
-          <label><input type="checkbox" name="index" value="1"{% if doc.indexed or doc.pdf_index_state %} checked{% endif %}> Index text</label>
+          <label><input type="checkbox" name="index" value="1"{% if doc.indexed or doc.index_state %} checked{% endif %}> Index text</label>
           {% if doc.media_type == 'text/plain' %}
           <label><input type="checkbox" name="chat" value="1"{% if doc.chat_enabled %} checked{% endif %}> Allow Chat to read excerpts from the index</label>
           {% endif %}
-          {% if doc.pdf_index_state == 'queued' %}<p>Waiting for PDF indexing.</p>{% endif %}
-          {% if doc.pdf_index_state == 'no_text' %}<p>No extractable text in the indexed pages.
-            {% if ocr_enabled %}Save settings to retry with OCR.{% else %}OCR is disabled on this installation.{% endif %}
+          {% if doc.index_state == 'queued' %}<p>Waiting for indexing.</p>{% endif %}
+          {% if doc.index_state == 'no_text' %}<p>No extractable text in the indexed {{ 'sections' if is_epub else 'pages' }}.
+            {% if not is_epub %}{% if ocr_enabled %}Save settings to retry with OCR.{% else %}OCR is disabled on this installation.{% endif %}{% endif %}
           </p>{% endif %}
-          {% if doc.pdf_index_state == 'failed' %}<p>PDF indexing failed. Save settings to retry.</p>{% endif %}
+          {% if doc.index_state == 'failed' %}<p>Indexing failed. Save settings to retry.</p>{% endif %}
           {% endif %}
           <button>Save settings</button>
         </form>
@@ -48,16 +49,16 @@
   <h2>Upload a document</h2>
   <form method="post" action="{{ url_for('upload_document') }}" enctype="multipart/form-data">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-    <label>File <input type="file" name="file" accept=".pdf,.txt" required></label>
+    <label>File <input type="file" name="file" accept=".pdf,.epub,.txt" required></label>
     <label>Access <select name="visibility"><option value="private">Only me</option><option value="shared">Household</option></select></label>
     {% if indexing_enabled %}
     <label><input type="checkbox" name="index" value="1"> Index text</label>
     <label><input type="checkbox" name="chat" value="1"> Allow Chat to read excerpts from the index</label>
-    <p class="muted">PDF or UTF-8 text, up to 8 MiB. Search indexes up to 64 KiB of text, from the first 100 pages for PDFs.
+    <p class="muted">PDF, unencrypted EPUB, or UTF-8 text, up to 8 MiB. Search indexes up to 64 KiB from text or the first 100 PDF pages, or 1 MiB from the first 128 EPUB sections.
       {% if ocr_enabled %}PDFs without embedded text can use local English OCR on the first four pages.{% endif %}
       Chat access is only available for UTF-8 files and sends matching excerpts to the configured model when requested.</p>
     {% else %}
-    <p class="muted">PDF or UTF-8 text, up to 8 MiB. This installation searches filenames only.</p>
+    <p class="muted">PDF, EPUB, or UTF-8 text, up to 8 MiB. This installation searches filenames only.</p>
     {% endif %}
     <button class="primary">Upload</button>
   </form>

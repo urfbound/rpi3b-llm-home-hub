@@ -667,8 +667,13 @@ with the Chat suite:
   category, or item text, with links to original lists and items. Search reads
   live data without inference or a separate index. Chore schedules continue
   to use their existing day and assignee filters.
-- **Next candidates:** selected English books,
-  then broader image indexing. Compare keyword retrieval with embeddings
+- **Selected English book imports:** Documents accepts individual unencrypted
+  EPUBs and indexes up to 1 MiB of text from the first 128 spine sections.
+  Search cites section numbers in reading order and links to the original
+  download. EPUBs share the existing document quotas, worker, and privacy
+  settings. This is not a bulk import, browser reader, or Chat cookbook tool.
+- **Next candidates:** broader image indexing and using book and recipe
+  retrieval together for meal suggestions. Compare keyword retrieval with embeddings
   only on misses from the evaluation set. Profile on the CPU-only inference
   node (8 GB RAM, four i5-8500T cores); keep keyword search independent of it,
   and bound background model work so interactive Chat can take the next slot.

@@ -35,11 +35,17 @@ For a filename-only document vault, also set `HOMEHUB_DOCUMENT_INDEXING=0`.
 This pauses extraction and content search, including Chat access to indexed
 text. Originals, existing indexes, and pending opt-ins are retained.
 
-To process opted-in PDFs automatically, set
+To process opted-in PDFs and EPUBs automatically, set
 `HOMEHUB_SCHEDULE_DOCUMENT_INDEXING=1` in the service environment and restart.
-The app processes one queued PDF per background check (about once a minute),
+The app processes one queued document per background check (about once a minute),
 in a bounded subprocess. No additional daemon or inference server is needed.
 Leave this variable unset, or set it to `0`, for manual-only indexing.
+
+EPUB imports are local and need no extra system packages. The vault accepts
+unencrypted EPUBs with UTF-8 text sections (8 MiB per upload) and indexes
+up to 1 MiB of text from the first 128 sections in reading order. Source
+markup is never rendered and external resources are not fetched. PDFs and
+EPUBs can be searched without enabling Chat.
 
 For scanned PDFs, install the Ubuntu packages `poppler-utils`,
 `tesseract-ocr`, and `tesseract-ocr-eng` on the Home Hub LXC, then set

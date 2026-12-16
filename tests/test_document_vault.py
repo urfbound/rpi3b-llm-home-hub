@@ -223,8 +223,7 @@ def test_v26_indexed_text_remains_searchable_after_upgrade(app):
             DROP TABLE IF EXISTS vault_passages;
             PRAGMA user_version=26;
         ''')
-        if 'pdf_index_state' in {row[1] for row in db.execute('PRAGMA table_info(vault_documents)')}:
-            db.execute('ALTER TABLE vault_documents DROP COLUMN pdf_index_state')
+        db.execute('ALTER TABLE vault_documents DROP COLUMN index_state')
     initialize_database(path)
     assert b'two years' in alice.get('/documents?q=warranty+purchase').data
     assert b'checked> Allow Chat' in alice.get('/documents').data

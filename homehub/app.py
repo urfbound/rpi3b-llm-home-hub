@@ -796,7 +796,13 @@ def initialize_database(db_path):
                 db.backup(backup)
                 if backup.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                     raise RuntimeError('Pre-upgrade backup failed verification')
-        db.execute('PRAGMA foreign_keys=ON')
+        vault_columns = {row[1] for row in db.execute('PRAGMA table_info(vault_documents)')}
+        # Only a legacy vault parent-table swap needs constraint actions paused.
+        # The full foreign_key_check below still runs before committing.
+        if not vault_columns or 'index_state' in vault_columns:
+            db.execute('PRAGMA foreign_keys=ON')
+        else:
+            db.execute('PRAGMA foreign_keys=OFF')
         try:
             db.execute('BEGIN IMMEDIATE')
             for statement in SCHEMA.split(';'):
@@ -868,8 +874,7 @@ def initialize_database(db_path):
                 default_list_id = default_list[0]
             db.execute('UPDATE shopping_items SET list_id=? WHERE list_id IS NULL',
                        (default_list_id,))
-            if 'pdf_index_state' not in {row[1] for row in db.execute('PRAGMA table_info(vault_documents)')}:
-                document_vault.upgrade_passages(db)
+            document_vault.upgrade_vault(db)
             if db.execute('PRAGMA foreign_key_check').fetchone():
                 raise RuntimeError('Database relationships failed verification')
             db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
@@ -1747,13 +1752,13 @@ def create_app(test_config=None):
             epoch = request_state['restore_epoch']
         try:
             with background_database(epoch) as db:
-                document = document_vault.next_pdf(db)
+                document = document_vault.next_document(db)
             if document is None:
                 return None
-            pages, state = document_vault.extract_pdf(
-                document['content'], allow_ocr=app.config['DOCUMENT_OCR_ENABLED'])
+            pages, state = document_vault.extract_document(
+                document['content'], document['media_type'], allow_ocr=app.config['DOCUMENT_OCR_ENABLED'])
             with background_database(epoch) as db:
-                return document_vault.save_pdf_index(db, document, pages, state)
+                return document_vault.save_document_index(db, document, pages, state)
         except BackgroundInterrupted:
             return 'discarded'
 
@@ -3165,15 +3170,15 @@ def create_app(test_config=None):
         db = get_db()
         try:
             filename, media_type, content = document_vault.validate_upload(uploaded)
-            visibility, index, chat_enabled, index_pdf = document_vault.options(request.form, media_type, content)
+            visibility, index, chat_enabled, queue_index = document_vault.options(request.form, media_type, content)
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 document_vault.ensure_quota(db, g.user['id'], len(content))
                 inserted = db.execute(
                     'INSERT INTO vault_documents(revision,owner_id,filename,visibility,media_type,'
-                    'size,content,indexed_text,chat_enabled,pdf_index_state) VALUES(?,?,?,?,?,?,?,?,?,?)',
+                    'size,content,indexed_text,chat_enabled,index_state) VALUES(?,?,?,?,?,?,?,?,?,?)',
                     (secrets.token_urlsafe(18), g.user['id'], filename, visibility, media_type,
-                     len(content), content, index, chat_enabled, 'queued' if index_pdf else None),
+                     len(content), content, index, chat_enabled, 'queued' if queue_index else None),
                 )
                 if index:
                     document_vault.add_passages(db, inserted.lastrowid, [(None, index)])
@@ -3209,22 +3214,22 @@ def create_app(test_config=None):
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 row = owned_document(db, document_id)
-                visibility, index, chat_enabled, index_pdf = document_vault.options(
+                visibility, index, chat_enabled, queue_index = document_vault.options(
                     request.form, row['media_type'], row['content'])
                 if not indexing:
                     db.execute('UPDATE vault_documents SET revision=?,visibility=? WHERE id=?',
                                (secrets.token_urlsafe(18), visibility, document_id))
                     return redirect(url_for('documents_page'))
-                pdf_state = row['pdf_index_state'] if index_pdf else None
-                if index_pdf and pdf_state != 'ready' and (
-                        pdf_state != 'no_text' or app.config['DOCUMENT_OCR_ENABLED']):
-                    pdf_state = 'queued'
+                index_state = row['index_state'] if queue_index else None
+                retry_ocr = row['media_type'] == 'application/pdf' and app.config['DOCUMENT_OCR_ENABLED']
+                if queue_index and index_state != 'ready' and (index_state != 'no_text' or retry_ocr):
+                    index_state = 'queued'
                 db.execute(
                     'UPDATE vault_documents SET revision=?,visibility=?,indexed_text=?,chat_enabled=?,'
-                    'pdf_index_state=? WHERE id=?',
-                    (secrets.token_urlsafe(18), visibility, index, chat_enabled, pdf_state, document_id),
+                    'index_state=? WHERE id=?',
+                    (secrets.token_urlsafe(18), visibility, index, chat_enabled, index_state, document_id),
                 )
-                if pdf_state != 'ready':
+                if index_state != 'ready':
                     db.execute('DELETE FROM vault_passages WHERE document_id=?', (document_id,))
                     if index:
                         document_vault.add_passages(db, document_id, [(None, index)])
@@ -4852,12 +4857,12 @@ def create_app(test_config=None):
 
     @app.cli.command('index-documents')
     def index_documents():
-        """Process one opted-in PDF from the local document vault."""
+        """Process one opted-in PDF or EPUB from the local document vault."""
         if not app.config['DOCUMENT_INDEXING_ENABLED']:
             click.echo('Document indexing is disabled.')
             return
         state = run_document_index()
-        click.echo(f'PDF indexing: {state}.' if state else 'No PDF waiting for indexing.')
+        click.echo(f'Document indexing: {state}.' if state else 'No document waiting for indexing.')
 
     @app.cli.command('create-admin')
     @click.option('--username', 'provided_username', default=None)

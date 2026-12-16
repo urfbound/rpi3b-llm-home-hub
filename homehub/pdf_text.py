@@ -28,8 +28,8 @@ def recognize_page(content, page):
     return text.decode('utf-8', errors='replace')
 
 
-def collect_pages(texts):
-    remaining = INDEX_LIMIT
+def collect_pages(texts, limit=INDEX_LIMIT):
+    remaining = limit
     pages = []
     for number, text in enumerate(texts, 1):
         data = text.strip().encode('utf-8')[:remaining]
@@ -60,7 +60,13 @@ def main():
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
 
     content = sys.stdin.buffer.read(FILE_LIMIT)
-    sys.stdout.write(json.dumps(extract_pages(content, allow_ocr='--ocr' in sys.argv[1:])))
+    if '--epub' in sys.argv[1:]:
+        from .epub_text import BOOK_TEXT_LIMIT, chapter_texts
+
+        passages = collect_pages(chapter_texts(content), BOOK_TEXT_LIMIT)
+    else:
+        passages = extract_pages(content, allow_ocr='--ocr' in sys.argv[1:])
+    sys.stdout.write(json.dumps(passages))
 
 
 if __name__ == '__main__':
