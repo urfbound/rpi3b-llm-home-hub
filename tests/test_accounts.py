@@ -76,14 +76,31 @@ def test_admin_can_reorder_feature_tabs_without_moving_home_or_admin(app):
     assert b'Feature tab order' in response.data
     assert b'href="/sticky-notes"' in admin.get('/').data
 
-    changed = post(admin, '/admin/tab-order',
-                   feature_order=['weather', 'rss', 'games', 'chat', 'sticky_notes'],
-                   move='games:up')
+    order_form = response.data.split(b'id="tab-order-section"', 1)[1].split(b'</form>', 1)[0]
+    order = re.findall(rb'name="feature_order" value="([^"]+)"', order_form)
+    assert [tab.decode() for tab in order] == [
+        'lists', 'flyers', 'recipes', 'calendar', 'documents', 'weather', 'rss', 'games', 'chat', 'sticky_notes',
+    ]
+    changed = post(admin, '/admin/tab-order', feature_order=order, move='documents:up')
     assert changed.status_code == HTTPStatus.FOUND
     nav = admin.get('/').data.decode().split('<nav class="site-nav"', 1)[1].split('</nav>', 1)[0]
-    assert nav.index('href="/games"') < nav.index('href="/rss"')
+    assert nav.index('href="/documents"') < nav.index('href="/calendar"')
     assert nav.index('>Home</a>') < nav.index('href="/games"')
     assert nav.index('href="/sticky-notes"') < nav.index('>Admin</a>')
+
+
+def test_tab_order_preserves_previously_saved_relative_order(app):
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.execute('INSERT INTO app_settings(key,value) VALUES(?,?)',
+                   ('feature_tab_order', '["games","sticky_notes","chat","rss","weather"]'))
+    admin = app.test_client()
+    sign_in(admin)
+    page = admin.get('/admin/accounts').data
+    tabs = re.findall(rb'data-order-tab="([^"]+)"', page)
+    assert tabs == [
+        b'lists', b'flyers', b'recipes', b'calendar', b'documents',
+        b'games', b'sticky_notes', b'chat', b'rss', b'weather',
+    ]
 
 
 def test_shared_shell_has_collapsible_navigation_and_breadcrumb(app):

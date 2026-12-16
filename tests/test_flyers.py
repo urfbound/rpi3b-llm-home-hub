@@ -9,6 +9,83 @@ def post(client, url, **values):
     return client.post(url, data={'_csrf': csrf(client), **values})
 
 
+def import_edition(client, store_id, start, end, rows):
+    fields = dict(store_id=store_id, source='https://example.test/flyer',
+                  valid_from=start, valid_to=end, rows=rows)
+    preview = post(client, '/flyers/import', **fields)
+    assert preview.status_code == 200
+    signature = re.search(rb'name="review" value="([^"]+)"', preview.data)[1].decode()
+    assert post(client, '/flyers/import', **fields, review=signature).status_code == 302
+    return preview.data
+
+
+def test_flyer_keyword_search_shows_titles_without_ranking_different_products_together(app, monkeypatch):
+    monkeypatch.setattr('homehub.app.household_today', lambda db: date(2026, 12, 16))
+    alice = sign_in(app, 'alice', 'alice chat password')
+    bob = sign_in(app, 'bob', 'bob chat password')
+    for store in ('Tiger', 'Market'):
+        assert post(alice, '/flyers/stores', name=store).status_code == 302
+    import_edition(alice, 1, '2026-12-16', '2026-12-22',
+                   'Red Seedless Grapes\t$3.97/kg\nGreen Grapes\t$1.99/kg\nGrapefruit\t$1.49/kg')
+    import_edition(alice, 2, '2026-12-16', '2026-12-22', 'Red Seedless Grapes\t$2.99/kg')
+
+    page = alice.get('/flyers?q=grape').data.split(b'id="active-prices"', 1)[0]
+    assert page.count(b'Red Seedless Grapes') == 2
+    assert b'Green Grapes' in page and b'Grapefruit' not in page
+    assert page.count(b'Lowest comparable unit price') == 1
+    assert re.search(rb'\$2\.99/kg[^<]*<small>.*?</small>\s*.*Lowest comparable unit price', page)
+    narrower = alice.get('/flyers?q=seedless%2C+RED+grapes').data.split(b'id="active-prices"', 1)[0]
+    assert b'$3.97/kg' in narrower and b'$1.99/kg' not in narrower
+    assert b'Red Seedless Grapes' not in bob.get('/flyers?q=grape').data
+
+
+def test_flyer_changeover_distinguishes_preview_current_and_expired(app, monkeypatch):
+    monkeypatch.setattr('homehub.app.household_today', lambda db: date(2026, 12, 16))
+    client = sign_in(app, 'alice', 'alice chat password')
+    assert post(client, '/flyers/stores', name='Market').status_code == 302
+    old = import_edition(client, 1, '2026-12-10', '2026-12-16', 'Red Grapes\t$2.99/kg')
+    new = import_edition(client, 1, '2026-12-17', '2026-12-24', 'Green Grapes\t$1.99/kg')
+    assert b'Current edition' in old
+    assert b'Upcoming edition' in new
+    first = client.get('/flyers?q=grapes').data
+    comparison = first.split(b'id="active-prices"', 1)[0]
+    assert b'$2.99/kg' in comparison and b'$1.99/kg' not in comparison
+    assert b'Upcoming edition' in first and b'2026-12-17' in first
+
+    monkeypatch.setattr('homehub.app.household_today', lambda db: date(2026, 12, 17))
+    second = client.get('/flyers?q=grapes').data
+    assert b'$1.99/kg' in second and b'$2.99/kg' not in second
+    late = import_edition(client, 1, '2026-12-10', '2026-12-16', 'Red Grapes\t$2.99/kg')
+    assert b'Expired edition' in late
+    assert b'Only expired offers' in client.get('/flyers?q=red+grapes').data
+
+
+def test_flyer_catalog_groups_active_offers_and_lists_editions_under_their_stores(app, monkeypatch):
+    monkeypatch.setattr('homehub.app.household_today', lambda db: date(2026, 12, 16))
+    alice = sign_in(app, 'alice', 'alice chat password')
+    bob = sign_in(app, 'bob', 'bob chat password')
+    for store in ('Tiger', 'Market'):
+        assert post(alice, '/flyers/stores', name=store).status_code == 302
+    import_edition(alice, 1, '2026-12-16', '2026-12-22',
+                   'Pears\t$1.20/lb\nPears\t$0.50/kg\tMembers only\nBananas\t$0.99/kg')
+    import_edition(alice, 2, '2026-12-10', '2026-12-16', 'PEARS\t$2.00/kg')
+    import_edition(alice, 2, '2026-12-17', '2026-12-24', 'Preview Apples\t$1.00/kg')
+    import_edition(alice, 1, '2026-12-09', '2026-12-15', 'Expired Oranges\t$1.00/kg')
+
+    page = alice.get('/flyers').data
+    catalog = page.split(b'id="active-prices"', 1)[1].split(b'</section>', 1)[0]
+    assert catalog.lower().index(b'bananas') < catalog.lower().index(b'pears')
+    assert len(re.findall(rb'<summary>\s*Pears\s*</summary>', catalog, re.I)) == 1
+    assert catalog.index(b'$2.00/kg') < catalog.index(b'$1.20/lb') < catalog.index(b'$0.50/kg')
+    assert b'Members only' in catalog
+    assert b'Preview Apples' not in catalog and b'Expired Oranges' not in page
+    tracking = page.split(b'Tracked stores', 1)[1].split(b'</section>', 1)[0]
+    market, tiger = tracking.split(b'Tiger', 1)
+    assert b'Market' in market and b'Preview Apples' in market and b'$2.00/kg' in market
+    assert b'Preview Apples' not in tiger and b'Bananas' in tiger
+    assert b'Preview Apples' not in bob.get('/flyers').data
+
+
 def test_flyers_private_review_and_sixteen_store_comparison(app, monkeypatch):
     monkeypatch.setattr('homehub.app.household_today', lambda db: date(2026, 12, 15))
     alice = sign_in(app, 'alice', 'alice chat password')

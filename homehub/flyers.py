@@ -4,6 +4,8 @@ from datetime import date
 from fractions import Fraction
 import hashlib
 import json
+import re
+import unicodedata
 from urllib.parse import urlsplit
 
 from .flyer_parser import parse_text
@@ -45,6 +47,20 @@ BASE_UNITS = {
 
 def title_key(title):
     return ' '.join(title.casefold().split())
+
+
+def title_words(title):
+    letters = unicodedata.normalize('NFKD', title.casefold())
+    plain = ''.join(letter for letter in letters if not unicodedata.combining(letter))
+    return tuple(re.findall(r'[^\W_]+', plain))
+
+
+def edition_status(start, end, today):
+    if end < today:
+        return 'Expired'
+    if start > today:
+        return 'Upcoming'
+    return 'Current'
 
 
 def parse_import(form):
@@ -94,18 +110,32 @@ def unit_price(row):
     return dimension, Fraction(row['price_cents'], row['basis_quantity'] * factor)
 
 
-def best_prices(rows):
+def is_comparable(row):
+    return not row['qualifier'] and row['offer_quantity'] == 1
+
+
+def best_prices(rows, *, minimum=1):
     groups = {}
     for row in rows:
-        if row['qualifier'] or row['offer_quantity'] != 1:
+        if not is_comparable(row):
             continue
         dimension, price = unit_price(row)
         groups.setdefault(dimension, []).append((price, row['id']))
     winners = set()
     for matches in groups.values():
+        if len(matches) < minimum:
+            continue
         lowest = min(matches)[0]
         winners.update(identity for price, identity in matches if price == lowest)
     return winners
+
+
+def comparison_winners(active):
+    groups = {}
+    for rows in active.values():
+        for row in rows:
+            groups.setdefault(title_key(row['title']), []).append(row)
+    return {winner for rows in groups.values() for winner in best_prices(rows, minimum=2)}
 
 
 def recipe_cost(ingredients, offers_by_title):
@@ -128,17 +158,63 @@ def recipe_cost(ingredients, offers_by_title):
     return total, missing
 
 
-def comparison(db, user_id, title, today):
+def comparison(db, user_id, title, today, *, keywords=False):
+    terms = set(title_words(title)) if keywords else set()
+    params = [user_id, today]
+    title_filter = ''
+    if not terms:
+        title_filter = 'AND o.title_key=? '
+        params.append(title_key(title))
+    # Verify whole words in Python so punctuation and accents don't require new
+    # stored search keys or a migration of previously imported offers.
+    variants = []
+    for term in terms:
+        choices = {term}
+        if len(term.rstrip('s')) >= 3 and not term.endswith('ss'):
+            choices.add(term[:-1] if term.endswith('s') else term + 's')
+        variants.append(choices)
     rows = db.execute(
         'SELECT o.* FROM flyer_offers o JOIN flyer_stores s ON s.id=o.store_id '
-        'WHERE s.owner_id=? AND o.title_key=? AND o.valid_from<=? '
+        'WHERE s.owner_id=? AND o.valid_from<=? ' + title_filter +
         'ORDER BY o.store_id,o.valid_to DESC,o.id DESC',
-        (user_id, title_key(title), today),
-    ).fetchall()
+        params,
+    )
     active, expired = {}, set()
     for row in rows:
+        if variants:
+            words = set(title_words(row['title']))
+            if not all(words & choices for choices in variants):
+                continue
         if row['valid_to'] < today:
             expired.add(row['store_id'])
         else:
             active.setdefault(row['store_id'], []).append(row)
     return active, expired
+
+
+def tracked_editions(db, user_id, today):
+    editions, products = {}, {}
+    for row in db.execute(
+        'SELECT o.* '
+        'FROM flyer_offers o JOIN flyer_stores s ON s.id=o.store_id '
+        'WHERE s.owner_id=? AND o.valid_to>=? '
+        'ORDER BY o.valid_from,o.valid_to,o.source,o.title_key,o.id',
+        (user_id, today),
+    ):
+        edition = row['source'], row['valid_from'], row['valid_to']
+        editions.setdefault(row['store_id'], {}).setdefault(edition, []).append(row)
+        if row['valid_from'] <= today:
+            products.setdefault(row['title_key'], []).append(row)
+
+    def lowest_advertised_price(offers):
+        return min((row['price_cents'] for row in offers if is_comparable(row)), default=float('inf'))
+
+    def offer_order(row):
+        dimension, rate = unit_price(row)
+        return not is_comparable(row), dimension, rate
+
+    catalog = [
+        (offers[0]['title'], sorted(offers, key=offer_order), best_prices(offers, minimum=2))
+        for _, offers in sorted(products.items(), key=lambda item: (lowest_advertised_price(item[1]), item[0]))
+    ]
+    return editions, catalog
