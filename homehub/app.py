@@ -709,7 +709,7 @@ def visible_list(db, user, list_id):
         abort(HTTPStatus.NOT_FOUND)
     return row
 
-def visible_recipes(db, user, *, query='', scope='all'):
+def visible_recipe_query(user, scope='all'):
     visible = '''
         SELECT r.* FROM recipes r
         WHERE (? OR r.visibility='shared' OR r.created_by=? OR EXISTS (
@@ -718,7 +718,11 @@ def visible_recipes(db, user, *, query='', scope='all'):
                        OR (?='mine' AND r.created_by=?))
     '''
     user_id = user['id']
-    params = (user['role'] == 'admin', user_id, user_id, scope, scope, scope, user_id)
+    return visible, (user['role'] == 'admin', user_id, user_id, scope, scope, scope, user_id)
+
+
+def visible_recipes(db, user, *, query='', scope='all'):
+    visible, params = visible_recipe_query(user, scope)
     terms = tuple(dict.fromkeys(re.findall(r'[^\W_]+', query.lower())))
     if not terms:
         return db.execute(visible + ' ORDER BY r.id DESC', params).fetchall()
@@ -735,7 +739,26 @@ def visible_recipes(db, user, *, query='', scope='all'):
                       AND instr(lower(s.text), term) > 0)
         GROUP BY r.id
         ORDER BY matched_terms DESC, (r.created_by=?) DESC, r.id DESC
-    ''', (*params, *terms, user_id)).fetchall()
+    ''', (*params, *terms, user['id'])).fetchall()
+
+
+def meal_recipe_matches(db, user, ingredients):
+    visible, params = visible_recipe_query(user)
+    return db.execute(f'''
+        WITH visible AS ({visible}), wanted(term) AS (VALUES (?), (?), (?))
+        SELECT r.id,r.title,count(*) AS matched_ingredients
+        FROM visible r CROSS JOIN wanted
+        WHERE (' ' || replace(lower(r.ingredients), '-', ' ') || ' ')
+                  GLOB ('*[^a-z0-9]' || term || '[^a-z0-9]*')
+           OR EXISTS (
+               SELECT 1 FROM recipe_ingredients i WHERE i.recipe_id=r.id
+               AND (' ' || replace(lower(i.name), '-', ' ') || ' ')
+                   GLOB ('*[^a-z0-9]' || term || '[^a-z0-9]*')
+           )
+        GROUP BY r.id
+        ORDER BY (r.created_by=?) DESC, matched_ingredients DESC, r.id DESC
+        LIMIT 3
+    ''', (*params, *ingredients, user['id'])).fetchall()
 
 def visible_recipe(db, user, recipe_id):
     recipe = db.execute('SELECT * FROM recipes WHERE id=?', (recipe_id,)).fetchone()
@@ -4378,6 +4401,34 @@ def create_app(test_config=None):
             'items': [{'id': row['id'], 'text': row['text'], 'done': bool(row['done']),
                        'updated_at': row['updated_at']} for row in items],
         })
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @app.get('/recipes/ideas')
+    @login_required
+    def meal_ideas():
+        db, user = get_db(), g.user
+        book_id = request.args.get('book', '')
+        books = []
+        if app.config['DOCUMENT_INDEXING_ENABLED']:
+            books = [doc for doc in document_vault.visible_documents(db, user['id'])
+                     if doc['media_type'] == document_vault.EPUB_MEDIA_TYPE and doc['index_state'] == 'ready']
+        if book_id and not any(str(book['id']) == book_id for book in books):
+            abort(HTTPStatus.NOT_FOUND)
+        ingredients = [request.args.get(f'ingredient_{number}', '').strip() for number in range(1, 4)]
+        recipes, excerpts = [], []
+        submitted = any(f'ingredient_{number}' in request.args for number in range(1, 4))
+        if submitted:
+            terms = [' '.join(re.findall(r'[^\W_]+', ingredient.lower())) for ingredient in ingredients]
+            if any(len(ingredient) > 48 for ingredient in ingredients) or '' in terms or len(set(terms)) != 3:
+                abort(HTTPStatus.BAD_REQUEST, description='Enter three different ingredients, up to 48 characters each.')
+            recipes = meal_recipe_matches(db, user, terms)
+            if book_id and len(recipes) < 3:
+                excerpts = document_vault.cookbook_passages(db, user['id'], book_id, terms, 3 - len(recipes))
+        response = make_response(render_template(
+            'meal_ideas.html', books=books, book_id=book_id, ingredients=ingredients,
+            submitted=submitted, recipes=recipes, excerpts=excerpts,
+        ))
         response.headers['Cache-Control'] = 'no-store'
         return response
 

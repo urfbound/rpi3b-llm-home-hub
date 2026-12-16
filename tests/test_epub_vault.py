@@ -8,7 +8,7 @@ from test_chat_requests import app, csrf, sign_in
 from test_document_vault import doc_id, index_next_pdf, text_pdf, upload
 
 
-def small_book(href='part%20two.xhtml'):
+def small_book(href='part%20two.xhtml', chapter_text='A 16x25 filter fits.'):
     data = BytesIO()
     with ZipFile(data, 'w', ZIP_DEFLATED) as book:
         book.writestr('mimetype', 'application/epub+zip', compress_type=ZIP_STORED)
@@ -23,9 +23,9 @@ def small_book(href='part%20two.xhtml'):
               <item id="earlier" href="part-one.xhtml" media-type="application/xhtml+xml"/>
             </manifest><spine><itemref idref="earlier"/><itemref idref="later"/></spine></package>
         ''')
-        book.writestr('OPS/part two.xhtml', '''
+        book.writestr('OPS/part two.xhtml', f'''
             <html><head><title>Hidden metadata</title></head><body><h1>The furnace</h1>
-            <p>A 16x25 filter fits.</p><script>secrettrackingtoken</script></body></html>
+            <p>{chapter_text}</p><script>secrettrackingtoken</script></body></html>
         ''')
         book.writestr('OPS/part-one.xhtml', '<html><body>Introduction</body></html>')
         book.writestr('OPS/unlisted.xhtml', '<html><body>Unlisted decoy</body></html>')

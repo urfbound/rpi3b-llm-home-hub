@@ -1,0 +1,47 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="page-heading"><div><h1>Meal ideas</h1></div><a href="/recipes">Back to Recipes</a></div>
+<section class="panel">
+  <form action="{{ url_for('meal_ideas') }}" method="get">
+    {% for value in ingredients %}
+    <label>Ingredient {{ loop.index }} <input name="ingredient_{{ loop.index }}" value="{{ value }}" maxlength="48" required></label>
+    {% endfor %}
+    {% if books %}
+    <label>Cookbook for more ideas
+      <select name="book">
+        <option value="">Recipes only</option>
+        {% for book in books %}
+        <option value="{{ book.id }}"{% if book.id|string == book_id %} selected{% endif %}>{{ book.filename }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    <button>Find ideas</button>
+  </form>
+</section>
+{% if submitted %}
+<section class="panel">
+  {% if recipes %}
+  <h2>Matching recipes</h2>
+  <ul>
+    {% for recipe in recipes %}
+    <li><a href="{{ url_for('recipe_detail', recipe_id=recipe.id) }}">{{ recipe.title }}</a> · {{ recipe.matched_ingredients }} of 3 ingredients matched</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if excerpts %}
+  <h2>Cookbook excerpts</h2>
+  <ul>
+    {% for hit in excerpts %}
+    <li><a href="{{ url_for('download_document', document_id=hit.id) }}">{{ hit.filename }}</a> · Section {{ hit.page }}
+      <p>{{ hit.excerpt }}</p>
+    </li>
+    {% endfor %}
+  </ul>
+  {% if not recipes %}<p>No matching saved recipes.</p>{% endif %}
+  {% elif not recipes %}
+  <p>No matching recipes{% if book_id %} or cookbook excerpts{% endif %}.</p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

@@ -413,6 +413,7 @@
   {% if page_mode == 'recipes' %}<section class="panel" id="recipes">
     <div class="recipe-library" aria-label="Recipe library">
       <h2>Recipe book</h2>
+      <p><a href="{{ url_for('meal_ideas') }}">Find ideas from three ingredients</a></p>
       <form class="library-search" method="get" action="/recipes">
         <input name="q" type="search" placeholder="Name, ingredient, or method" aria-label="Search recipes" maxlength="80" value="{{ recipe_query }}">
         <select name="scope" aria-label="Filter recipes">

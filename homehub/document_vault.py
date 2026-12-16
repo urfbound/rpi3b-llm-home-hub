@@ -196,26 +196,45 @@ def visible_documents(db, user_id, query='', *, for_chat=False, search_contents=
     ).fetchall()
 
 
-def search_documents(db, user_id, query):
-    documents = {doc['id']: dict(doc) for doc in visible_documents(db, user_id, query)}
-    terms = re.findall(r'[^\W_]+', query)
-    if not terms:
-        return list(documents.values())
-    matches = db.execute('''
+def matching_passages(db, user_id, expression, book_id=None):
+    filters = ''
+    params = [expression, user_id]
+    if book_id is not None:
+        filters = " AND d.id=? AND d.media_type=? AND d.index_state='ready'"
+        params.extend((book_id, EPUB_MEDIA_TYPE))
+    return db.execute(f'''
         SELECT d.id,d.owner_id,d.filename,d.visibility,d.media_type,d.size,d.chat_enabled,
                d.index_state,d.indexed_text IS NOT NULL AS indexed,p.page,
                substr(snippet(vault_passage_search,0,'','',' … ',24),1,500) AS excerpt
           FROM vault_passage_search
           JOIN vault_passages p ON p.id=vault_passage_search.rowid
           JOIN vault_documents d ON d.id=p.document_id
-         WHERE vault_passage_search MATCH ? AND (d.owner_id=? OR d.visibility='shared')
+         WHERE vault_passage_search MATCH ? AND (d.owner_id=? OR d.visibility='shared'){filters}
          ORDER BY rank, p.id
-    ''', (' AND '.join(f'"{term}"' for term in terms), user_id))
+    ''', params)
+
+
+def search_documents(db, user_id, query):
+    documents = {doc['id']: dict(doc) for doc in visible_documents(db, user_id, query)}
+    terms = re.findall(r'[^\W_]+', query)
+    if not terms:
+        return list(documents.values())
+    matches = matching_passages(db, user_id, ' AND '.join(f'"{term}"' for term in terms))
     ranked = {}
     for match in matches:
         ranked.setdefault(match['id'], dict(match))
     ranked.update((key, value) for key, value in documents.items() if key not in ranked)
     return list(ranked.values())
+
+
+def cookbook_passages(db, user_id, book_id, ingredients, limit):
+    matches = matching_passages(db, user_id, ' OR '.join(f'"{term}"' for term in ingredients), book_id)
+    sections = {}
+    for match in matches:
+        sections.setdefault(match['page'], match)
+        if len(sections) == limit:
+            break
+    return list(sections.values())
 
 
 def chat_sources(db, user_id, query):

@@ -661,8 +661,7 @@ with the Chat suite:
 - **Recipe retrieval:** Recipes searches existing titles, descriptions,
   ingredients, and methods without a model or a separate index. Results use
   current recipe access, exclude personal notes, and prefer the reader's own
-  recipes when the same number of search terms match. This slice finds
-  existing recipes; it does not generate meal suggestions or search cookbooks.
+  recipes when the same number of search terms match.
 - **List retrieval:** Search authorized shopping and to-do lists by title,
   category, or item text, with links to original lists and items. Search reads
   live data without inference or a separate index. Chore schedules continue
@@ -672,8 +671,14 @@ with the Chat suite:
   Search cites section numbers in reading order and links to the original
   download. EPUBs share the existing document quotas, worker, and privacy
   settings. This is not a bulk import, browser reader, or Chat cookbook tool.
-- **Next candidates:** broader image indexing and using book and recipe
-  retrieval together for meal suggestions. Compare keyword retrieval with embeddings
+- **Meal ideas:** Enter three ingredients to find up to three saved recipes
+  or passages from one explicitly selected, indexed EPUB. Prefer your own
+  matching recipes, show how many ingredients matched, and use cookbook
+  excerpts only for remaining slots. Excerpts cite the book and section and
+  are not presented as complete recipes. Recheck current recipe and book
+  access. There is no model call, and disabling document indexing removes
+  the cookbook option without disabling saved-recipe matching.
+- **Next candidates:** broader image indexing. Compare keyword retrieval with embeddings
   only on misses from the evaluation set. Profile on the CPU-only inference
   node (8 GB RAM, four i5-8500T cores); keep keyword search independent of it,
   and bound background model work so interactive Chat can take the next slot.
