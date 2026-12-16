@@ -674,8 +674,7 @@ def chore_groups_for(db, users, weekday, week_key):
         groups.append({'user': user, 'chores': user_chores})
     return groups
 
-def visible_lists(db, user, kind=None):
-    """Return lists visible to this account without leaking private titles."""
+def visible_list_query(user, kind=None):
     clauses = []
     params = []
     if kind:
@@ -686,10 +685,13 @@ def visible_lists(db, user, kind=None):
                        '(SELECT 1 FROM list_access a WHERE a.list_id=l.id AND a.user_id=?))')
         params.extend((user['id'], user['id']))
     where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
-    return db.execute(
-        'SELECT l.* FROM household_lists l' + where +
-        ' ORDER BY l.is_default DESC, l.created_at, l.id', params
-    ).fetchall()
+    return 'SELECT l.* FROM household_lists l' + where, params
+
+
+def visible_lists(db, user, kind=None):
+    """Return lists visible to this account without leaking private titles."""
+    query, params = visible_list_query(user, kind)
+    return db.execute(query + ' ORDER BY l.is_default DESC, l.created_at, l.id', params).fetchall()
 
 def visible_list(db, user, list_id):
     try:
@@ -3790,6 +3792,35 @@ def create_app(test_config=None):
                             ('session_absolute_days', str(absolute))))
         flash('Session settings updated.')
         return redirect(url_for('accounts') + '#access-section')
+
+    @app.get('/lists/search')
+    @login_required
+    def search_lists():
+        query = request.args.get('q', '').strip()
+        if len(query) > limits.LIST_TITLE_MAXIMUM:
+            abort(HTTPStatus.BAD_REQUEST, description='Search text must be at most 80 characters.')
+        results = []
+        if query:
+            visible, params = visible_list_query(g.user)
+            term = query.lower()
+            results = get_db().execute(f'''
+                WITH visible AS ({visible}), hits AS (
+                    SELECT l.id AS list_id, l.title, l.kind, NULL AS item_id,
+                           NULL AS item_text, 0 AS done FROM visible l
+                    WHERE instr(lower(l.title), ?) > 0 OR instr(lower(l.category), ?) > 0
+                    UNION ALL
+                    SELECT l.id, l.title, l.kind, i.id, i.text, i.done
+                    FROM visible l JOIN shopping_items i ON i.list_id=l.id
+                    WHERE instr(lower(i.text), ?) > 0
+                )
+                SELECT * FROM hits
+                ORDER BY (item_id IS NOT NULL), done, title COLLATE NOCASE, list_id, item_id
+                LIMIT 51
+            ''', (*params, term, term, term)).fetchall()
+        response = make_response(render_template('list_search.html', query=query,
+                                                 results=results[:50], truncated=len(results) > 50))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
 
     @app.post('/lists')
     @login_required

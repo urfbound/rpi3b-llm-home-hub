@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="page-heading"><div><h1>Search lists</h1></div><a href="/lists">Back to Lists</a></div>
+<section class="panel">
+  <form class="library-search" action="{{ url_for('search_lists') }}" method="get">
+    <input name="q" type="search" maxlength="{{ limits.LIST_TITLE_MAXIMUM }}" value="{{ query }}" placeholder="List or item name" aria-label="Search shopping and to-do lists" required>
+    <button>Search</button>
+  </form>
+  {% if query and results %}
+  <ul>
+    {% for hit in results %}
+    <li>
+      <a href="/lists?kind={{ hit.kind }}&amp;list_id={{ hit.list_id }}{% if hit.item_id %}#list-item-{{ hit.item_id }}{% endif %}">{{ hit.item_text or hit.title }}</a>
+      <small>{% if hit.item_id %}{{ hit.title }} · {% endif %}{{ 'Shopping' if hit.kind == 'shopping' else 'To-do' }}{% if hit.done %} · Completed{% endif %}</small>
+    </li>
+    {% endfor %}
+  </ul>
+  {% if truncated %}<p>Showing the first 50 matches. Narrow your search to see other results.</p>{% endif %}
+  {% elif query %}
+  <p>No matching lists or items.</p>
+  {% endif %}
+</section>
+{% endblock %}

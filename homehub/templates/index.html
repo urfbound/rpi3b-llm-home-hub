@@ -218,6 +218,12 @@
       <a href="{{ list_page_url }}?kind=todo" {% if list_kind == 'todo' %}aria-current="page"{% endif %}>To-do</a>
       <a href="{{ list_page_url }}?kind=chores" {% if list_kind == 'chores' %}aria-current="page"{% endif %}>Chores</a>
     </nav>
+    {% if list_kind != 'chores' %}
+    <form class="library-search" action="{{ url_for('search_lists') }}" method="get">
+      <input name="q" type="search" maxlength="{{ limits.LIST_TITLE_MAXIMUM }}" placeholder="List or item name" aria-label="Search shopping and to-do lists" required>
+      <button>Search lists</button>
+    </form>
+    {% endif %}
 
     <div class="lists-workspace{{ ' lists-chores-workspace' if list_kind == 'chores' else '' }}">
     {% if list_kind != 'chores' %}
@@ -276,7 +282,7 @@
       {% if list_kind == 'shopping' %}<div class="away-sync" id="away-sync" role="status" aria-live="polite"><span data-away-message>Changes to this shopping list will be saved on this phone and synced when the hub is reachable.</span><a href="{{ url_for('login') }}" data-away-login hidden>Sign in to sync</a><button type="button" data-away-sync hidden>Sync now</button></div>{% endif %}
       <ul class="checks list-items">
         {% for item in items %}
-        <li {% if list_kind == 'shopping' %}data-away-item data-away-id="{{ item['id'] }}" data-away-text="{{ item['text'] }}" data-away-done="{{ 'true' if item['done'] else 'false' }}" data-away-updated-at="{{ item['updated_at'] or '' }}"{% endif %}><form method="post" action="{{ url_for('toggle_item', item_id=item['id']) }}" {% if list_kind == 'shopping' %}data-away-toggle{% endif %}>
+        <li id="list-item-{{ item['id'] }}" {% if list_kind == 'shopping' %}data-away-item data-away-id="{{ item['id'] }}" data-away-text="{{ item['text'] }}" data-away-done="{{ 'true' if item['done'] else 'false' }}" data-away-updated-at="{{ item['updated_at'] or '' }}"{% endif %}><form method="post" action="{{ url_for('toggle_item', item_id=item['id']) }}" {% if list_kind == 'shopping' %}data-away-toggle{% endif %}>
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
           <button aria-label="{{ 'Mark incomplete' if item['done'] else 'Mark complete' }}">{{ '✓' if item['done'] else '○' }}</button>
           <span class="{{ 'done' if item['done'] else '' }}">{{ item['text'] }}</span>
@@ -407,7 +413,7 @@
   {% if page_mode == 'recipes' %}<section class="panel" id="recipes">
     <div class="recipe-library" aria-label="Recipe library">
       <h2>Recipe book</h2>
-      <form class="recipe-library-tools" method="get" action="/recipes">
+      <form class="library-search" method="get" action="/recipes">
         <input name="q" type="search" placeholder="Name, ingredient, or method" aria-label="Search recipes" maxlength="80" value="{{ recipe_query }}">
         <select name="scope" aria-label="Filter recipes">
           <option value="all">All recipes</option>

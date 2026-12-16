@@ -663,7 +663,11 @@ with the Chat suite:
   current recipe access, exclude personal notes, and prefer the reader's own
   recipes when the same number of search terms match. This slice finds
   existing recipes; it does not generate meal suggestions or search cookbooks.
-- **Next candidates:** selected English books and a list adapter,
+- **List retrieval:** Search authorized shopping and to-do lists by title,
+  category, or item text, with links to original lists and items. Search reads
+  live data without inference or a separate index. Chore schedules continue
+  to use their existing day and assignee filters.
+- **Next candidates:** selected English books,
   then broader image indexing. Compare keyword retrieval with embeddings
   only on misses from the evaluation set. Profile on the CPU-only inference
   node (8 GB RAM, four i5-8500T cores); keep keyword search independent of it,
