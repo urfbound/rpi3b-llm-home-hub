@@ -915,6 +915,10 @@ def initialize_database(db_path):
             db.execute('UPDATE shopping_items SET list_id=? WHERE list_id IS NULL',
                        (default_list_id,))
             document_vault.upgrade_vault(db)
+            flyer_columns = {row[1] for row in db.execute('PRAGMA table_info(flyer_offers)')}
+            if 'retain_history' not in flyer_columns:
+                db.execute('ALTER TABLE flyer_offers ADD COLUMN retain_history INTEGER NOT NULL '
+                           'DEFAULT 0 CHECK(retain_history IN (0,1))')
             if db.execute('PRAGMA foreign_key_check').fetchone():
                 raise RuntimeError('Database relationships failed verification')
             db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
@@ -3283,8 +3287,11 @@ def create_app(test_config=None):
         list_id = request.args.get('list_id')
         if len(query) > 300:
             abort(HTTPStatus.BAD_REQUEST)
-        today = household_today(db).isoformat()
+        household_date = household_today(db)
+        today = household_date.isoformat()
+        flyers.prune_editions(db, owner, flyers.retention_cutoff(household_date))
         active, expired = flyers.comparison(db, owner, query, today, keywords=True) if query else ({}, set())
+        history = flyers.price_history(db, owner, query) if query else []
         best = flyers.comparison_winners(active)
         editions, catalog = flyers.tracked_editions(db, owner, today)
         digest = None
@@ -3332,7 +3339,7 @@ def create_app(test_config=None):
             'flyers.html', stores=stores, query=query, active=active, expired=expired, best=best,
             shopping_lists=visible_lists(db, g.user, kind='shopping'), digest=digest,
             list_id=list_id, store_limit=flyers.STORE_LIMIT,
-            editions=editions, catalog=catalog, today=today,
+            editions=editions, catalog=catalog, today=today, history=history,
             store_names={store['id']: store['name'] for store in stores},
             recipe_prices=recipe_prices, missing_recipes=missing_recipes,
         ))
@@ -3372,6 +3379,11 @@ def create_app(test_config=None):
         db = get_db()
         owner = g.user['id']
         approval = request.form.get('review')
+        retain_history = int(request.form.get('retain_history') == '1')
+        household_date = household_today(db)
+        cutoff = flyers.retention_cutoff(household_date)
+        if approval:
+            flyers.prune_editions(db, owner, cutoff)
         with db:
             if approval:
                 db.execute('BEGIN IMMEDIATE')
@@ -3383,6 +3395,8 @@ def create_app(test_config=None):
                 edition, rows, offers, review = flyers.parse_import(request.form)
             except ValueError:
                 abort(HTTPStatus.BAD_REQUEST, description='Check the source, dates, and import size.')
+            if edition[2] < cutoff:
+                abort(HTTPStatus.BAD_REQUEST, description='This edition expired more than 14 days ago.')
             current = flyers.editions_revision(db, store['id'], edition)
 
             def signature(revision):
@@ -3393,13 +3407,13 @@ def create_app(test_config=None):
                 revision, _, key = approval.partition('.')
                 if not hmac.compare_digest(key.encode(), signature(revision).encode()) or not offers:
                     abort(HTTPStatus.CONFLICT, description='Review this import again before saving.')
-                wanted = list(dict.fromkeys((row['title'], row['advertised_price'], row['qualifier'])
+                wanted = list(dict.fromkeys((row['title'], row['advertised_price'], row['qualifier'], retain_history)
                                             for row in offers))
                 desired = hashlib.sha256(json.dumps(wanted).encode()).hexdigest()
                 if current != desired:
                     if revision != current:
                         abort(HTTPStatus.CONFLICT, description='This edition changed; review the import again.')
-                    flyers.replace_edition(db, store['id'], edition, offers)
+                    flyers.replace_edition(db, store['id'], edition, offers, retain_history)
                     if db.execute('SELECT COUNT(*) FROM flyer_offers').fetchone()[0] > flyers.OFFER_LIMIT:
                         abort(HTTPStatus.CONFLICT, description='The flyer pilot cache has reached 5,000 offers.')
                 flash(f'Flyer saved for {store["name"]}.')
@@ -3407,7 +3421,7 @@ def create_app(test_config=None):
         response = make_response(render_template(
             'flyers_review.html', store=store, edition=edition, rows=rows, offers=offers,
             excluded=len(review), review=review, token=f'{current}.{signature(current)}',
-            edition_status=flyers.edition_status(*edition[1:], household_today(db).isoformat()),
+            edition_status=flyers.edition_status(*edition[1:], household_date.isoformat()),
         ))
         response.headers['Cache-Control'] = 'no-store'
         return response

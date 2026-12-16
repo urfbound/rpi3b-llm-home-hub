@@ -978,8 +978,14 @@ The active-price card groups matching advertised names, sorts products by
 their lowest unconditional advertised price, and sorts comparable offers
 within a product and unit type by unit price. Tracked stores expose the
 offers in each current or upcoming edition. Expired editions are not shown
-there; storage and backup retention are unchanged pending a decision on
-whether to retain lightweight historical prices.
+there. Opening Flyers or saving an import cleans up that user's editions
+after the 14-day grace period following expiry. Only editions explicitly
+marked for permitted history keep price observations (store, advertised
+item name, dates, price, package or unit basis, multi-buy quantity, and a
+condition flag). History is private, searchable by product keyword, and
+deleted when its tracked store is removed. Existing imports without an
+opt-in age out without creating history. Previously created database
+backups keep their original contents until rotated by the backup policy.
 Shopping-list deal and recipe estimate previews run locally on demand.
 They still require exact item names; recipe estimates price only compatible,
 complete ingredient sets and are not checkout totals. The 16-store path is
@@ -1013,7 +1019,7 @@ workflow is validated. Nothing contacts retailers or an agent from this tab.
   packages; label missing prices and don't treat them as zero. The agent
   explains the suggestions without changing recipes or lists. Keep reports
   private to their requester and use permission-filtered, bounded inputs.
-- **Live integration remains pending.** [FlyerKit](https://api.flipp.com/flyerkit/v3.0/documentation)
+- **Automated gathering is on hold.** [FlyerKit](https://api.flipp.com/flyerkit/v3.0/documentation)
   requires merchant-scoped access arranged through Flipp. The API reference
   does not establish pricing, self-serve access, or household-use rights.
   A noncommercial project license would not grant rights to retailer data;

@@ -19,6 +19,9 @@
     <input type="hidden" name="valid_from" value="{{ edition[1] }}">
     <input type="hidden" name="valid_to" value="{{ edition[2] }}">
     <textarea name="rows" hidden>{{ rows }}</textarea>
+    <label><input type="checkbox" name="retain_history" value="1">
+      Keep price history after this edition expires (only if the source permits it)
+    </label>
     <button class="primary">Save reviewed edition</button>
   </form>
   {% endif %}

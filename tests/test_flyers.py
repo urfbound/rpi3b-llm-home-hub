@@ -9,14 +9,47 @@ def post(client, url, **values):
     return client.post(url, data={'_csrf': csrf(client), **values})
 
 
-def import_edition(client, store_id, start, end, rows):
+def import_edition(client, store_id, start, end, rows, *, retain=False):
     fields = dict(store_id=store_id, source='https://example.test/flyer',
                   valid_from=start, valid_to=end, rows=rows)
     preview = post(client, '/flyers/import', **fields)
     assert preview.status_code == 200
     signature = re.search(rb'name="review" value="([^"]+)"', preview.data)[1].decode()
-    assert post(client, '/flyers/import', **fields, review=signature).status_code == 302
+    assert post(client, '/flyers/import', **fields, review=signature,
+                retain_history='1' if retain else '').status_code == 302
     return preview.data
+
+
+def test_flyer_retention_keeps_only_opted_in_price_history_after_two_weeks(app, monkeypatch):
+    today = date(2026, 12, 16)
+    monkeypatch.setattr('homehub.app.household_today', lambda db: today)
+    alice = sign_in(app, 'alice', 'alice chat password')
+    bob = sign_in(app, 'bob', 'bob chat password')
+    assert post(alice, '/flyers/stores', name='Market').status_code == 302
+    preview = import_edition(alice, 1, '2026-12-10', '2026-12-16',
+                             'Red Grapes\t2 for $5.00\tSpecial member wording', retain=True)
+    assert b'name="retain_history"' in preview
+    import_edition(alice, 1, '2026-12-11', '2026-12-16', 'Green Grapes\t$3.95/kg')
+
+    today = date(2026, 12, 30)
+    assert b'Only expired offers' in alice.get('/flyers?q=grapes').data
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT count(*) FROM flyer_offers').fetchone() == (2,)
+
+    today = date(2026, 12, 31)
+    page = alice.get('/flyers?q=grape').data
+    assert b'Price history' in page and b'Red Grapes' in page and b'2 for $5.00' in page
+    assert b'Green Grapes' not in page and b'Special member wording' not in page
+    assert b'Red Grapes' not in bob.get('/flyers?q=grape').data
+    alice.get('/flyers?q=grape')
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT count(*) FROM flyer_offers').fetchone() == (0,)
+        assert db.execute('SELECT count(*) FROM flyer_price_history').fetchone() == (1,)
+    too_old = post(alice, '/flyers/import', store_id=1, source='https://example.test/flyer',
+                   valid_from='2026-12-10', valid_to='2026-12-16', rows='Red Grapes\t$5.00')
+    assert too_old.status_code == 400
+    assert post(alice, '/flyers/stores/1/remove').status_code == 302
+    assert b'Red Grapes' not in alice.get('/flyers?q=grape').data
 
 
 def test_flyer_keyword_search_shows_titles_without_ranking_different_products_together(app, monkeypatch):

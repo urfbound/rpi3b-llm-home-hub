@@ -22,6 +22,26 @@ def test_upgrade_repairs_pre_merge_v30_database_missing_flyers(tmp_path):
         assert db.execute('PRAGMA foreign_key_check').fetchall() == []
 
 
+def test_flyer_retention_upgrade_does_not_opt_legacy_prices_into_history(tmp_path):
+    path = tmp_path / 'flyer-retention.sqlite3'
+    create_app(config(path))
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            DROP TABLE flyer_price_history;
+            ALTER TABLE flyer_offers DROP COLUMN retain_history;
+            INSERT INTO users(id,username,password_hash,role) VALUES(1,'owner','hash','user');
+            INSERT INTO flyer_stores(id,owner_id,name) VALUES(1,1,'Market');
+            INSERT INTO flyer_offers VALUES
+                (1,1,'https://example.test','2026-12-10','2026-12-16','Pears',
+                 'pears',200,1,1,'kg','','$2.00/kg');
+            PRAGMA user_version=31;
+        """)
+    create_app(config(path))
+    with sqlite3.connect(path) as db:
+        assert db.execute('SELECT title,retain_history FROM flyer_offers').fetchall() == [('Pears', 0)]
+        assert db.execute('SELECT count(*) FROM flyer_price_history').fetchone() == (0,)
+
+
 def legacy_database(path):
     with sqlite3.connect(path) as db:
         db.executescript('''
