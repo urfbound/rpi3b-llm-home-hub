@@ -49,6 +49,12 @@ from .games import games, SCHEMA as GAMES_SCHEMA, upgrade_multigame_schema
 
 PH = PasswordHasher(memory_cost=16384, time_cost=2, parallelism=1)
 SCHEMA_VERSION = limits.LATEST_SCHEMA_VERSION
+CHAT_TASK_MODELS = {
+    'rss_model': 'RSS summaries and digests',
+    'document_model': 'Document answers',
+    'poster_model': 'Poster event proposals',
+}
+CHAT_MODEL_LIMIT_DEFAULT = 1
 LOGIN_WINDOW_SECONDS = 15 * 60
 LOGIN_USERNAME_LIMIT = 5
 LOGIN_ADDRESS_LIMIT = 30
@@ -1492,6 +1498,7 @@ def create_app(test_config=None):
             messages.append({'role': 'user', 'content': job['prompt']})
             completion = app.config.get('CHAT_COMPLETION')
             rss_sources = None
+            response_model = job['model']
             shopping_proposal = None
             provider = chat_provider(job.get('provider', 'local_ollama'), job.get('endpoint', ''))
             queue = app.extensions['homehub_chat_queue']
@@ -1579,8 +1586,9 @@ def create_app(test_config=None):
                                     ],
                                 }, ensure_ascii=False)},
                             ]
-                            answer = (completion(job['model'], isolated) if completion is not None
-                                      else provider.complete(job['model'], isolated))
+                            document_model = job.get('document_model') or job['model']
+                            answer = (completion(document_model, isolated) if completion is not None
+                                      else provider.complete(document_model, isolated))
                             if not isinstance(answer, str) or not answer.strip():
                                 raise ChatProviderError('The model returned an empty document answer.')
                         else:
@@ -1632,12 +1640,14 @@ def create_app(test_config=None):
                         # Do not give feed content to the tool-enabled conversation.
                         if not articles:
                             response = 'No cached RSS articles are available to summarize.'
-                        elif completion is not None:
-                            response = completion(job['model'], summary_messages)
                         else:
-                            response = provider.complete(
-                                job['model'], summary_messages, on_chunk=on_chunk, on_phase=on_phase,
-                            )
+                            response_model = job.get('rss_model') or job['model']
+                            if completion is not None:
+                                response = completion(response_model, summary_messages)
+                            else:
+                                response = provider.complete(
+                                    response_model, summary_messages, on_chunk=on_chunk, on_phase=on_phase,
+                                )
                         break
                     assistant_message = dict(tool_response)
                     assistant_message['role'] = 'assistant'
@@ -1708,7 +1718,7 @@ def create_app(test_config=None):
                     'INSERT INTO chat_pairs(conversation_id,position,prompt,response,model,'
                     'created_at,submitted_at,completed_at,rss_sources,shopping_proposal) '
                     'VALUES(?,?,?,?,?,?,?,?,?,?)',
-                    (conversation['id'], position, job['prompt'], response, job['model'],
+                    (conversation['id'], position, job['prompt'], response, response_model,
                      completed_at, job['submitted_at'], completed_at,
                      json.dumps(rss_sources) if rss_sources is not None else None,
                      json.dumps(shopping_proposal) if shopping_proposal is not None else None),
@@ -1758,7 +1768,7 @@ def create_app(test_config=None):
                 return
             lower, lower_id = rss_digest.digest_window(db, schedule)
             articles = rss_digest.private_articles(db, user_id, lower, lower_id, cutoff)
-            model = setting_text(db, 'chat_model')
+            model = setting_text(db, 'chat_rss_model') or setting_text(db, 'chat_model')
             provider_kind = setting_text(db, 'chat_provider', 'local_ollama')
             endpoint = setting_text(db, 'chat_endpoint')
         sections = []
@@ -2812,6 +2822,7 @@ def create_app(test_config=None):
         chat_model = setting_text(db, 'chat_model')
         if chat_model and chat_model not in chat_models:
             chat_models.insert(0, chat_model)
+        task_models = {task: setting_text(db, f'chat_{task}') for task in CHAT_TASK_MODELS}
         return render_template('accounts.html', users=users, counts=counts,
                                ownership=ownership,
                                idle_hours=setting(db, 'session_idle_hours', limits.SESSION_IDLE_HOURS_DEFAULT),
@@ -2849,6 +2860,8 @@ def create_app(test_config=None):
                                    db, 'chat_enabled', limits.CHAT_ENABLED_DEFAULT),
                                inference_enabled=app.config['INFERENCE_ENABLED'],
                                chat_model=chat_model,
+                               task_model_labels=CHAT_TASK_MODELS, task_models=task_models,
+                               chat_model_limit=setting(db, 'chat_model_limit', CHAT_MODEL_LIMIT_DEFAULT),
                                chat_provider=chat_provider_kind,
                                chat_endpoint=chat_endpoint,
                                chat_models=chat_models,
@@ -2936,15 +2949,28 @@ def create_app(test_config=None):
             abort(HTTPStatus.BAD_REQUEST, description='Chat history limit is out of range.')
         if len(model) > 128:
             abort(HTTPStatus.BAD_REQUEST, description='Choose a valid installed model.')
+        db = get_db()
+        task_models = {
+            task: request.form.get(task, setting_text(db, f'chat_{task}')).strip()
+            for task in CHAT_TASK_MODELS
+        }
+        try:
+            model_limit = int(request.form.get('model_limit', setting(db, 'chat_model_limit', CHAT_MODEL_LIMIT_DEFAULT)))
+        except ValueError:
+            abort(HTTPStatus.BAD_REQUEST, description='Choose a valid model limit.')
+        if not 1 <= model_limit <= 4 or any(len(name) > 128 for name in task_models.values()):
+            abort(HTTPStatus.BAD_REQUEST, description='Configure at most four distinct models.')
+        selected_models = {name for name in (model, *task_models.values()) if name}
+        if len(selected_models) > model_limit:
+            abort(HTTPStatus.BAD_REQUEST, description='The selected models exceed the distinct model limit.')
         if enabled:
             try:
                 installed_models = chat_models_for(provider_kind, endpoint)
             except ChatProviderError as exc:
                 abort(HTTPStatus.BAD_REQUEST, description=str(exc))
-            if not model or model not in installed_models:
+            if not model or not selected_models.issubset(installed_models):
                 abort(HTTPStatus.BAD_REQUEST,
                       description='Choose a model available on the selected Chat API.')
-        db = get_db()
         with db:
             settings = [('chat_enabled', '1' if enabled else '0'),
                         ('chat_model', model),
@@ -2954,6 +2980,9 @@ def create_app(test_config=None):
             if 'provider' in request.form:
                 settings.extend((('chat_provider', provider_kind),
                                  ('chat_endpoint', endpoint)))
+            settings.extend((f'chat_{task}', name) for task, name in task_models.items() if task in request.form)
+            if 'model_limit' in request.form:
+                settings.append(('chat_model_limit', str(model_limit)))
             db.executemany(
                 'INSERT INTO app_settings(key,value) VALUES(?,?) '
                 'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
@@ -3148,6 +3177,8 @@ def create_app(test_config=None):
             'conversation_id': conversation_id,
             'chat_key': chat_key(conversation),
             'model': model,
+            'rss_model': setting_text(db, 'chat_rss_model'),
+            'document_model': setting_text(db, 'chat_document_model'),
             'provider': setting_text(db, 'chat_provider', 'local_ollama'),
             'endpoint': setting_text(db, 'chat_endpoint'),
             'prompt': prompt,
@@ -3265,7 +3296,7 @@ def create_app(test_config=None):
         poster = poster_source(db, owner_id, document_id) if poster_enabled(db) else None
         if poster is None:
             abort(HTTPStatus.NOT_FOUND)
-        model = setting_text(db, 'chat_model')
+        model = setting_text(db, 'chat_poster_model') or setting_text(db, 'chat_model')
         if not model:
             abort(HTTPStatus.SERVICE_UNAVAILABLE, description='An administrator must select a Chat model.')
         job_id = secrets.token_urlsafe(18)

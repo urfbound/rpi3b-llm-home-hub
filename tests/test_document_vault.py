@@ -244,6 +244,7 @@ def test_vault_quota_and_verified_backup(app, monkeypatch, tmp_path):
 def test_vault_chat_is_opt_in_isolated_and_revocable(app):
     with sqlite3.connect(app.config['DATABASE']) as db:
         db.execute("INSERT INTO app_settings VALUES('chat_data_tools_enabled','1')")
+        db.execute("INSERT INTO app_settings VALUES('chat_document_model','document-specialist')")
     alice = sign_in(app, 'alice', 'alice chat password')
     bob = sign_in(app, 'bob', 'bob chat password')
     admin = sign_in(app, 'admin', 'admin chat password')
@@ -260,7 +261,8 @@ def test_vault_chat_is_opt_in_isolated_and_revocable(app):
             {'function': {'name': 'search_document_vault', 'arguments': {'query': 'Boiler'}}},
         ]}
 
-    def summarize(_model, messages):
+    def summarize(model, messages):
+        assert model == 'document-specialist'
         isolated.append(messages)
         return '<b>Plain private reply</b>'
 

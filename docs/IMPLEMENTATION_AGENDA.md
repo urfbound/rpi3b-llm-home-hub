@@ -556,6 +556,11 @@ with the Chat suite:
 
 ### Chat suite
 
+- **Task model settings:** Admin can set a default Chat model and optional
+  overrides for RSS summaries/digests, document answers, and poster event
+  extraction, all on the configured provider. The distinct-model limit
+  defaults to one and permits up to four; reuse of a model across tasks
+  counts only once. This setting does not manage server-side model residency.
 - **F4 — Working-state bubbles (implemented locally):** Keep queue position
   separate. Show Working… until a stream reports reasoning (`🧠...`) or starts
   sending a reply (`🗣️...`). Do not expose or save structured reasoning text.

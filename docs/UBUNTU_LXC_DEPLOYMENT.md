@@ -27,6 +27,17 @@ same container. No local model runtime is needed for the planned setup.
 
 ## Remote Chat API
 
+**Admin → Chat settings** has a default model for Chat and optional overrides
+for RSS summaries and digests, answers from document excerpts, and poster
+event proposals. Leave an override blank to reuse the default. The distinct
+model limit is one unless the admin raises it (up to four). Home Hub validates
+the selected models against the configured provider when enabling Chat.
+This is not a RAM limit or an Ollama model-install limit. For the 8 GB CPU
+node, start with one configured model and one loaded Ollama model; set
+`OLLAMA_MAX_LOADED_MODELS=1` and `OLLAMA_NUM_PARALLEL=1` on the Ollama node,
+not on Home Hub. See the [Ollama concurrency
+settings](https://docs.ollama.com/faq#how-does-ollama-handle-concurrent-requests).
+
 For an installation without an inference server, set `HOMEHUB_INFERENCE=0`
 in `/etc/homehub/homehub.env` and restart Home Hub. Model discovery, Chat
 requests, and scheduled RSS digests stop; their settings and history stay

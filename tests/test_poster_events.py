@@ -44,6 +44,8 @@ def test_poster_proposals_use_only_ocr_then_open_a_private_unsaved_event(app, mo
                            candidate(title='Wrong date', date='2027-03-16')])
 
     app.config['CHAT_COMPLETION'] = complete
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.execute("INSERT INTO app_settings VALUES('chat_poster_model','poster-specialist')")
     endpoint = f'/documents/{poster}/poster-events'
     assert endpoint.encode() in alice.get('/documents').data
     assert alice.post(endpoint).status_code == HTTPStatus.BAD_REQUEST
@@ -53,7 +55,7 @@ def test_poster_proposals_use_only_ocr_then_open_a_private_unsaved_event(app, mo
     assert response.status_code == HTTPStatus.FOUND
     assert app.extensions['homehub_chat_queue'].wait_idle(5)
     model, messages = sent[0]
-    assert model == 'gemma3:270m'
+    assert model == 'poster-specialist'
     assert [message['role'] for message in messages] == ['system', 'user']
     assert json.loads(messages[1]['content']) == {'poster_text': POSTER}
     assert bob.get(response.location).status_code == HTTPStatus.NOT_FOUND

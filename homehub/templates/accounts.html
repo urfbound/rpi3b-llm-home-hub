@@ -133,6 +133,19 @@
       {% for model_name in chat_models %}<option value="{{ model_name }}" {% if model_name == chat_model or (not chat_model and loop.first) %}selected{% endif %}>{{ model_name }}</option>{% endfor %}
     </select></label>
     <p id="chat-model-discovery-status" class="muted" role="status">{% if chat_models_error %}{{ chat_models_error }}{% endif %}</p>
+    {% for field, label in task_model_labels.items() %}
+    <label>{{ label }}<select name="{{ field }}" data-task-model>
+      <option value="">Use default Chat model</option>
+      {% if task_models[field] and task_models[field] not in chat_models %}
+      <option value="{{ task_models[field] }}" selected>{{ task_models[field] }} (not discovered)</option>
+      {% endif %}
+      {% for model_name in chat_models %}
+      <option value="{{ model_name }}"{% if model_name == task_models[field] %} selected{% endif %}>{{ model_name }}</option>
+      {% endfor %}
+    </select></label>
+    {% endfor %}
+    <label>Maximum distinct models<input type="number" name="model_limit" min="1" max="4" value="{{ chat_model_limit }}" required></label>
+    <p class="muted">The limit counts the default model plus task overrides. It does not control how many models your inference server keeps in memory.</p>
     <label>Maximum waiting requests<input type="number" name="max_queue_depth" min="{{ limits.CHAT_MAX_QUEUE_DEPTH_MINIMUM }}" max="{{ limits.CHAT_MAX_QUEUE_DEPTH_MAXIMUM }}" value="{{ chat_max_queue_depth }}" required></label>
     <label>Prompt-and-response pairs per chat<input type="number" name="pairs_per_chat" min="{{ limits.CHAT_PAIRS_PER_CHAT_MINIMUM }}" max="{{ limits.CHAT_PAIRS_PER_CHAT_MAXIMUM }}" value="{{ chat_pairs_per_chat }}" required></label>
     <p class="muted">Chat stays hidden until enabled. Read-only data tools are off by default. When enabled, Chat can read lists, recipes, calendar events, and cached weather within the requesting user's permissions. It can also read the Home Hub host's local date and time. Chat history access is limited to chats owned by the requesting user, even for admins. RSS summaries use only cached excerpts from household feeds and the requester's personal feeds; Chat does not visit publishers. Each request is limited to 3 tool calls, 100 rows and 16 KiB per result. Chat may propose shopping items, but only the user can review and confirm a change. Prompts and any enabled household context are sent to the selected agent node.</p>
@@ -144,6 +157,7 @@
     const provider = document.getElementById('chat-provider');
     const endpoint = document.getElementById('chat-endpoint');
     const model = document.getElementById('chat-model');
+    const taskModels = document.querySelectorAll('[data-task-model]');
     const status = document.getElementById('chat-model-discovery-status');
     let pending;
     const discover = () => {
@@ -169,6 +183,12 @@
           model.replaceChildren(...models.map(name => new Option(name, name)));
           if (models.includes(selected)) model.value = selected;
           if (!models.length) model.replaceChildren(new Option('No models found', ''));
+          for (const taskModel of taskModels) {
+            const previous = taskModel.value;
+            taskModel.replaceChildren(new Option('Use default Chat model', ''),
+              ...models.map(name => new Option(name, name)));
+            if (models.includes(previous)) taskModel.value = previous;
+          }
           status.textContent = models.length ? `${models.length} model(s) available.` : 'No models available.';
         }).catch(error => {
           if (error.name !== 'AbortError') status.textContent = error.message;

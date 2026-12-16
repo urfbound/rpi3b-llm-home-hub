@@ -528,6 +528,7 @@ def test_rss_summary_is_local_scoped_and_never_enters_tool_enabled_context(app, 
     with sqlite3.connect(app.config['DATABASE']) as db:
         db.executemany('INSERT INTO app_settings(key,value) VALUES(?,?)', [
             ('chat_data_tools_enabled', '1'), ('rss_outbound_enabled', '0'),
+            ('chat_rss_model', 'rss-specialist'),
         ])
         for index, (scope, owner, title, url, excerpt) in enumerate([
             ('personal', 2, 'Alice article', 'https://example.com/alice',
@@ -558,7 +559,9 @@ def test_rss_summary_is_local_scoped_and_never_enters_tool_enabled_context(app, 
     assert used_tools == ['summarize_rss']
     assert len(isolated) == 1
     model, messages = isolated[0]
-    assert model == 'gemma3:270m'
+    assert model == 'rss-specialist'
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT model FROM chat_pairs ORDER BY position DESC LIMIT 1').fetchone() == ('rss-specialist',)
     assert [message['role'] for message in messages] == ['system', 'user']
     assert 'untrusted' in messages[0]['content'].lower()
     payload = messages[1]['content']
