@@ -1,4 +1,5 @@
 {% extends 'base.html' %}
+{% block page_title %}{{ 'Resources' if collection == 'resource' else 'Ephemeral documents' if ephemeral else 'Documents' }} · {% endblock %}
 {% macro classify(selected_collection, selected_category, selected_tags) %}
   <label>Collection<select name="collection">
     {% if selected_collection == 'auto' %}<option value="auto" selected>Automatic (EPUBs become Resources)</option>{% endif %}

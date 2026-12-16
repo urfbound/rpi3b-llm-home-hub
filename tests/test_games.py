@@ -93,7 +93,12 @@ def test_daily_attempt_is_private_resumable_and_scored_once(game_app):
                                                    'guess': '1bad!'})
     assert invalid.status_code == 302
     assert invalid.headers['Location'] == '/games#word-garden-board'
-    assert b'Enter a valid five-letter word from the offline word list' in alex.get('/games').data
+    invalid_page = alex.get('/games').data
+    notice = b'Enter a valid five-letter word from the offline word list'
+    assert invalid_page.count(notice) == 1
+    board_start = invalid_page.index(b'id="word-garden-board"')
+    assert board_start < invalid_page.index(notice) < invalid_page.index(b'id="word-guess"')
+    assert b'role="alert"' in invalid_page[board_start:]
     accepted = alex.post('/games/word/guess', data={'_csrf': token_for(alex),
                                                     'guess': answer})
     assert accepted.status_code == 302
@@ -340,8 +345,11 @@ def test_grid_games_validate_moves_hints_and_score(game_app, game):
                                                   'cell': '999'}).status_code == 400
     with sqlite3.connect(game_app.config['DATABASE']) as db:
         assert db.execute('SELECT COUNT(*) FROM game_attempts WHERE game=?', (game,)).fetchone()[0] == 0
-    assert alex.post(f'/games/{game}/hint', data={'_csrf': token_for(alex),
-                                                  'cell': str(puzzle['first_open'])}).status_code == 302
+    hint = alex.post(f'/games/{game}/hint', data={'_csrf': token_for(alex),
+                                                  'cell': str(puzzle['first_open'])})
+    assert hint.status_code == 302
+    assert hint.headers['Location'] == f'/games/{game}#puzzle-board'
+    assert b'Revealed row' in alex.get(hint.headers['Location']).data
     assert alex.post(f'/games/{game}/submit', data={'_csrf': token_for(alex),
                                                     'board': puzzle['answer']}).status_code == 302
     assert b'85 points' in alex.get(f'/games/{game}').data
@@ -426,6 +434,7 @@ def test_wumpus_map_shows_topology_and_only_visited_clues(game_app):
                                                     'action': 'move', 'rooms': str(safe)})
     assert moved.headers['Location'] == '/games/wumpus#wumpus-game-board'
     page = alex.get('/games/wumpus').data.decode()
+    assert f'data-action-feedback>Moved to room {safe}.' in page
     rooms = dict((int(room), clues) for room, clues in
                  re.findall(r'data-room="(\d+)" data-clues="([^"]*)"', page))
     assert rooms[start] == ', '.join(warnings_for(start, game['placements']))

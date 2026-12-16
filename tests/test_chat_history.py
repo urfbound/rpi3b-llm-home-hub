@@ -98,6 +98,11 @@ def test_users_can_only_view_and_delete_their_own_conversations(app):
     listing = alice.get('/chat')
     assert b'alice conversation 0' in listing.data
     assert b'bob conversation 0' not in listing.data
+    assert b'aria-controls="delete-chat-1"' in listing.data
+    dialog = listing.data.split(b'<dialog id="delete-chat-1"', 1)[1].split(b'</dialog>', 1)[0]
+    assert b'Delete alice conversation 0?' in dialog
+    assert b'action="/chat/1/delete"' in dialog
+    assert b'Cancel' in dialog
     assert b'alice conversation 0' in alice.get('/chat/1').data
     assert alice.get('/chat/2').status_code == HTTPStatus.NOT_FOUND
     assert post(alice, '/chat/2/delete').status_code == HTTPStatus.NOT_FOUND
@@ -131,6 +136,9 @@ def test_admin_can_view_and_delete_any_users_conversations(app):
 
     assert page.status_code == HTTPStatus.OK
     assert b'alice conversation 0' in page.data
+    dialog = page.data.split(b'<dialog id="admin-delete-chat-1"', 1)[1].split(b'</dialog>', 1)[0]
+    assert b'Delete alice conversation 0?' in dialog
+    assert b'action="/admin/chat/1/delete"' in dialog
     assert b'alice conversation 0' in admin.get('/chat/1').data
     assert post(admin, '/admin/chat/1/delete').status_code == HTTPStatus.FOUND
     with sqlite3.connect(app.config['DATABASE']) as db:

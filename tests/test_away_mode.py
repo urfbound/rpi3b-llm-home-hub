@@ -157,7 +157,8 @@ def test_away_mode_offline_shell_and_service_worker_are_available(client):
     assert worker.status_code == HTTPStatus.OK
     assert worker.headers['Service-Worker-Allowed'] == '/'
     assert b'offline.html' in worker.data
-    assert b"homehub-away-v5" in worker.data
+    assert b"homehub-away-v6" in worker.data
+    assert b"/static/theme.js" in worker.data
 
 
 def test_logout_offers_to_clear_saved_offline_data_and_warns_about_pending_changes(client):

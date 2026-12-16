@@ -69,13 +69,39 @@ def test_calendar_controls_navigate_month_jump_year_and_return_to_today(client):
 def test_calendar_day_selection_sets_event_date_and_keeps_month_heading(client):
     home = client.get('/?month=10&year=2026').data
     assert b'<h2>October 2026</h2>' in home
-    assert b'href="/calendar?year=2026&amp;month=10&amp;day=9"' in home
+    assert b'href="/calendar?year=2026&amp;month=10&amp;day=9#calendar-agenda"' in home
 
     calendar = client.get('/calendar?year=2026&month=10&day=9').data
     assert b'aria-current="date"' in calendar
-    assert b'/events/new?date=2026-10-09' in calendar
+    assert '<title>October 9, 2026 · Home Hub</title>'.encode() in calendar
+    breadcrumb = calendar.split(b'aria-label="Breadcrumb"', 1)[1].split(b'</nav>', 1)[0]
+    assert b'Calendar</a>' in breadcrumb
+    assert b'October 9, 2026' in breadcrumb
+    assert b'href="/events/new?date=2026-10-09">New event' in calendar
     event = client.get('/events/new?date=2026-10-09').data
     assert b'name="event_date" value="2026-10-09"' in event
+    assert b'day=9#calendar-agenda">October 9, 2026</a>' in event
+    assert b'day=9#calendar-agenda">Cancel</a>' in event
+
+
+def test_calendar_agenda_lists_month_or_selected_day_without_exposing_private_details(client):
+    add_event(client, 'Morning walk', '2026-10-09')
+    add_event(client, 'Household dinner', '2026-10-10')
+    with sqlite3.connect(client.application.config['DATABASE']) as db:
+        db.execute("INSERT INTO users(username,password_hash,role) VALUES('bob',?,'user')",
+                   (PH.hash('bob calendar password'),))
+        db.execute("UPDATE users SET role='user' WHERE id=1")
+        db.execute("INSERT INTO events(title,event_date,created_by,visibility) VALUES"
+                   "('Private appointment','2026-10-09',2,'private')")
+    url = '/calendar?year=2026&month=10'
+    month = client.get(url).data
+    assert b'>Th</span>' in month
+    agenda = month.split(b'id="calendar-agenda"', 1)[1].split(b'</section>', 1)[0]
+    assert b'Morning walk' in agenda and b'Household dinner' in agenda
+    selected = client.get(url + '&day=9').data
+    agenda = selected.split(b'id="calendar-agenda"', 1)[1].split(b'</section>', 1)[0]
+    assert b'Morning walk' in agenda and b'Household dinner' not in agenda
+    assert b'Busy' in agenda and b'Private appointment' not in selected
 
 
 @pytest.mark.parametrize('day', ['0', '32', 'abc'])

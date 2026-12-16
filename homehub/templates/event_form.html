@@ -1,14 +1,17 @@
 {% extends 'base.html' %}
+{% from 'form_controls.html' import field_error, form_error_notice, people_choices %}
+{% block page_title %}{{ 'Edit event' if editing else 'Add event' }} · {% endblock %}
 {% block content %}
 <section class="panel event-editor">
   <p class="eyebrow">Household calendar</p>
   <h1>{{ 'Edit event' if editing else 'Add event' }}</h1>
-  <form method="post" action="{{ url_for('edit_event', event_id=event['id']) if editing else url_for('add_event') }}">
+  <form method="post" action="{{ url_for('edit_event', event_id=event['id']) if editing else url_for('add_event', date=event_calendar_date|default(none)) }}" data-unsaved-form{% if form_error %} data-unsaved-draft{% endif %}>
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-    <label>Event title<input name="title" maxlength="{{ limits.EVENT_TITLE_MAXIMUM }}" value="{{ event['title'] }}" required></label>
+    {{ form_error_notice(form_error) }}
+    <label>Event title<input name="title" maxlength="{{ limits.EVENT_TITLE_MAXIMUM }}" value="{{ event['title'] }}"{{ field_error(form_error, 'title') }} required></label>
     <input type="hidden" name="recipe_title_auto" value="{{ event['recipe_title_auto'] or 0 }}">
     {% if recipes or event['recipe_id'] %}
-    <details class="event-recipe-details"><summary>Recipe and meal prep</summary><fieldset class="event-recipe-fields">
+    <details class="event-recipe-details"{% if form_error and (event['recipe_id'] or event['meal_prep'] or event['recipe_servings'] or event['meal_slot']) %} open{% endif %}><summary>Recipe and meal prep</summary><fieldset class="event-recipe-fields">
       <label>Recipe<select name="recipe_id">
         <option value="">No linked recipe</option>
         {% if event['recipe_id'] and event['recipe_id'] not in recipes|map(attribute='id')|list %}<option value="{{ event['recipe_id'] }}" selected>Private recipe</option>{% endif %}
@@ -19,21 +22,19 @@
       <label>Meal<select name="meal_slot"><option value="">No meal selected</option>{% for slot in ('breakfast','lunch','dinner') %}<option value="{{ slot }}" {% if event['meal_slot']==slot %}selected{% endif %}>{{ slot|capitalize }}</option>{% endfor %}</select></label>
     </fieldset></details>
     {% endif %}
-    <label>Date<input type="date" name="event_date" value="{{ event['event_date'] }}" required></label>
+    <label>Date<input type="date" name="event_date" value="{{ event['event_date'] }}"{{ field_error(form_error, 'event_date') }} required></label>
     <label>Visibility<select name="visibility">
       <option value="shared" {% if event['visibility']=='shared' %}selected{% endif %}>Shared with the household</option>
       <option value="private" {% if event['visibility']=='private' %}selected{% endif %}>Private</option>
     </select></label>
-    <label>People invited (optional)<select name="participant_ids" multiple size="4">
-      {% for user in users %}<option value="{{ user['id'] }}" {% if user['id'] in selected_participant_ids %}selected{% endif %}>{{ user['display_name'] }}{% if user['account_kind']=='house' %} (house-wide account){% endif %}</option>{% endfor %}
-    </select></label>
-    <small class="muted">Invitees can see event details. Only you and admins can edit it.</small>
-    <label>Description<textarea name="description" maxlength="{{ limits.EVENT_DESCRIPTION_MAXIMUM }}" rows="3" aria-describedby="event-description-count">{{ event['description'] }}</textarea></label>
+    {{ people_choices('participant_ids', 'People invited (optional)', users, selected_participant_ids,
+      help='Invitees can see event details, even for private events. Only you and hub admins can edit it.', error=form_error) }}
+    <label>Description<textarea name="description" maxlength="{{ limits.EVENT_DESCRIPTION_MAXIMUM }}" rows="3" aria-describedby="event-description-count{% if form_error and form_error.field == 'description' %} form-error{% endif %}"{% if form_error and form_error.field == 'description' %} aria-invalid="true"{% endif %}>{{ event['description'] }}</textarea></label>
     <small id="event-description-count" class="muted">{{ limits.EVENT_DESCRIPTION_MAXIMUM - event['description']|length }} characters remaining ({{ limits.EVENT_DESCRIPTION_MAXIMUM }} maximum).</small>
     <label class="event-all-day"><input type="checkbox" name="all_day" value="1" {% if event['all_day'] %}checked{% endif %}> All-day event</label>
     <div id="event-time-fields" class="event-time-fields" {% if event['all_day'] %}hidden{% endif %}>
-      <label>Starts at<input type="time" name="start_time" value="{{ event['start_time'] or '' }}"></label>
-      <label>Ends at (optional)<input type="time" name="end_time" value="{{ event['end_time'] or '' }}"></label>
+      <label>Starts at<input type="time" name="start_time" value="{{ event['start_time'] or '' }}"{{ field_error(form_error, 'start_time') }}></label>
+      <label>Ends at (optional)<input type="time" name="end_time" value="{{ event['end_time'] or '' }}"{{ field_error(form_error, 'end_time') }}></label>
     </div>
     {% if not editing or event['series_id'] %}
     <fieldset class="event-recurrence">
@@ -50,12 +51,12 @@
     {% endif %}
     {% if editing and event['series_id'] %}
     <label>Apply changes to<select name="edit_scope">
-      <option value="occurrence">Only this occurrence</option>
-      <option value="series" selected>Entire series</option>
+      <option value="occurrence"{% if event['edit_scope'] == 'occurrence' %} selected{% endif %}>Only this occurrence</option>
+      <option value="series"{% if event['edit_scope'] != 'occurrence' %} selected{% endif %}>Entire series</option>
     </select></label>
     <p class="muted recurrence-scope-help">Changes to the series update every occurrence. Choosing one occurrence keeps the rest of the series unchanged.</p>
     {% endif %}
-    <div class="actions"><a class="button" href="{{ url_for('index') }}#calendar">Cancel</a><button class="primary">{{ 'Save event' if editing else 'Add event' }}</button></div>
+    <div class="actions"><a class="button" href="{{ url_for('event_detail', event_id=event['id']) if editing else calendar_date_link(event_calendar_date) if event_calendar_date else '/calendar' }}">Cancel</a><button class="primary">{{ 'Save event' if editing else 'Add event' }}</button></div>
   </form>
 </section>
 <script>

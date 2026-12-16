@@ -68,6 +68,28 @@ def test_contacts_are_owner_managed_and_shared_contacts_are_read_only(app):
     assert b'Private contact' not in alex.get('/').data
 
 
+def test_contact_delete_requires_a_deliberate_confirmation_step_in_ui(app):
+    alex = sign_in(app, 'alex')
+    alex.post('/contacts', data={
+        '_csrf': csrf(alex), 'name': 'Grandma', 'visibility': 'shared',
+    })
+    page = alex.get('/').data
+    assert b'type="button" aria-haspopup="dialog" aria-controls="delete-contact-1"' in page
+    dialog = page.split(b'<dialog id="delete-contact-1"', 1)[1].split(b'</dialog>', 1)[0]
+    assert b'Delete Grandma?' in dialog
+    assert b'action="/contacts/1/delete"' in dialog
+    assert b'Cancel' in dialog
+    assert b'name="_csrf"' in dialog
+
+
+def test_sticky_recipients_are_individual_named_checkboxes(app):
+    alex = sign_in(app, 'alex')
+    page = alex.get('/sticky-notes').data
+    assert b'<legend>Choose people</legend>' in page
+    assert b'type="checkbox" name="recipient_ids" value="2"' in page
+    assert b'type="checkbox" name="recipient_ids" value="3"' in page
+
+
 def test_contact_owner_can_edit_contact_and_visibility(app):
     alex = sign_in(app, 'alex')
     alex.post('/contacts', data={

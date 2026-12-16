@@ -92,6 +92,23 @@ def test_create_timed_event_requires_start_and_accepts_optional_later_end(app):
     assert b'7:45 PM' in bob.get('/events/1').data
 
 
+def test_invalid_event_times_keep_draft_and_invitees_for_correction(app):
+    bob = signed_in(app, 'bob', 'bob calendar password')
+    response = bob.post('/events', data=event_form(
+        bob, all_day='0', start_time='19:00', end_time='18:00',
+        visibility='private', participant_ids=['3'],
+    ))
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert b'value="Pasta night"' in response.data
+    assert b'value="19:00"' in response.data
+    assert b'value="18:00"' in response.data
+    assert b'type="checkbox" name="participant_ids" value="3" checked' in response.data
+    assert b'The end time must be later than the start time.' in response.data
+    assert b'data-unsaved-form data-unsaved-draft' in response.data
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT COUNT(*) FROM events').fetchone()[0] == 0
+
+
 def test_timed_event_can_have_no_end_time_and_appears_with_time_in_month_grid(app):
     bob = signed_in(app, 'bob', 'bob calendar password')
     bob.post('/events', data=event_form(

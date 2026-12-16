@@ -3,21 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Home Hub</title>
+  <title>{% block page_title %}{% endblock %}Home Hub</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v=5) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='contacts-sticky.css') }}">
-  <script src="{{ url_for('static', filename='app-shell.js', v=5) }}" defer></script>
-  <script>
-    document.documentElement.dataset.theme=localStorage.getItem('theme')||'light';
-    function toggleTheme(){const t=document.documentElement.dataset.theme==='light'?'dark':'light';document.documentElement.dataset.theme=t;localStorage.setItem('theme',t)}
-  </script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='form-ux.css', v=2) }}">
+  <script src="{{ url_for('static', filename='app-shell.js', v=6) }}" defer></script>
+  <script src="{{ url_for('static', filename='theme.js') }}"></script>
   {% if current_user %}
   <meta name="homehub-user-id" content="{{ current_user['id'] }}">
   <meta name="homehub-csrf" content="{{ csrf_token }}">
   {% endif %}
   <script src="{{ url_for('static', filename='away-mode.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='form-ux.js', v=2) }}" defer></script>
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
   <header>
     <a class="brand" href="{{ url_for('index') }}">⌂ Home Hub</a>
     {% if current_user %}
@@ -30,7 +30,19 @@
       {% if current_user['role'] == 'admin' %}<a href="{{ url_for('accounts') }}" {% if request.endpoint == 'accounts' %}aria-current="page"{% endif %}>Admin</a>{% endif %}
     </nav>
     {% set top_level = request.path in ('/', '/lists', '/recipes', '/calendar', '/weather', '/rss', '/games', '/chat', '/sticky-notes', '/admin/accounts') or request.endpoint == 'documents_page' %}
-    {% if not top_level %}
+    {% if (page_mode == 'calendar' and selected_date) or event_calendar_date %}
+    <nav class="breadcrumb-nav" aria-label="Breadcrumb">
+      <a href="{{ url_for('index') }}">Home Hub</a><span aria-hidden="true">&gt;</span>
+      {% if event_calendar_date %}
+      <a href="/calendar">Calendar</a><span aria-hidden="true">&gt;</span>
+      <a href="{{ calendar_date_link(event_calendar_date) }}">{{ event_calendar_date|friendly_date }}</a><span aria-hidden="true">&gt;</span>
+      <span aria-current="page">Add event</span>
+      {% else %}
+      <a href="/calendar?year={{ calendar_year }}&amp;month={{ calendar_month }}">Calendar</a><span aria-hidden="true">&gt;</span>
+      <span aria-current="page">{{ selected_date|friendly_date }}</span>
+      {% endif %}
+    </nav>
+    {% elif not top_level %}
     {% set parent = namespace(label='Home', href=url_for('index')) %}
     {% if request.path.startswith('/recipes/') %}{% set parent.label = 'Recipes' %}{% set parent.href = '/recipes' %}
     {% elif request.path.startswith('/events/') %}{% set parent.label = 'Calendar' %}{% set parent.href = '/calendar' %}
@@ -42,7 +54,9 @@
     {% endif %}
     {% endif %}
     <div class="toolbar">
-      <button type="button" onclick="toggleTheme()" aria-label="Toggle light and dark theme">◐ Theme</button>
+      <label class="theme-control" for="theme-choice">Theme
+        <select id="theme-choice" disabled><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+      </label>
       {% if current_user %}
       <details class="account-menu">
         <summary aria-label="Account menu for {{ current_user['display_name'] }}">{{ current_user['display_name'] }}</summary>
@@ -63,8 +77,16 @@
       {% endif %}
     </div>
   </header>
-  <main data-user-id="{{ current_user['id'] if current_user else '' }}">
-    {% for msg in get_flashed_messages() %}<p class="notice">{{ msg }}</p>{% endfor %}
+  <main id="main-content" tabindex="-1" data-user-id="{{ current_user['id'] if current_user else '' }}">
+    {% block page_notices %}
+    {% set notices = get_flashed_messages() %}
+    {% if notices %}
+    <div class="notice notice-stack" data-notice-stack>
+      <div role="status" tabindex="-1" data-focus-feedback>{% for msg in notices %}<p>{{ msg }}</p>{% endfor %}</div>
+      <button type="button" data-dismiss-notices hidden>Dismiss</button>
+    </div>
+    {% endif %}
+    {% endblock %}
     {% block content %}{% endblock %}
   </main>
   <footer>Home Hub · Local-first and made for home.</footer>

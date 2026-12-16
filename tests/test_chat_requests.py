@@ -148,7 +148,7 @@ def test_history_limit_requires_confirmation_and_drops_oldest_only_after_success
 
     rejected = submit(alice, 'Next prompt')
     assert rejected.status_code == HTTPStatus.FOUND
-    assert b'oldest prompt-and-response pair' in alice.get('/chat/1').data
+    assert b'oldest exchange' in alice.get('/chat/1').data
     with sqlite3.connect(app.config['DATABASE']) as db:
         assert db.execute('SELECT count(*) FROM chat_pairs').fetchone()[0] == (
             CHAT_PAIRS_PER_CHAT_DEFAULT)

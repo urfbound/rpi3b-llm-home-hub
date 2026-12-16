@@ -1,12 +1,13 @@
 {% extends 'base.html' %}
+{% block page_title %}{{ event['title'] if can_view_details else 'Busy' }} · {% endblock %}
 {% block content %}
 <article class="panel event-detail">
-  <div class="event-detail-actions"><a href="{{ url_for('index') }}#calendar"><span class="icon-arrow icon-arrow-left" aria-hidden="true"></span> Calendar</a>
+  <div class="event-detail-actions"><a href="/calendar"><span class="icon-arrow icon-arrow-left" aria-hidden="true"></span> Calendar</a>
     {% if can_edit %}<div class="actions"><a class="button" href="{{ url_for('edit_event', event_id=event['id']) }}">Edit event</a><button type="button" class="danger" onclick="document.getElementById('delete-event-dialog').showModal()">Delete event</button></div>{% endif %}
   </div>
   <p class="eyebrow">{{ 'All day' if event['all_day'] else 'Timed event' }}</p>
   <h1>{{ event['title'] if can_view_details else 'Busy' }}</h1>
-  <p><time datetime="{{ event['event_date'] }}">{{ event['event_date'] }}</time>
+  <p><time datetime="{{ event['event_date'] }}">{{ event['event_date']|friendly_date }}</time>
     {% if not event['all_day'] %} · {{ start_label }}{% if end_label %}–{{ end_label }}{% endif %}{% endif %}</p>
   {% if can_view_details %}
     {% if event['description'] %}<p class="event-description">{{ event['description'] }}</p>{% else %}<p class="muted">No description.</p>{% endif %}

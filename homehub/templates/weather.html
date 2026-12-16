@@ -1,4 +1,5 @@
 {% extends 'base.html' %}
+{% block page_title %}Weather · {% endblock %}
 {% block content %}
 <div class="page-heading weather-page-heading"><div><p class="eyebrow">Household forecast</p><h1>Weather</h1><p class="muted">{{ weather['location_name'] or 'One location for the household' }}</p></div></div>
 {% if weather['stale'] %}<p class="weather-stale notice" role="status">Out of date · last updated {{ weather['age_label'] }} ago. Showing the latest saved forecast.</p>{% endif %}
@@ -35,7 +36,7 @@
   <section class="panel weather-daily">
     <p class="eyebrow">Daily forecast</p>
     <div class="weather-daily-list">
-      {% for day in view['days'] %}<article class="weather-day-card"><time datetime="{{ day['date'] }}">{{ day['date'] }}</time><strong>{{ day['weather'] }}</strong><span>High {{ day['high'] }}{{ view['daily_units'].get('temperature_2m_max', '°') }} · Low {{ day['low'] }}{{ view['daily_units'].get('temperature_2m_min', '°') }}</span><span>Wind direction: <span class="wind-compass"><span aria-hidden="true" style="transform:rotate({{ day['wind_compass']['bearing'] or 0 }}deg)"><span class="icon-arrow icon-arrow-up"></span></span> from {{ day['wind_compass']['label'] }}</span></span><span>Precipitation {{ day['precipitation_chance'] }}%</span></article>{% endfor %}
+      {% for day in view['days'] %}<article class="weather-day-card"><time datetime="{{ day['date'] }}">{{ day['date']|friendly_date }}</time><strong>{{ day['weather'] }}</strong><span>High {{ day['high'] }}{{ view['daily_units'].get('temperature_2m_max', '°') }} · Low {{ day['low'] }}{{ view['daily_units'].get('temperature_2m_min', '°') }}</span><span>Wind direction: <span class="wind-compass"><span aria-hidden="true" style="transform:rotate({{ day['wind_compass']['bearing'] or 0 }}deg)"><span class="icon-arrow icon-arrow-up"></span></span> from {{ day['wind_compass']['label'] }}</span></span><span>Precipitation {{ day['precipitation_chance'] }}%</span></article>{% endfor %}
     </div>
   </section>
   <section class="panel weather-moon">

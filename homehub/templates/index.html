@@ -1,11 +1,15 @@
 {% extends 'base.html' %}
+{% from 'form_controls.html' import confirm_delete, field_error, form_error_notice, people_choices %}
+{% block page_title %}{{ selected_date|friendly_date if page_mode == 'calendar' and selected_date else
+  {'home': 'Today at home', 'calendar': 'Calendar', 'recipes': 'Recipes', 'lists': 'Lists'}[page_mode] }} · {% endblock %}
 {% block content %}
+{% set new_event_url = url_for('new_event', date=selected_date if page_mode == 'calendar' else none) %}
 <section class="intro page-intro">
   <p class="eyebrow">{% if page_mode == 'home' %}Your household{% elif page_mode == 'lists' %}Around the house{% elif page_mode == 'recipes' %}The kitchen{% else %}Plans together{% endif %}</p>
   <h1>{% if page_mode == 'lists' %}Lists{% elif page_mode == 'recipes' %}Recipes{% elif page_mode == 'calendar' %}Calendar{% else %}Today at home{% endif %}</h1>
   <p>{% if page_mode == 'home' %}A quick look at what matters around the house.{% elif page_mode == 'lists' %}Everything to pick up and everything to get done, in one place.{% elif page_mode == 'recipes' %}Browse household favorites and add something new.{% else %}See what's coming up for everyone.{% endif %}</p>
   {% if page_mode == 'calendar' %}<div class="intro-actions">
-    {% if current_user['account_kind'] != 'house' %}<a class="button primary" href="{{ url_for('new_event') }}">New event</a>{% endif %}
+    {% if current_user['account_kind'] != 'house' %}<a class="button primary" href="{{ new_event_url }}">New event</a>{% endif %}
     <a class="button" href="{{ url_for('export_calendar') }}">Download calendar (.ics)</a>
   </div>{% endif %}
 </section>
@@ -34,7 +38,7 @@
             {% if current_user['account_kind'] == 'person' and group['user']['id'] == current_user['id'] %}
             <form method="post" action="{{ url_for('toggle_chore', chore_id=chore['id'], return_to='home') }}">
               <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-              <button aria-label="{{ 'Mark incomplete' if chore_done else 'Mark complete' }}">{{ '✓' if chore_done else '◯' }}</button>
+              <button aria-label="{{ 'Mark incomplete' if chore_done else 'Mark complete' }}: {{ chore['text'] }}">{{ '✓' if chore_done else '◯' }}</button>
               <span class="{{ 'done' if chore_done else '' }}">{{ chore['text'] }}</span>
             </form>
             {% else %}
@@ -122,7 +126,7 @@
       {% set own_contact_count = contacts|selectattr('owner_user_id', 'equalto', current_user['id'])|list|length %}
       <span class="muted">{{ own_contact_count }} / {{ contact_limit }}</span>
     </div>
-    {% if current_user['account_kind'] != 'house' %}<details class="contact-create"><summary class="button">New contact</summary>
+    {% if current_user['account_kind'] != 'house' %}<details class="contact-create"><summary id="new-contact" class="button">New contact</summary>
     <form method="post" action="{{ url_for('create_contact') }}" class="contact-form" id="contact-form">
       <input type="hidden" name="_csrf" value="{{ csrf_token }}">
       <div class="contact-fields">
@@ -155,8 +159,11 @@
           <label>Visibility <select name="visibility"><option value="private" {% if contact['visibility']=='private' %}selected{% endif %}>Private</option><option value="shared" {% if contact['visibility']=='shared' %}selected{% endif %}>Shared with everyone</option></select></label>
           <button class="primary">Save changes</button>
         </form>
-      </details><form method="post" action="{{ url_for('delete_contact', contact_id=contact['id']) }}"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><button aria-label="Delete {{ contact['name'] }}">Delete</button></form>{% endif %}</li>
-      {% else %}<li class="muted">No contacts yet.</li>{% endfor %}
+      </details>{{ confirm_delete('delete-contact-' ~ contact['id'], url_for('delete_contact', contact_id=contact['id']), csrf_token,
+        'Delete ' ~ contact['name'] ~ '?',
+        'This contact will be permanently removed from the household address book.' if contact['visibility'] == 'shared' else 'This contact will be permanently removed from your address book.',
+        'Delete contact', 'Delete ' ~ contact['name']) }}{% endif %}</li>
+      {% else %}<li class="muted">No contacts yet.{% if current_user['account_kind'] != 'house' %} Choose <a href="#new-contact">New contact</a> to add someone.{% endif %}</li>{% endfor %}
     </ul>
   </section>
   <dialog id="duplicate-contact-dialog" class="rss-dialog"><form method="dialog" class="dialog-form">
@@ -191,12 +198,12 @@
       <a class="calendar-today" href="{{ calendar_today_url }}">Today</a>
     </nav>
     <div class="calendar-month-container"><table class="calendar-month-grid">
-      <thead><tr>{% for day_name in calendar_days %}<th scope="col"><span class="weekday-full">{{ day_name }}</span><span class="weekday-short">{{ day_name[:3] }}</span><span class="weekday-narrow">{{ 'R' if day_name == 'Thursday' else day_name[0] }}</span></th>{% endfor %}</tr></thead>
+      <thead><tr>{% for day_name in calendar_days %}<th scope="col" aria-label="{{ day_name }}"><span class="weekday-full">{{ day_name }}</span><span class="weekday-short">{{ day_name[:3] }}</span><span class="weekday-narrow">{{ day_name[:2] }}</span></th>{% endfor %}</tr></thead>
       <tbody>
         {% for week in calendar_weeks %}<tr>
           {% for day in week %}
           <td{% if day and day['is_today'] %} class="calendar-today-cell"{% endif %}>
-            {% if day %}<a class="calendar-day{% if selected_date == day['date'] %} calendar-selected-day{% endif %}" href="{{ calendar_page_url }}?year={{ calendar_year }}&amp;month={{ calendar_month }}&amp;day={{ day['day'] }}" {% if selected_date == day['date'] %}aria-current="date"{% endif %}><time datetime="{{ day['date'] }}">{{ day['day'] }}</time></a>
+            {% if day %}<a class="calendar-day{% if selected_date == day['date'] %} calendar-selected-day{% endif %}{% if day['events'] %} has-events{% endif %}" href="{{ calendar_date_link(day['date']) }}" aria-label="{{ day['date']|friendly_date }}{% if day['events'] %}, {{ day['events']|length }} {{ 'event' if day['events']|length == 1 else 'events' }}{% endif %}{% if day['is_today'] %}, today{% endif %}" {% if selected_date == day['date'] %}aria-current="date"{% endif %}><time datetime="{{ day['date'] }}">{{ day['day'] }}</time></a>
               {% for event in day['events'] %}<a class="calendar-event" href="{{ url_for('event_detail', event_id=event['id']) }}">{{ event['title'] }}{% if not event['all_day'] and event['display_start_time'] %}<small>{{ event['display_start_time'] }}</small>{% endif %}</a>{% endfor %}
             {% endif %}
           </td>
@@ -204,7 +211,24 @@
         </tr>{% endfor %}
       </tbody>
     </table></div>
-    {% if current_user['account_kind'] != 'house' %}<p><a class="button primary" href="{{ url_for('new_event', date=selected_date) if selected_date else url_for('new_event') }}">Add event{% if selected_date %} on {{ selected_date }}{% endif %}</a></p>{% endif %}
+    <section class="calendar-agenda{{ ' calendar-agenda-month' if not selected_date }}" id="calendar-agenda" tabindex="-1" aria-labelledby="calendar-agenda-title">
+      <div class="calendar-agenda-heading">
+        <h3 id="calendar-agenda-title">{{ selected_date|friendly_date if selected_date else 'Events this month' }}</h3>
+        {% if current_user['account_kind'] != 'house' %}<a class="button primary" href="{{ new_event_url }}">Add event</a>{% endif %}
+      </div>
+      {% set agenda_days = events|selectattr('event_date', 'equalto', selected_date)|list if selected_date else events %}
+      {% for group in agenda_days|groupby('event_date') %}
+      {% if not selected_date %}<h4><time datetime="{{ group.grouper }}">{{ group.grouper|friendly_date }}</time></h4>{% endif %}
+      <ul class="calendar-agenda-events">
+        {% for event in group.list %}
+        <li><span>{{ 'All day' if event['all_day'] else event['display_start_time'] }}</span><a href="{{ url_for('event_detail', event_id=event['id']) }}">{{ event['title'] }}</a></li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="muted">No events {{ 'on this day' if selected_date else 'this month' }}.</p>{% endfor %}
+    </section>
+    {% if page_mode == 'home' and not selected_date and current_user['account_kind'] != 'house' %}
+    <p class="calendar-wide-create"><a class="button primary" href="{{ new_event_url }}">Add event</a></p>
+    {% endif %}
     <p><a href="{{ url_for('export_calendar') }}">Download calendar (.ics)</a></p>
     <p><a href="{{ url_for('export_calendar', only_required=1) }}">Download only events involving me (.ics)</a></p>
   </section>
@@ -243,7 +267,8 @@
         <label>Category<select name="category">{% for category in shopping_categories %}<option>{{ category }}</option>{% endfor %}</select></label>
         {% endif %}
         <label>Sharing<select name="visibility"><option value="shared">Shared with household</option><option value="private">Private</option></select></label>
-        <label>Allow access to users (for private lists)<select name="allowed_user_ids" multiple size="3">{% for user in list_users if user['id'] != current_user['id'] %}<option value="{{ user['id'] }}">{{ user['display_name'] or user['username'] }}</option>{% endfor %}</select></label>
+        {{ people_choices('allowed_user_ids', 'Share a private list with', list_users,
+          exclude_id=current_user['id'], when='private', help='Only you, the people you select, and hub admins can see this private list.') }}
         <button class="primary">Create list</button>
       </form>
     </details>
@@ -271,7 +296,10 @@
       <form method="post" action="{{ url_for('add_item') if list_kind == 'shopping' else url_for('add_todo_item') }}" class="{{ 'inline' if list_kind == 'shopping' else 'todo-create' }}">
         <input type="hidden" name="_csrf" value="{{ csrf_token }}">
         <input type="hidden" name="list_id" value="{{ selected_list['id'] }}">
-        <input name="text" placeholder="{{ 'What do we need?' if list_kind == 'shopping' else 'Add a task' }}" maxlength="{{ limits.LIST_ITEM_TEXT_MAXIMUM }}" required>
+        <div class="list-item-field">
+          <label for="list-item-text">{{ 'Item to buy' if list_kind == 'shopping' else 'Task' }}</label>
+          <input id="list-item-text" name="text" maxlength="{{ limits.LIST_ITEM_TEXT_MAXIMUM }}" required>
+        </div>
         {% if list_kind == 'todo' %}
         <label>Due date<input type="date" name="due_date"></label>
         <label>Assign to<select name="assignee_id"><option value="">Anyone</option>{% for user in todo_assignees %}<option value="{{ user['id'] }}">{{ user['display_name'] or user['username'] }}</option>{% endfor %}</select></label>
@@ -279,17 +307,30 @@
         <button class="primary">Add</button>
       </form>
       {% endif %}
+      <p data-list-update-status role="status"></p>
       {% if list_kind == 'shopping' %}<div class="away-sync" id="away-sync" role="status" aria-live="polite"><span data-away-message>Changes to this shopping list will be saved on this phone and synced when the hub is reachable.</span><a href="{{ url_for('login') }}" data-away-login hidden>Sign in to sync</a><button type="button" data-away-sync hidden>Sync now</button></div>{% endif %}
       <ul class="checks list-items">
         {% for item in items %}
-        <li id="list-item-{{ item['id'] }}" {% if list_kind == 'shopping' %}data-away-item data-away-id="{{ item['id'] }}" data-away-text="{{ item['text'] }}" data-away-done="{{ 'true' if item['done'] else 'false' }}" data-away-updated-at="{{ item['updated_at'] or '' }}"{% endif %}><form method="post" action="{{ url_for('toggle_item', item_id=item['id']) }}" {% if list_kind == 'shopping' %}data-away-toggle{% endif %}>
+        <li id="list-item-{{ item['id'] }}" {% if list_kind == 'shopping' %}data-away-item data-away-id="{{ item['id'] }}" data-away-text="{{ item['text'] }}" data-away-done="{{ 'true' if item['done'] else 'false' }}" data-away-updated-at="{{ item['updated_at'] or '' }}"{% endif %}><form method="post" action="{{ url_for('toggle_item', item_id=item['id']) }}" data-list-toggle {% if list_kind == 'shopping' %}data-away-toggle{% endif %}>
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-          <button aria-label="{{ 'Mark incomplete' if item['done'] else 'Mark complete' }}">{{ '✓' if item['done'] else '○' }}</button>
-          <span class="{{ 'done' if item['done'] else '' }}">{{ item['text'] }}</span>
+          <button aria-label="{{ 'Mark incomplete' if item['done'] else 'Mark complete' }}: {{ item['text'] }}">{{ '✓' if item['done'] else '○' }}</button>
+          <span data-item-text class="{{ 'done' if item['done'] else '' }}">{{ item['text'] }}</span>
         </form>
-        {% if list_kind == 'shopping' %}<a href="{{ url_for('flyers_page', item_id=item['id']) }}">Compare flyer prices</a>{% endif %}
+        {% if list_kind == 'shopping' %}
+        <details class="list-item-actions">
+          <summary class="button" aria-label="More actions for {{ item['text'] }}">More</summary>
+          <div class="actions">
+            <a href="{{ url_for('flyers_page', item_id=item['id']) }}">Compare flyer prices</a>
+            {% if item['created_by'] == current_user['id'] or current_user['role'] == 'admin' %}
+            {{ confirm_delete('delete-item-' ~ item['id'], url_for('delete_list_item', item_id=item['id']), csrf_token,
+              'Delete ' ~ item['text'] ~ '?', 'This item will be removed from ' ~ selected_list['title'] ~ '.',
+              'Delete item', 'Delete ' ~ item['text']) }}
+            {% endif %}
+          </div>
+        </details>
+        {% endif %}
         {% if list_kind == 'todo' %}
-        {% if item['due_date'] or item['assignee_id'] %}<small class="todo-metadata">{% if item['due_date'] %}Due {{ item['due_date'] }}{% endif %}{% if item['assignee_id'] %}{% if item['due_date'] %} · {% endif %}Assigned to {{ item['assignee_name'] or item['assignee_username'] }}{% endif %}</small>{% endif %}
+        {% if item['due_date'] or item['assignee_id'] %}<small class="todo-metadata">{% if item['due_date'] %}Due <time datetime="{{ item['due_date'] }}">{{ item['due_date']|friendly_date }}</time>{% endif %}{% if item['assignee_id'] %}{% if item['due_date'] %} · {% endif %}Assigned to {{ item['assignee_name'] or item['assignee_username'] }}{% endif %}</small>{% endif %}
         <button type="button" onclick="document.getElementById('edit-todo-{{ item['id'] }}').showModal()">Edit task</button>
         <dialog id="edit-todo-{{ item['id'] }}"><form method="post" action="{{ url_for('edit_todo_item', item_id=item['id']) }}" class="dialog-form">
           <input type="hidden" name="_csrf" value="{{ csrf_token }}"><p class="eyebrow">Edit To-do</p><h2>Update task</h2>
@@ -299,7 +340,7 @@
           <div class="dialog-actions"><button type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="primary">Save task</button></div>
         </form></dialog>
         {% endif %}
-        {% if item['created_by'] == current_user['id'] or current_user['role'] == 'admin' %}
+        {% if list_kind == 'todo' and (item['created_by'] == current_user['id'] or current_user['role'] == 'admin') %}
         <button type="button" class="danger" onclick="document.getElementById('delete-item-{{ item['id'] }}').showModal()">Delete</button>
         <dialog id="delete-item-{{ item['id'] }}"><form method="post" action="{{ url_for('delete_list_item', item_id=item['id']) }}" class="dialog-form">
           <input type="hidden" name="_csrf" value="{{ csrf_token }}"><p class="eyebrow">Remove item</p><h2>Delete this item?</h2>
@@ -307,7 +348,7 @@
           <div class="dialog-actions"><button type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="danger">Delete item</button></div>
         </form></dialog>
         {% endif %}</li>
-        {% else %}<li>{{ 'Nothing to buy.' if list_kind == 'shopping' else 'No tasks yet.' }}</li>{% endfor %}
+        {% else %}<li>{{ 'Nothing to buy.' if list_kind == 'shopping' else 'No tasks yet.' }} {% if current_user['account_kind'] != 'house' %}<a href="#list-item-text">{{ 'Add your first item' if list_kind == 'shopping' else 'Add your first task' }}</a>.{% endif %}</li>{% endfor %}
       </ul>
       <div class="list-transfer">
         <button type="button" class="button" data-copy-url="{{ url_for('list_text', list_id=selected_list['id']) }}">Copy list</button>
@@ -382,7 +423,7 @@
             {% if current_user['account_kind'] != 'house' and group['user']['id'] == current_user['id'] and (chore['assigned_everyone'] or chore['assignee_id'] == current_user['id']) %}
             <form method="post" action="{{ url_for('toggle_chore', chore_id=chore['id']) }}">
               <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-              <button aria-label="{{ 'Mark incomplete' if chore_done else 'Mark complete' }}">{{ '✓' if chore_done else '◯' }}</button>
+              <button aria-label="{{ 'Mark incomplete' if chore_done else 'Mark complete' }}: {{ chore['text'] }}">{{ '✓' if chore_done else '◯' }}</button>
               <span class="{{ 'done' if chore_done else '' }}">{{ chore['text'] }}</span>
             </form>
             {% else %}
@@ -424,32 +465,31 @@
         </select>
         <button>Search</button>
       </form>
-      <ul class="recipe-cards">{% for r in recipes %}<li><a href="{{ url_for('recipe_detail', recipe_id=r['id']) }}">{{ r['title'] }}</a></li>{% else %}<li>{% if recipe_query or recipe_scope != 'all' %}No recipes match that search.{% else %}Your recipe book is waiting.{% endif %}</li>{% endfor %}</ul>
-    </div>
-    {% if current_user['account_kind'] != 'house' %}<details class="recipe-create-disclosure"><summary class="button primary">New recipe</summary>
-    <form method="post" action="{{ url_for('add_recipe') }}" class="recipe-create">
+    {% if current_user['account_kind'] != 'house' %}<details id="new-recipe" class="recipe-create-disclosure"{% if form_error %} open{% endif %}><summary class="button primary">New recipe</summary>
+    {% set draft = recipe|default({}) %}
+    <form method="post" action="{{ url_for('add_recipe') }}" class="recipe-create" data-unsaved-form{% if form_error %} data-unsaved-draft{% endif %}>
       <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-      <label>Name<input name="title" placeholder="Favourite dinner" maxlength="{{ limits.RECIPE_TITLE_MAXIMUM }}" required></label>
-      <label>Description<input name="description" maxlength="{{ limits.RECIPE_DESCRIPTION_MAXIMUM }}"></label>
-      <label>Default servings<input name="default_servings" type="number" min="{{ limits.RECIPE_SERVING_MINIMUM }}" max="{{ limits.RECIPE_SERVING_MAXIMUM }}" value="4" required></label>
-      <label>Sharing<select name="visibility"><option value="shared">Shared with household</option><option value="private">Private</option></select></label>
-      <label>Private recipe viewers<select name="allowed_user_ids" multiple size="3">{% for user in list_users if user['id'] != current_user['id'] %}<option value="{{ user['id'] }}">{{ user['display_name'] or user['username'] }}</option>{% endfor %}</select></label>
-      <h3>Ingredients <small>(up to 64)</small></h3>
-      <div id="recipe-ingredients">
-        <div class="recipe-ingredient-row">
-          <input name="ingredient_quantity" maxlength="{{ limits.RECIPE_INGREDIENT_QUANTITY_MAXIMUM }}" aria-label="Ingredient quantity" placeholder="Quantity">
-          <input name="ingredient_unit" maxlength="{{ limits.RECIPE_INGREDIENT_UNIT_MAXIMUM }}" aria-label="Ingredient unit" placeholder="Unit">
-          <input name="ingredient_name" maxlength="{{ limits.RECIPE_INGREDIENT_NAME_MAXIMUM }}" aria-label="Ingredient name" placeholder="Ingredient" required>
-          <input name="ingredient_note" maxlength="{{ limits.RECIPE_INGREDIENT_NOTE_MAXIMUM }}" aria-label="Ingredient note" placeholder="Note">
-        </div>
-      </div>
-      <button type="button" id="add-recipe-ingredient">Add ingredient</button>
-      <h3>Method <small>(up to 64 steps, 256 characters each)</small></h3>
-      <div id="recipe-steps"><div class="recipe-step-row"><textarea name="step" maxlength="{{ limits.RECIPE_STEP_TEXT_MAXIMUM }}" aria-label="Method step" required></textarea></div></div>
-      <button type="button" id="add-recipe-step">Add step</button>
+      {{ form_error_notice(form_error) }}
+      <label>Name<input name="title" placeholder="Favourite dinner" maxlength="{{ limits.RECIPE_TITLE_MAXIMUM }}" value="{{ draft.get('title', '') }}"{{ field_error(form_error, 'title') }} required></label>
+      <label>Description<input name="description" maxlength="{{ limits.RECIPE_DESCRIPTION_MAXIMUM }}" value="{{ draft.get('description', '') }}"{{ field_error(form_error, 'description') }}></label>
+      <label>Default servings<input name="default_servings" type="number" min="{{ limits.RECIPE_SERVING_MINIMUM }}" max="{{ limits.RECIPE_SERVING_MAXIMUM }}" value="{{ draft.get('default_servings', '4') }}"{{ field_error(form_error, 'default_servings') }} required></label>
+      <label>Sharing<select name="visibility"{{ field_error(form_error, 'visibility') }}><option value="shared">Shared with household</option><option value="private"{% if draft.get('visibility') == 'private' %} selected{% endif %}>Private</option></select></label>
+      {{ people_choices('allowed_user_ids', 'Share a private recipe with', list_users, access_ids|default([]),
+         exclude_id=current_user['id'], when='private', help='Just you and the people you select can see this private recipe. Hub admins can also view it.', error=form_error) }}
+      {% include 'recipe_rows.html' %}
       <button class="primary">Save recipe</button>
     </form>
     </details>{% endif %}
+      {% if recipes %}
+      <ul class="recipe-cards">{% for r in recipes %}<li><a href="{{ url_for('recipe_detail', recipe_id=r['id']) }}">{{ r['title'] }}</a></li>{% endfor %}</ul>
+      {% elif recipe_query or recipe_scope != 'all' %}
+      <p>No recipes match that search. <a href="/recipes">Clear filters</a>.</p>
+      {% elif current_user['account_kind'] != 'house' %}
+      <p>No recipes yet. Use <strong>New recipe</strong> to add a household favourite.</p>
+      {% else %}
+      <p>No shared recipes yet. <a href="{{ url_for('meal_ideas') }}">Find meal ideas</a>.</p>
+      {% endif %}
+    </div>
   </section>{% endif %}
 </div>
 <script>
@@ -481,44 +521,6 @@ document.querySelectorAll('[data-copy-url]').forEach((button) => {
       status.textContent = 'Could not copy list. Try downloading the text.';
     }
   });
-});
-const ingredientRows = document.getElementById('recipe-ingredients');
-function syncRecipeRemoveButtons(container, label) {
-  const rows = Array.from(container.children);
-  rows.forEach((row) => {
-    let remove = row.querySelector('[data-remove-row]');
-    if (rows.length > 1 && !remove) {
-      remove = document.createElement('button');
-      remove.type = 'button';
-      remove.dataset.removeRow = '';
-      remove.setAttribute('aria-label', `Remove ${label}`);
-      remove.textContent = 'Remove';
-      remove.addEventListener('click', () => {
-        row.remove();
-        syncRecipeRemoveButtons(container, label);
-      });
-      row.append(remove);
-    } else if (rows.length === 1 && remove) {
-      remove.remove();
-    }
-  });
-}
-document.getElementById('add-recipe-ingredient')?.addEventListener('click', () => {
-  if (ingredientRows.children.length >= 64) return;
-  const row = document.createElement('div');
-  row.className = 'recipe-ingredient-row';
-  row.innerHTML = '<input name="ingredient_quantity" maxlength="{{ limits.RECIPE_INGREDIENT_QUANTITY_MAXIMUM }}" aria-label="Ingredient quantity" placeholder="Quantity"><input name="ingredient_unit" maxlength="{{ limits.RECIPE_INGREDIENT_UNIT_MAXIMUM }}" aria-label="Ingredient unit" placeholder="Unit"><input name="ingredient_name" maxlength="{{ limits.RECIPE_INGREDIENT_NAME_MAXIMUM }}" aria-label="Ingredient name" placeholder="Ingredient" required><input name="ingredient_note" maxlength="{{ limits.RECIPE_INGREDIENT_NOTE_MAXIMUM }}" aria-label="Ingredient note" placeholder="Note">';
-  ingredientRows.append(row);
-  syncRecipeRemoveButtons(ingredientRows, 'ingredient');
-});
-const recipeSteps = document.getElementById('recipe-steps');
-document.getElementById('add-recipe-step')?.addEventListener('click', () => {
-  if (recipeSteps.children.length >= 64) return;
-  const row = document.createElement('div');
-  row.className = 'recipe-step-row';
-  row.innerHTML = '<textarea name="step" maxlength="{{ limits.RECIPE_STEP_TEXT_MAXIMUM }}" aria-label="Method step" required></textarea>';
-  recipeSteps.append(row);
-  syncRecipeRemoveButtons(recipeSteps, 'step');
 });
 </script>
 <script>

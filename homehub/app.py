@@ -1046,9 +1046,11 @@ def event_form_values(form):
         if date.fromisoformat(event_date).isoformat() != event_date:
             raise ValueError
     except ValueError:
-        abort(HTTPStatus.BAD_REQUEST, description='Enter a valid event date.')
-    if not title or len(title) > limits.EVENT_TITLE_MAXIMUM or len(description) > limits.EVENT_DESCRIPTION_MAXIMUM:
-        abort(HTTPStatus.BAD_REQUEST, description='Event titles are limited to 128 characters and descriptions to 256.')
+        raise FormError('event_date', 'Enter a valid event date.')
+    if not title or len(title) > limits.EVENT_TITLE_MAXIMUM:
+        raise FormError('title', f'Enter an event title of up to {limits.EVENT_TITLE_MAXIMUM} characters.')
+    if len(description) > limits.EVENT_DESCRIPTION_MAXIMUM:
+        raise FormError('description', f'Use up to {limits.EVENT_DESCRIPTION_MAXIMUM} characters for the description.')
     all_day = (form.get('all_day') == '1' or
                (form.get('all_day') is None and form.get('start_time') is None
                 and form.get('end_time') is None))
@@ -1058,11 +1060,11 @@ def event_form_values(form):
         start_time = form.get('start_time', '').strip()
         end_time = form.get('end_time', '').strip() or None
         if not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', start_time):
-            abort(HTTPStatus.BAD_REQUEST, description='Choose a valid start time for a timed event.')
+            raise FormError('start_time', 'Choose a valid start time for a timed event.')
         if end_time and not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', end_time):
-            abort(HTTPStatus.BAD_REQUEST, description='Choose a valid end time.')
+            raise FormError('end_time', 'Choose a valid end time.')
         if end_time and end_time <= start_time:
-            abort(HTTPStatus.BAD_REQUEST, description='The end time must be later than the start time.')
+            raise FormError('end_time', 'The end time must be later than the start time.')
     return {
         'title': title, 'event_date': event_date, 'description': description,
         'all_day': int(all_day), 'start_time': start_time, 'end_time': end_time,
@@ -1293,24 +1295,32 @@ def event_time_label(value):
         return ''
     return datetime.strptime(value, '%H:%M').strftime('%I:%M %p').lstrip('0')
 
+class FormError(BadRequest):
+    def __init__(self, field, description):
+        super().__init__(description)
+        self.field = field
+
+
 def recipe_form_values(form):
     title = form.get('title', '').strip()
     description = form.get('description', '').strip()
-    try:
-        servings = int(form.get('default_servings', ''))
-    except ValueError:
-        abort(HTTPStatus.BAD_REQUEST)
+    if not title or len(title) > limits.RECIPE_TITLE_MAXIMUM:
+        raise FormError('title', f'Enter a name of up to {limits.RECIPE_TITLE_MAXIMUM} characters.')
+    if len(description) > limits.RECIPE_DESCRIPTION_MAXIMUM:
+        raise FormError('description', f'Use up to {limits.RECIPE_DESCRIPTION_MAXIMUM} characters for the description.')
+    servings = form.get('default_servings', type=int)
+    if servings is None or not limits.RECIPE_SERVING_MINIMUM <= servings <= limits.RECIPE_SERVING_MAXIMUM:
+        raise FormError('default_servings', f'Choose a serving count from {limits.RECIPE_SERVING_MINIMUM} to {limits.RECIPE_SERVING_MAXIMUM}.')
     quantities = form.getlist('ingredient_quantity')
     units = form.getlist('ingredient_unit')
     names = form.getlist('ingredient_name')
     notes = form.getlist('ingredient_note')
     steps = form.getlist('step')
-    if (not title or len(title) > limits.RECIPE_TITLE_MAXIMUM or len(description) > limits.RECIPE_DESCRIPTION_MAXIMUM
-            or not limits.RECIPE_SERVING_MINIMUM <= servings <= limits.RECIPE_SERVING_MAXIMUM
-            or not 1 <= len(names) <= limits.RECIPE_INGREDIENTS_MAXIMUM
-            or len(quantities) != len(names) or len(units) != len(names)
-            or len(notes) != len(names) or not 1 <= len(steps) <= limits.RECIPE_STEPS_MAXIMUM):
-        abort(HTTPStatus.BAD_REQUEST)
+    if not (len(quantities) == len(units) == len(notes) == len(names)
+            and 1 <= len(names) <= limits.RECIPE_INGREDIENTS_MAXIMUM):
+        raise FormError('ingredients', f'Enter 1 to {limits.RECIPE_INGREDIENTS_MAXIMUM} complete ingredient rows.')
+    if not 1 <= len(steps) <= limits.RECIPE_STEPS_MAXIMUM:
+        raise FormError('steps', f'Enter 1 to {limits.RECIPE_STEPS_MAXIMUM} method steps.')
     ingredients = []
     for quantity, unit, name, note in zip(quantities, units, names, notes):
         ingredient = (quantity.strip(), unit.strip(), name.strip(), note.strip())
@@ -1318,30 +1328,46 @@ def recipe_form_values(form):
                 or len(ingredient[1]) > limits.RECIPE_INGREDIENT_UNIT_MAXIMUM
                 or len(ingredient[2]) > limits.RECIPE_INGREDIENT_NAME_MAXIMUM
                 or len(ingredient[3]) > limits.RECIPE_INGREDIENT_NOTE_MAXIMUM):
-            abort(HTTPStatus.BAD_REQUEST)
+            raise FormError('ingredients', 'Give each ingredient a name and shorten any fields that exceed their limits.')
         ingredients.append(ingredient)
     clean_steps = [step.strip() for step in steps]
     if any(not step or len(step) > limits.RECIPE_STEP_TEXT_MAXIMUM for step in clean_steps):
-        abort(HTTPStatus.BAD_REQUEST)
+        raise FormError('steps', f'Enter text for each method step (up to {limits.RECIPE_STEP_TEXT_MAXIMUM} characters).')
     return title, description, servings, ingredients, clean_steps
+
+
+def recipe_draft_values(form, error, recipe_id=None):
+    from itertools import zip_longest
+
+    keys = ('quantity', 'unit', 'name', 'note')
+    columns = [form.getlist(f'ingredient_{key}')[:limits.RECIPE_INGREDIENTS_MAXIMUM]
+               for key in keys]
+    return dict(
+        recipe={**form.to_dict(), 'id': recipe_id},
+        ingredients=[dict(zip(keys, row)) for row in zip_longest(*columns, fillvalue='')] or [{}],
+        steps=[{'text': step} for step in form.getlist('step')[:limits.RECIPE_STEPS_MAXIMUM]] or [{'text': ''}],
+        access_ids=form.getlist('allowed_user_ids', type=int),
+        form_error=error,
+    )
+
 
 def recipe_sharing_values(db, form, owner_id):
     visibility = form.get('visibility', 'shared')
     if visibility not in ('shared', 'private'):
-        abort(HTTPStatus.BAD_REQUEST)
+        raise FormError('visibility', 'Choose household sharing or private access.')
     user_ids = set()
     if visibility == 'private':
         for raw_id in form.getlist('allowed_user_ids'):
             try:
                 user_id = int(raw_id)
             except ValueError:
-                abort(HTTPStatus.BAD_REQUEST)
+                raise FormError('allowed_user_ids', 'Choose active household members for private access.')
             user = db.execute(
                 "SELECT id FROM users WHERE id=? AND active=1 AND account_kind='person'",
                 (user_id,)
             ).fetchone()
             if not user or user_id == owner_id:
-                abort(HTTPStatus.BAD_REQUEST)
+                raise FormError('allowed_user_ids', 'Choose active household members other than yourself for private access.')
             user_ids.add(user_id)
     return visibility, sorted(user_ids)
 
@@ -1931,6 +1957,23 @@ def create_app(test_config=None):
             if not token or not secrets.compare_digest(token, supplied):
                 abort(HTTPStatus.BAD_REQUEST, description='Invalid CSRF token')
 
+    @app.template_filter('friendly_date')
+    def friendly_date(value):
+        if isinstance(value, str):
+            try:
+                value = date.fromisoformat(value)
+            except ValueError:
+                return value
+        return f'{value:%B} {value.day}, {value.year}'
+
+    @app.template_global()
+    def calendar_date_link(value):
+        try:
+            day = date.fromisoformat(value)
+        except ValueError:
+            return '/calendar'
+        return f'/calendar?year={day.year}&month={day.month}&day={day.day}#calendar-agenda'
+
     @app.context_processor
     def inject_globals():
         if 'csrf_token' not in session:
@@ -2054,6 +2097,7 @@ def create_app(test_config=None):
             abort(HTTPStatus.FORBIDDEN)
         db.execute('DELETE FROM contacts WHERE id=?', (contact_id,))
         db.commit()
+        flash('Contact deleted.')
         return redirect(url_for('index') + '#contacts')
 
     @app.get('/sticky-notes')
@@ -2178,7 +2222,7 @@ def create_app(test_config=None):
     @app.get('/recipes')
     @app.get('/')
     @login_required
-    def index():
+    def index(recipe_draft=None):
         db = get_db()
         page_mode = {'/lists': 'lists', '/calendar': 'calendar',
                      '/recipes': 'recipes'}.get(request.path, 'home')
@@ -2255,7 +2299,7 @@ def create_app(test_config=None):
         month_events = [dict(row) for row in db.execute(
             'SELECT id,title,event_date,recipe_id,created_by,description,all_day,start_time,end_time,visibility '
             'FROM events '
-            'WHERE event_date>=? AND event_date<? ORDER BY event_date,id',
+            'WHERE event_date>=? AND event_date<? ORDER BY event_date,all_day DESC,start_time,id',
             (calendar_start.isoformat(), calendar_end.isoformat())
         ).fetchall()]
         viewer_participant_ids = {row['event_id'] for row in db.execute(
@@ -2411,6 +2455,7 @@ def create_app(test_config=None):
             'ORDER BY contacts.name COLLATE NOCASE,contacts.id', (g.user['id'],)
         ).fetchall()
         return render_template('index.html',
+          **(recipe_draft or {}),
           recipes=visible_recipes(db, g.user, query=recipe_query, scope=recipe_scope)
           if page_mode == 'recipes' else [],
           recipe_query=recipe_query, recipe_scope=recipe_scope,
@@ -3187,7 +3232,7 @@ def create_app(test_config=None):
         ).fetchone()[0]
         if pair_count >= pair_limit and request.form.get('confirm_drop_oldest') != '1':
             flash('This chat has reached its history limit. Sending will remove the oldest '
-                  'prompt-and-response pair. Confirm below to continue.')
+                  'exchange. Confirm below to continue.')
             return redirect(url_for('view_chat', conversation_id=conversation_id))
         model = setting_text(db, 'chat_model')
         if not model:
@@ -3707,6 +3752,7 @@ def create_app(test_config=None):
         conversation = load_chat(conversation_id, owner_only=True)
         with get_db():
             get_db().execute('DELETE FROM chat_conversations WHERE id=?', (conversation['id'],))
+        flash('Conversation deleted.')
         return redirect(url_for('chat_page'))
 
     @app.get('/admin/chat/history')
@@ -3727,6 +3773,7 @@ def create_app(test_config=None):
                 'DELETE FROM chat_conversations WHERE id=?', (conversation_id,))
         if cursor.rowcount == 0:
             abort(HTTPStatus.NOT_FOUND)
+        flash('Conversation deleted.')
         return redirect(url_for('admin_chat_history'))
 
     @app.post('/admin/system-status')
@@ -4435,7 +4482,13 @@ def create_app(test_config=None):
             db.execute("UPDATE shopping_items SET done=1-done,updated_at="
                        "strftime('%Y-%m-%d %H:%M:%f','now') "
                        'WHERE id=?', (item_id,))
-        return redirect(lists_page_location(kind=target['kind'], list_id=target['id']) + '#shopping')
+            updated = db.execute('SELECT done FROM shopping_items WHERE id=?', (item_id,)).fetchone()
+        if updated is None:
+            abort(HTTPStatus.NOT_FOUND)
+        if request.accept_mimetypes.best_match(('text/html', 'application/json')) == 'application/json':
+            return jsonify(done=bool(updated['done']))
+        return redirect(lists_page_location(kind=target['kind'], list_id=target['id'])
+                        + f'#list-item-{item_id}')
 
     @app.post('/shopping/<int:item_id>/delete')
     @login_required
@@ -4779,14 +4832,18 @@ def create_app(test_config=None):
     @app.post('/recipes')
     @login_required
     def add_recipe():
-        values = recipe_form_values(request.form)
-        title, description, servings, _, _ = values
         db = get_db()
-        visibility, allowed_ids = recipe_sharing_values(db, request.form, g.user['id'])
+        try:
+            values = recipe_form_values(request.form)
+            visibility, allowed_ids = recipe_sharing_values(db, request.form, g.user['id'])
+        except FormError as error:
+            return index(recipe_draft_values(request.form, error)), error.code
+        title, description, servings, _, _ = values
         count = db.execute('SELECT COUNT(*) FROM recipes WHERE created_by=?',
                            (g.user['id'],)).fetchone()[0]
         if count >= limits.RECIPE_MAXIMUM:
-            abort(HTTPStatus.CONFLICT, description=f'Your recipe book is full ({limits.RECIPE_MAXIMUM} recipes).')
+            error = FormError(None, f'Your recipe book is full ({limits.RECIPE_MAXIMUM} recipes).')
+            return index(recipe_draft_values(request.form, error)), HTTPStatus.CONFLICT
         with db:
             cursor = db.execute(
                 'INSERT INTO recipes(title,description,default_servings,created_by,visibility) '
@@ -4888,9 +4945,18 @@ def create_app(test_config=None):
             abort(HTTPStatus.NOT_FOUND)
         if recipe['created_by'] != g.user['id']:
             abort(HTTPStatus.FORBIDDEN)
+        sharing_users = db.execute(
+            "SELECT id,display_name,username FROM users WHERE active=1 AND account_kind='person' "
+            'AND id!=? ORDER BY display_name COLLATE NOCASE,username COLLATE NOCASE',
+            (recipe['created_by'],)
+        ).fetchall()
         if request.method == 'POST':
-            values = recipe_form_values(request.form)
-            visibility, allowed_ids = recipe_sharing_values(db, request.form, g.user['id'])
+            try:
+                values = recipe_form_values(request.form)
+                visibility, allowed_ids = recipe_sharing_values(db, request.form, g.user['id'])
+            except FormError as error:
+                return render_template('edit_recipe.html', sharing_users=sharing_users,
+                                       **recipe_draft_values(request.form, error, recipe_id)), error.code
             losing_notes = recipe_notes_losing_access(
                 db, recipe_id, g.user['id'], visibility, allowed_ids
             )
@@ -4920,11 +4986,6 @@ def create_app(test_config=None):
         access_ids = {row['user_id'] for row in db.execute(
             'SELECT user_id FROM recipe_access WHERE recipe_id=?', (recipe_id,)
         ).fetchall()}
-        sharing_users = db.execute(
-            "SELECT id,display_name,username FROM users WHERE active=1 AND account_kind='person' "
-            'AND id!=? ORDER BY display_name COLLATE NOCASE,username COLLATE NOCASE',
-            (recipe['created_by'],)
-        ).fetchall()
         return render_template('edit_recipe.html', recipe=recipe,
                                ingredients=ingredients or [{'quantity': '', 'unit': '', 'name': '', 'note': ''}],
                                steps=steps or [{'text': ''}], access_ids=access_ids,
@@ -5036,27 +5097,72 @@ def create_app(test_config=None):
             'SELECT id,display_name,username,account_kind FROM users '
             'WHERE active=1 ORDER BY account_kind,display_name COLLATE NOCASE,id'
         ).fetchall()
-        response = make_response(render_template('event_form.html', event=event, editing=False,
-                                                 users=users, selected_participant_ids=[], recipes=recipes))
+        response = make_response(render_template(
+            'event_form.html', event=event, editing=False, users=users,
+            selected_participant_ids=[], recipes=recipes,
+            event_calendar_date=event_date.isoformat() if 'date' in request.args else None,
+        ))
         if from_poster:
             response.headers['Cache-Control'] = 'no-store'
         return response
+
+    def event_editor(db, event, *, editing=False, participant_ids=(), recipes=None, error=None,
+                     event_calendar_date=None):
+        users = db.execute(
+            'SELECT id,display_name,username,account_kind FROM users '
+            'WHERE active=1 ORDER BY account_kind,display_name COLLATE NOCASE,id'
+        ).fetchall()
+        if recipes is None:
+            recipes = visible_recipes(db, g.user)
+        return render_template('event_form.html', event=event, editing=editing,
+                               users=users, selected_participant_ids=participant_ids,
+                               recipes=recipes, form_error=error,
+                               event_calendar_date=event_calendar_date)
+
+    def rejected_event(db, error, existing=None):
+        form = request.form
+        recipes = visible_recipes(db, g.user)
+        draft = form.to_dict()
+        draft.update(
+            id=existing['id'] if existing else None,
+            series_id=existing['series_id'] if existing else None,
+            all_day=form.get('all_day') == '1',
+            meal_prep=form.get('meal_prep') in ('1', 'on'),
+        )
+        recipe_id = form.get('recipe_id', type=int)
+        if recipe_id in {recipe['id'] for recipe in recipes}:
+            draft['recipe_id'] = recipe_id
+        else:
+            draft['recipe_id'] = existing['recipe_id'] if existing else None
+        try:
+            original_date = date.fromisoformat(request.args.get('date', '')).isoformat()
+        except ValueError:
+            original_date = None
+        return event_editor(db, draft, editing=existing is not None, recipes=recipes,
+                            participant_ids=form.getlist('participant_ids', type=int),
+                            error=error, event_calendar_date=None if existing else original_date), error.code
 
     @app.post('/events')
     @login_required
     def add_event():
         if g.user['account_kind'] == 'house':
             abort(HTTPStatus.FORBIDDEN)
-        values = event_form_values(request.form)
         db = get_db()
-        recipe_values = event_recipe_values(db, g.user, request.form, values)
-        visibility, participant_ids = event_access_values(db, request.form)
-        frequency, until = recurrence_values(request.form, values['event_date'])
-        occurrence_dates = (recurrence_dates(values['event_date'], frequency, until)
-                            if frequency else [values['event_date']])
+        try:
+            values = event_form_values(request.form)
+            recipe_values = event_recipe_values(db, g.user, request.form, values)
+            visibility, participant_ids = event_access_values(db, request.form)
+            frequency, until = recurrence_values(request.form, values['event_date'])
+            occurrence_dates = (recurrence_dates(values['event_date'], frequency, until)
+                                if frequency else [values['event_date']])
+        except BadRequest as error:
+            return rejected_event(db, error)
         with db:
             db.execute('BEGIN IMMEDIATE')
-            enforce_event_budget(db, g.user['id'], occurrence_dates)
+            try:
+                enforce_event_budget(db, g.user['id'], occurrence_dates)
+            except BadRequest as error:
+                return rejected_event(db, error)
             first_id = None
             occurrence_ids = []
             for occurrence_date in occurrence_dates:
@@ -5127,38 +5233,38 @@ def create_app(test_config=None):
         if event['created_by'] != g.user['id'] and g.user['role'] != 'admin':
             abort(HTTPStatus.FORBIDDEN)
         if request.method == 'GET':
-            users = db.execute(
-                'SELECT id,display_name,username,account_kind FROM users '
-                'WHERE active=1 ORDER BY account_kind,display_name COLLATE NOCASE,id'
-            ).fetchall()
             selected_participant_ids = [row['user_id'] for row in db.execute(
                 'SELECT user_id FROM event_participants WHERE event_id=?', (event_id,)
             ).fetchall()]
-            recipes = visible_recipes(db, g.user)
-            return render_template('event_form.html', event=event, editing=True,
-                                   users=users, selected_participant_ids=selected_participant_ids,
-                                   recipes=recipes)
-        values = event_form_values(request.form)
-        recipe_values = event_recipe_values(
-            db, g.user, request.form, values, existing_recipe_id=event['recipe_id']
-        )
-        visibility, participant_ids = event_access_values(db, request.form)
-        edit_scope = request.form.get('edit_scope', 'series' if event['series_id'] else 'occurrence')
-        if edit_scope not in ('occurrence', 'series'):
-            abort(HTTPStatus.BAD_REQUEST)
-        with db:
-            db.execute('BEGIN IMMEDIATE')
-            group_id = event['series_id'] or event['id']
+            return event_editor(db, event, editing=True, participant_ids=selected_participant_ids)
+        try:
+            values = event_form_values(request.form)
+            recipe_values = event_recipe_values(
+                db, g.user, request.form, values, existing_recipe_id=event['recipe_id']
+            )
+            visibility, participant_ids = event_access_values(db, request.form)
+            edit_scope = request.form.get('edit_scope', 'series' if event['series_id'] else 'occurrence')
+            if edit_scope not in ('occurrence', 'series'):
+                raise FormError('edit_scope', 'Choose this occurrence or the entire series.')
             if edit_scope == 'series' and event['series_id']:
                 frequency, until = recurrence_values(request.form, values['event_date'])
                 occurrence_dates = (recurrence_dates(values['event_date'], frequency, until)
                                     if frequency else [values['event_date']])
+        except BadRequest as error:
+            return rejected_event(db, error, event)
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            group_id = event['series_id'] or event['id']
+            if edit_scope == 'series' and event['series_id']:
                 existing = db.execute(
                     'SELECT id FROM events WHERE series_id=? ORDER BY event_date,id',
                     (group_id,),
                 ).fetchall()
-                enforce_event_budget(db, event['created_by'], occurrence_dates,
-                                     exclude_series_id=group_id)
+                try:
+                    enforce_event_budget(db, event['created_by'], occurrence_dates,
+                                         exclude_series_id=group_id)
+                except BadRequest as error:
+                    return rejected_event(db, error, event)
                 for index, occurrence_date in enumerate(occurrence_dates):
                     columns = (values['title'], occurrence_date, values['description'],
                                values['all_day'], values['start_time'], values['end_time'],
@@ -5192,8 +5298,11 @@ def create_app(test_config=None):
                     db.execute('DELETE FROM events WHERE id=?', (row['id'],))
                 redirect_id = existing[0]['id']
             else:
-                enforce_event_budget(db, event['created_by'], [values['event_date']],
-                                     exclude_event_id=event_id)
+                try:
+                    enforce_event_budget(db, event['created_by'], [values['event_date']],
+                                         exclude_event_id=event_id)
+                except BadRequest as error:
+                    return rejected_event(db, error, event)
                 db.execute(
                     'UPDATE events SET title=?,event_date=?,description=?,all_day=?,start_time=?,end_time=?,'
                     'series_id=NULL,recurrence_frequency=NULL,recurrence_until=NULL,visibility=?,'

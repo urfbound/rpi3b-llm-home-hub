@@ -1,4 +1,7 @@
 {% extends 'base.html' %}
+{% block page_title %}Games · {% endblock %}
+{% from 'form_controls.html' import game_notices %}
+{% block page_notices %}{% endblock %}
 {% block content %}
 <style>
 .games-heading{display:flex;justify-content:space-between;align-items:end;gap:1rem;flex-wrap:wrap}
@@ -13,7 +16,7 @@
 .games-scoreboard{margin-top:1.2rem}.games-scoreboard ol{display:flex;flex-wrap:wrap;gap:1rem;padding-left:1.4rem}.games-scoreboard li{padding-right:1rem}.games-progress{padding:.65rem .8rem;border-radius:10px;background:var(--button);font-weight:650}
 @media(max-width:750px){.games-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.games-layout{grid-template-columns:1fr}}
 </style>
-<div class="games-heading"><div><p class="eyebrow">Daily puzzles</p><h1>Games</h1><p class="muted">{{ day.isoformat() }} · A little brain break</p></div><span>Six daily puzzles</span></div>
+<div class="games-heading"><div><p class="eyebrow">Daily puzzles</p><h1>Games</h1><p class="muted"><time datetime="{{ day.isoformat() }}">{{ day|friendly_date }}</time> · A little brain break</p></div><span>Six daily puzzles</span></div>
 {% set progress = namespace(finished=0) %}{% for state in statuses.values() %}{% if state in ('won', 'lost') %}{% set progress.finished = progress.finished + 1 %}{% endif %}{% endfor %}
 <section class="panel games-scoreboard" aria-labelledby="scoreboard-title"><p class="eyebrow">Play together</p><h2 id="scoreboard-title">Household scoreboard</h2><p>Today's scores across all six games. The house-wide account can play without ranking.</p>
 <p class="games-progress">{{ progress.finished }} of {{ games|length }} daily puzzles finished</p>
@@ -31,8 +34,9 @@
 {% if attempt %}<div class="games-board" aria-label="Your guesses">
 {% for guess, marks in attempt['guesses'] %}{% for letter in guess %}<span class="games-tile {{ marks[loop.index0] }}" aria-label="{{ letter }}: {{ marks[loop.index0] }}">{{ letter }}</span>{% endfor %}{% endfor %}
 </div>{% endif %}
+{{ game_notices(get_flashed_messages()) }}
 {% if attempt and attempt['row']['status'] != 'playing' %}
-<p role="status">{% if attempt['row']['status'] == 'won' %}Solved! {{ attempt['row']['points'] }} points{% elif attempt['row']['status'] == 'lost' %}No guesses left{% else %}Attempt expired{% endif %}. Answer: {{ attempt['row']['answer'] }}.</p>
+<p class="notice" role="status" tabindex="-1" data-action-feedback>{% if attempt['row']['status'] == 'won' %}Solved! {{ attempt['row']['points'] }} points{% elif attempt['row']['status'] == 'lost' %}No guesses left{% else %}Attempt expired{% endif %}. Answer: {{ attempt['row']['answer'] }}.</p>
 {% else %}
 <form class="games-form" method="post" action="{% if attempt and attempt['row']['mode'] == 'practice' %}{{ url_for('games.practice_guess', attempt_id=attempt['row']['id']) }}{% else %}{{ url_for('games.daily_guess') }}{% endif %}">
 <input type="hidden" name="_csrf" value="{{ csrf_token }}"><label for="word-guess">Your guess</label><input id="word-guess" name="guess" maxlength="5" minlength="5" pattern="[A-Za-z]{5}" autocomplete="off" required><button class="button primary">Guess</button></form>

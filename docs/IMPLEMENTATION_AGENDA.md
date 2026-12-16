@@ -174,6 +174,30 @@ approves the completed change.
 
 ## Shared foundations and Admin
 
+- UX audit **12 — Design and implement navigation that keeps frequent
+  destinations within one tap on narrow screens.** Compare navigation layouts
+  with the feature set enabled and disabled, including house-wide and admin
+  accounts. Design first; preserve configurable tab order and the existing
+  lightweight shell.
+- UX audit **13 — Design and implement grouped Admin settings navigation.**
+  Group account, feature, and system settings around administrator tasks and
+  preserve links to individual settings sections. Design and verify the
+  information architecture before moving settings.
+- UX audit first pass: add confirmation before deleting contacts and chat
+  histories; recover recipe/event drafts from validation errors; keep list
+  completion in place; clarify private sharing and replace people
+  multi-selects with checkboxes; keep feedback near the current task; warn
+  before leaving unsaved recipe/event forms.
+- UX audit second pass: compact calendar with a narrow-layout month agenda,
+  selected-day breadcrumb and date-aware creation; shopping item actions behind
+  a disclosure; earlier recipe creation and shared recipe row controls;
+  contextual titles, accessible labels, readable dates, System/Light/Dark
+  themes, actionable empty states, a skip link, and clearer Chat wording.
+- Next UX audit round: verify desktop and narrow phones with realistic data in
+  both themes. Check contrast, touch targets, horizontal overflow, dialog
+  behaviour with mobile keyboards, focus visibility and order, and visual
+  hierarchy, whitespace, and alignment.
+
 - Finish Ubuntu LXC install/uninstall hardening. Tests now cover venv
   permissions, private environment-file mode and preservation, repeated runtime
   replacement without touching the checkout/database/backups, and uninstall's

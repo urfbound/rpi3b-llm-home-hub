@@ -64,6 +64,8 @@ if (typeof document !== 'undefined') (() => {
   document.addEventListener('submit', event => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement) || form.method.toLowerCase() !== 'post') return;
+    // List toggles update in place or redirect directly to their item.
+    if (form.matches('[data-list-toggle]')) return;
     const section = form.closest('section[id],article[id],[data-return-section]');
     if (section?.id) sessionStorage.setItem(returnKey, JSON.stringify({section: section.id, savedAt: Date.now()}));
   }, true);

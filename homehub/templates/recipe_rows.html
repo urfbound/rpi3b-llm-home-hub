@@ -1,0 +1,33 @@
+{% from 'form_controls.html' import field_error %}
+{% macro ingredient_row(ingredient) %}
+  <div class="recipe-ingredient-row">
+    <label>Ingredient<input data-row-focus name="ingredient_name" maxlength="{{ limits.RECIPE_INGREDIENT_NAME_MAXIMUM }}" value="{{ ingredient.name }}" required></label>
+    <label>Quantity<input name="ingredient_quantity" maxlength="{{ limits.RECIPE_INGREDIENT_QUANTITY_MAXIMUM }}" value="{{ ingredient.quantity }}"></label>
+    <label>Unit<input name="ingredient_unit" maxlength="{{ limits.RECIPE_INGREDIENT_UNIT_MAXIMUM }}" value="{{ ingredient.unit }}"></label>
+    <label>Note<input name="ingredient_note" maxlength="{{ limits.RECIPE_INGREDIENT_NOTE_MAXIMUM }}" value="{{ ingredient.note }}"></label>
+    <button type="button" data-remove-row hidden>Remove ingredient</button>
+  </div>
+{% endmacro %}
+{% macro step_row(step) %}
+  <div class="recipe-step-row">
+    <label>Method step<textarea data-row-focus name="step" maxlength="{{ limits.RECIPE_STEP_TEXT_MAXIMUM }}" required>{{ step.text }}</textarea></label>
+    <button type="button" data-remove-row hidden>Remove step</button>
+  </div>
+{% endmacro %}
+
+<div data-recipe-editor data-limit="{{ limits.RECIPE_INGREDIENTS_MAXIMUM }}">
+  <h3>Ingredients</h3>
+  <div id="recipe-ingredients" data-recipe-rows role="group" aria-label="Ingredients"{{ field_error(form_error, 'ingredients') }}>
+    {% for ingredient in ingredients|default([{}]) %}{{ ingredient_row(ingredient) }}{% endfor %}
+  </div>
+  <template>{{ ingredient_row({}) }}</template>
+  <button type="button" data-add-row hidden>Add ingredient</button>
+</div>
+<div data-recipe-editor data-limit="{{ limits.RECIPE_STEPS_MAXIMUM }}">
+  <h3>Method</h3>
+  <div id="recipe-steps" data-recipe-rows role="group" aria-label="Method steps"{{ field_error(form_error, 'steps') }}>
+    {% for step in steps|default([{}]) %}{{ step_row(step) }}{% endfor %}
+  </div>
+  <template>{{ step_row({}) }}</template>
+  <button type="button" data-add-row hidden>Add step</button>
+</div>
