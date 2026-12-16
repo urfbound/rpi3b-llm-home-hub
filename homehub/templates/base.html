@@ -28,12 +28,13 @@
       <a href="/flyers" {% if request.path.startswith('/flyers') %}aria-current="page"{% endif %}>Flyers</a>
       <a href="/recipes" {% if request.path.startswith('/recipes') %}aria-current="page"{% endif %}>Recipes</a>
       <a href="/calendar" {% if request.path.startswith('/calendar') or request.path.startswith('/events') %}aria-current="page"{% endif %}>Calendar</a>
+      <a href="{{ url_for('documents_page') }}" {% if request.endpoint == 'documents_page' %}aria-current="page"{% endif %}>Documents</a>
       {% for tab in feature_tabs if tab['visible'] %}
       <a href="{{ tab['href'] }}" {% if tab['active'] %}aria-current="page"{% endif %}>{{ tab['label'] }}</a>
       {% endfor %}
       {% if current_user['role'] == 'admin' %}<a href="{{ url_for('accounts') }}" {% if request.endpoint == 'accounts' %}aria-current="page"{% endif %}>Admin</a>{% endif %}
     </nav>
-    {% set top_level = request.path in ('/', '/lists', '/recipes', '/calendar', '/weather', '/rss', '/games', '/chat', '/sticky-notes', '/admin/accounts') %}
+    {% set top_level = request.path in ('/', '/lists', '/recipes', '/calendar', '/weather', '/rss', '/games', '/chat', '/sticky-notes', '/admin/accounts') or request.endpoint == 'documents_page' %}
     {% if not top_level %}
     {% set parent = namespace(label='Home', href=url_for('index')) %}
     {% if request.path.startswith('/recipes/') %}{% set parent.label = 'Recipes' %}{% set parent.href = '/recipes' %}

@@ -614,7 +614,7 @@ with the Chat suite:
 
 ### Documents
 
-- **F2 — Document vault (implemented locally):** Open from Home. PDF and UTF-8
+- **F2 — Document vault (implemented locally):** Open from the Documents tab. PDF and UTF-8
   text downloads are limited to 8 MiB each, 64 MiB and 128 files per owner, and
   256 MiB and 512 files per installation. Documents are owner-only by default
   (no admin override) or explicitly shared with the household. Text indexing
