@@ -36,7 +36,8 @@ from .chat_tools import (ChatDataTools, ChatToolError, RECIPE_SHOPPING_PROPOSAL_
                          RSS_SUMMARY_TOOL, rss_summary_input)
 from .backups import (BackupError, backup_filename, calendar_bundle_path, create_backup,
                       default_backup_directory, delete_backup, list_backups,
-                      prune_backups, restore_backup, validate_backup_directory)
+                      prune_backups, remove_ephemeral_from_snapshot, restore_backup,
+                      validate_backup_directory)
 from .weather import (WeatherError, geocode_location, get_cached_forecast,
                       present_forecast)
 from .system_status import (collect_system_snapshot, cpu_usage_percent,
@@ -826,6 +827,7 @@ def initialize_database(db_path):
                 f'{db_path.stem}.pre-v{SCHEMA_VERSION}-{stamp}-{secrets.token_hex(3)}{db_path.suffix}')
             with closing(sqlite3.connect(backup_path)) as backup:
                 db.backup(backup)
+                remove_ephemeral_from_snapshot(backup)
                 if backup.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                     raise RuntimeError('Pre-upgrade backup failed verification')
         # Only a legacy vault parent-table swap needs constraint actions paused.
@@ -1422,15 +1424,17 @@ def create_app(test_config=None):
         return list_ollama_models(app.config['OLLAMA_BASE_URL'])
 
     def poster_enabled(db):
-        return (app.config['POSTER_EVENTS_ENABLED'] and app.config['IMAGE_OCR_ENABLED']
+        return (app.config['POSTER_EVENTS_ENABLED']
                 and app.config['DOCUMENT_INDEXING_ENABLED'] and chat_is_enabled(db))
 
     def poster_source(db, owner_id, document_id):
         return db.execute('''
-            SELECT d.id,d.filename,d.revision FROM vault_documents d JOIN users u ON u.id=d.owner_id
-            WHERE d.id=? AND d.owner_id=? AND d.media_type IN ('image/png','image/jpeg')
-              AND d.index_state='ready' AND u.active=1 AND u.account_kind='person'
-        ''', (document_id, owner_id)).fetchone()
+            SELECT d.id,d.filename,d.revision,d.ephemeral FROM vault_documents d JOIN users u ON u.id=d.owner_id
+            WHERE d.id=? AND d.owner_id=? AND u.active=1 AND u.account_kind='person'
+              AND ((? AND d.media_type IN ('image/png','image/jpeg') AND d.index_state='ready')
+                   OR (d.ephemeral=1 AND ((d.media_type='text/plain' AND d.indexed_text IS NOT NULL)
+                                        OR (d.media_type='application/pdf' AND d.index_state='ready'))))
+        ''', (document_id, owner_id, app.config['IMAGE_OCR_ENABLED'])).fetchone()
 
     def process_poster_job(db, job):
         _, owner_id, document_id, revision = job['chat_key']
@@ -3407,7 +3411,8 @@ def create_app(test_config=None):
             tag = document_vault.normalize_tag(tag) if tag else ''
         except document_vault.VaultError as exc:
             abort(HTTPStatus.BAD_REQUEST, description=str(exc))
-        scope = {'collection': collection, 'category': category, 'tag': tag}
+        ephemeral = collection == 'document' and request.args.get('temporary') == '1'
+        scope = {'collection': collection, 'category': category, 'tag': tag, 'ephemeral': ephemeral}
         indexing = app.config['DOCUMENT_INDEXING_ENABLED']
         db, user_id = get_db(), g.user['id']
         image_ocr = app.config['IMAGE_OCR_ENABLED']
@@ -3470,36 +3475,47 @@ def create_app(test_config=None):
     @app.post('/documents/upload')
     @login_required
     def upload_document():
+        ephemeral = request.form.get('temporary') == '1'
         if not app.config['DOCUMENT_INDEXING_ENABLED'] and (request.form.get('index') == '1'
                                                            or request.form.get('chat') == '1'):
             abort(HTTPStatus.BAD_REQUEST, description='Document indexing is disabled.')
-        uploaded = request.files.get('file')
-        if uploaded is None:
+        uploaded = request.files.get('file') or (request.files.get('camera') if ephemeral else None)
+        pasted = request.form.get('pasted_text', '').strip() if ephemeral else ''
+        if uploaded is None and not pasted:
             abort(HTTPStatus.BAD_REQUEST, description='Choose a document to upload.')
+        if pasted and (uploaded is not None or len(pasted.encode('utf-8')) > 16 * 1024 or '\x00' in pasted):
+            abort(HTTPStatus.BAD_REQUEST, description='Paste up to 16 KiB of text, or upload one file.')
         db = get_db()
         try:
-            filename, media_type, content = document_vault.validate_upload(uploaded)
+            if pasted:
+                filename, media_type, content = 'pasted-note.txt', 'text/plain', pasted.encode('utf-8')
+            else:
+                filename, media_type, content = document_vault.validate_upload(uploaded)
             collection, category, tags = document_vault.classification(request.form, media_type)
             visibility, index, chat_enabled, queue_index = document_vault.options(
                 request.form, media_type, content, allow_image_ocr=app.config['IMAGE_OCR_ENABLED'])
+            if ephemeral and (collection != 'document' or visibility != 'private' or chat_enabled):
+                raise document_vault.VaultError('Temporary intake is private and cannot be moved to Resources or Chat.')
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 document_vault.ensure_quota(db, g.user['id'], len(content))
                 inserted = db.execute(
                     'INSERT INTO vault_documents(revision,owner_id,filename,visibility,media_type,'
-                    'size,content,indexed_text,chat_enabled,index_state,collection,category,tags) '
-                    'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                    'size,content,indexed_text,chat_enabled,index_state,collection,category,tags,ephemeral) '
+                    'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                     (secrets.token_urlsafe(18), g.user['id'], filename, visibility, media_type,
                      len(content), content, index, chat_enabled, 'queued' if queue_index else None,
-                     collection, category, tags),
+                     collection, category, tags, int(ephemeral)),
                 )
+                if ephemeral:
+                    db.execute("INSERT OR IGNORE INTO app_settings VALUES('ephemeral_vault_used','1')")
                 if index:
                     document_vault.add_passages(db, inserted.lastrowid, [(None, index)])
         except document_vault.VaultFull as exc:
             abort(HTTPStatus.CONFLICT, description=str(exc))
         except document_vault.VaultError as exc:
             abort(HTTPStatus.BAD_REQUEST, description=str(exc))
-        return redirect(url_for('documents_page', collection=collection))
+        return redirect(url_for('documents_page', collection=collection, temporary=1 if ephemeral else None))
 
     @app.get('/documents/<int:document_id>/download')
     @login_required
@@ -3531,11 +3547,14 @@ def create_app(test_config=None):
                 image_ocr = app.config['IMAGE_OCR_ENABLED']
                 visibility, index, chat_enabled, queue_index = document_vault.options(
                     request.form, row['media_type'], row['content'], allow_image_ocr=image_ocr)
+                if row['ephemeral'] and (collection != 'document' or visibility != 'private' or chat_enabled):
+                    raise document_vault.VaultError('Temporary intake must remain private and outside Resources and Chat.')
                 is_image = row['media_type'].startswith('image/')
                 if not indexing or (is_image and not image_ocr):
                     db.execute('UPDATE vault_documents SET revision=?,visibility=?,collection=?,category=?,tags=? WHERE id=?',
                                (secrets.token_urlsafe(18), visibility, collection, category, tags, document_id))
-                    return redirect(url_for('documents_page', collection=collection))
+                    return redirect(url_for('documents_page', collection=collection,
+                                            temporary=1 if row['ephemeral'] else None))
                 index_state = row['index_state'] if queue_index else None
                 retry_ocr = is_image or (row['media_type'] == 'application/pdf' and app.config['DOCUMENT_OCR_ENABLED'])
                 if queue_index and index_state != 'ready' and (index_state != 'no_text' or retry_ocr):
@@ -3552,7 +3571,7 @@ def create_app(test_config=None):
                         document_vault.add_passages(db, document_id, [(None, index)])
         except document_vault.VaultError as exc:
             abort(HTTPStatus.BAD_REQUEST, description=str(exc))
-        return redirect(url_for('documents_page', collection=collection))
+        return redirect(url_for('documents_page', collection=collection, temporary=1 if row['ephemeral'] else None))
 
     @app.post('/documents/<int:document_id>/delete')
     @login_required
@@ -3561,11 +3580,12 @@ def create_app(test_config=None):
             abort(HTTPStatus.BAD_REQUEST, description='Confirm document deletion.')
         db = get_db()
         with db:
-            deleted = db.execute('DELETE FROM vault_documents WHERE id=? AND owner_id=? RETURNING collection',
+            deleted = db.execute('DELETE FROM vault_documents WHERE id=? AND owner_id=? RETURNING collection,ephemeral',
                                  (document_id, g.user['id'])).fetchone()
             if deleted is None:
                 abort(HTTPStatus.NOT_FOUND)
-        return redirect(url_for('documents_page', collection=deleted['collection']))
+        return redirect(url_for('documents_page', collection=deleted['collection'],
+                                temporary=1 if deleted['ephemeral'] else None))
 
     @app.route('/chat/shopping-proposals/<int:pair_id>/<token>', methods=['GET', 'POST'])
     @login_required

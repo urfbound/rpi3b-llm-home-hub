@@ -168,6 +168,10 @@ def upgrade_vault(db):
         db.execute("UPDATE vault_documents SET collection='resource' WHERE media_type=?", (EPUB_MEDIA_TYPE,))
         db.execute("ALTER TABLE vault_documents ADD COLUMN category TEXT NOT NULL DEFAULT ''")
         db.execute("ALTER TABLE vault_documents ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
+    if 'ephemeral' not in columns:
+        db.execute("ALTER TABLE vault_documents ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0 "
+                   "CHECK(ephemeral IN (0,1) AND (ephemeral=0 OR "
+                   "(collection='document' AND visibility='private' AND chat_enabled=0)))")
     db.execute('''CREATE TRIGGER IF NOT EXISTS vault_passage_insert AFTER INSERT ON vault_passages BEGIN
         INSERT INTO vault_passage_search(rowid,text) VALUES(new.id,new.text);
     END''')
@@ -245,9 +249,9 @@ def classification_filters(collection, category, tag):
 
 
 def visible_documents(db, user_id, query='', *, for_chat=False, search_contents=True,
-                      collection='', category='', tag=''):
-    filters = ["(owner_id=? OR visibility='shared')"]
-    params = [user_id]
+                      collection='', category='', tag='', ephemeral=False):
+    filters = ["(owner_id=? OR visibility='shared')", 'ephemeral=?']
+    params = [user_id, int(ephemeral)]
     metadata_filters, metadata_params = classification_filters(collection, category, tag)
     filters.extend(metadata_filters)
     params.extend(metadata_params)
@@ -261,7 +265,7 @@ def visible_documents(db, user_id, query='', *, for_chat=False, search_contents=
         params.append(query)
     where = ' AND '.join(filters)
     fields = ('id,revision,owner_id,filename,visibility,media_type,size,'
-              'indexed_text IS NOT NULL AS indexed,chat_enabled,index_state,collection,category,tags')
+              'indexed_text IS NOT NULL AS indexed,chat_enabled,index_state,collection,category,tags,ephemeral')
     if for_chat:
         fields += ',indexed_text'
     return db.execute(
@@ -271,9 +275,9 @@ def visible_documents(db, user_id, query='', *, for_chat=False, search_contents=
 
 
 def matching_passages(db, user_id, expression, book_id=None, *, include_images=False,
-                      collection='', category='', tag=''):
+                      collection='', category='', tag='', ephemeral=False):
     filters = ''
-    params = [expression, user_id]
+    params = [expression, user_id, int(ephemeral)]
     if book_id is not None:
         filters = " AND d.id=? AND d.media_type=? AND d.index_state='ready' AND d.collection='resource'"
         params.extend((book_id, EPUB_MEDIA_TYPE))
@@ -284,18 +288,18 @@ def matching_passages(db, user_id, expression, book_id=None, *, include_images=F
     params.extend(metadata_params)
     return db.execute(f'''
         SELECT d.id,d.owner_id,d.filename,d.visibility,d.media_type,d.size,d.chat_enabled,
-               d.index_state,d.indexed_text IS NOT NULL AS indexed,p.page,d.collection,d.category,d.tags,
+               d.index_state,d.indexed_text IS NOT NULL AS indexed,p.page,d.collection,d.category,d.tags,d.ephemeral,
                substr(snippet(vault_passage_search,0,'','',' … ',24),1,500) AS excerpt
           FROM vault_passage_search
           JOIN vault_passages p ON p.id=vault_passage_search.rowid
           JOIN vault_documents d ON d.id=p.document_id
-         WHERE vault_passage_search MATCH ? AND (d.owner_id=? OR d.visibility='shared'){filters}
+         WHERE vault_passage_search MATCH ? AND (d.owner_id=? OR d.visibility='shared') AND d.ephemeral=?{filters}
          ORDER BY rank, p.id
     ''', params)
 
 
-def search_documents(db, user_id, query, *, include_images=False, collection='', category='', tag=''):
-    scope = {'collection': collection, 'category': category, 'tag': tag}
+def search_documents(db, user_id, query, *, include_images=False, collection='', category='', tag='', ephemeral=False):
+    scope = {'collection': collection, 'category': category, 'tag': tag, 'ephemeral': ephemeral}
     documents = {doc['id']: dict(doc) for doc in visible_documents(db, user_id, query, **scope)}
     terms = re.findall(r'[^\W_]+', query)
     if not terms:

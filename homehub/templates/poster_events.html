@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% block content %}
 <section class="panel">
-  <h1>Poster event proposals</h1>
+  <h1>{{ 'Event proposals' if poster.ephemeral else 'Poster event proposals' }}</h1>
   <p>Source: <a href="{{ url_for('download_document', document_id=poster.id) }}">{{ poster.filename }}</a></p>
   {% if status.status in ('queued', 'running') %}
   <p role="status">{{ 'Waiting for the model.' if status.status == 'queued' else 'Reading the recognized text.' }}</p>
@@ -23,6 +23,13 @@
   {% else %}
   <p>No events with a confirmed date were found in the recognized text.</p>
   {% endif %}
-  <p><a href="{{ url_for('documents_page') }}">Back to Documents</a></p>
+  {% if poster.ephemeral %}
+  <form method="post" action="{{ url_for('delete_document', document_id=poster.id) }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <label><input type="checkbox" name="confirm" value="1" required> Discard this source and unsaved proposals</label>
+    <button>Discard source</button>
+  </form>
+  {% endif %}
+  <p><a href="{{ url_for('documents_page', temporary=1 if poster.ephemeral else None) }}">Back to Documents</a></p>
 </section>
 {% endblock %}

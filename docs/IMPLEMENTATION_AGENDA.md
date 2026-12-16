@@ -684,8 +684,8 @@ with the Chat suite:
   Start with owner-edited metadata. Any later model-generated tags should
   be proposed for review, never silently move files, change permissions, or
   upload originals.
-- **Starter cooking references:** Prefer a small text-first pack over whole
-  book bundles. Candidates are BCcampus's [Basic Kitchen and Food Service
+- **Starter cooking references:** Resources links to the three approved
+  BCcampus titles: [Basic Kitchen and Food Service
   Management](https://opentextbc.ca/basickitchenandfoodservicemanagement/)
   for recipe scaling and yield, [Understanding Ingredients for the Canadian
   Baker](https://opentextbc.ca/ingredients/) for ingredient behavior, and
@@ -695,12 +695,20 @@ with the Chat suite:
   where noted; some covers and figures have different terms. Preserve
   title, author, source, license link, and change notes for every import;
   exclude separately licensed material unless its terms are also tracked.
-  Keep the GPL application license separate from content notices. Other
-  candidates: [Wikibooks Cookbook](https://en.wikibooks.org/wiki/Cookbook:Table_of_Contents)
-  as a separate share-alike collection, and the [1910 Boston Cooking-School
-  Cook Book](https://www.gutenberg.org/ebooks/65061) as historical recipe
-  material after checking edition and distribution terms. Use current
-  Canadian food-safety guidance rather than historical preservation advice.
+  Keep the GPL application license separate from content notices. No book
+  files are bundled or auto-indexed; Wikibooks is out of scope for this
+  starter set.
+- **Ephemeral documents:** Documents has a private intake view for pasted
+  text or uploaded sources, with a camera hint on supported devices. The
+  source stays outside retained searches and general Chat. Owners may
+  request the existing reviewable event proposals from indexed text or
+  images and discard the source independently of any saved calendar event.
+  Home Hub removes temporary intake and its search data from published
+  database backups. Camera behavior needs a mobile smoke test. Mailbox
+  integration and structured recipe extraction are not part of this slice.
+  The v31 upgrade also repairs pre-merge databases with the current vault
+  schema but missing Flyers tables: merging added those tables without
+  taking a new schema version on top of the Documents branch.
 - **Meal ideas:** Enter three ingredients to find up to three saved recipes
   or passages from one explicitly selected, indexed EPUB. Prefer your own
   matching recipes, show how many ingredients matched, and use cookbook

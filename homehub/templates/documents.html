@@ -12,13 +12,15 @@
   <label>Tags (comma-separated)<input name="tags" maxlength="300" value="{{ selected_tags }}"></label>
 {% endmacro %}
 {% block content %}
-<div class="page-heading"><div><h1>{{ 'Resources' if collection == 'resource' else 'Documents' }}</h1></div></div>
+<div class="page-heading"><div><h1>{{ 'Resources' if collection == 'resource' else 'Ephemeral documents' if ephemeral else 'Documents' }}</h1></div></div>
 <section class="panel">
   <nav class="list-tabs" aria-label="Vault collections">
-    <a href="{{ url_for('documents_page', collection='document') }}"{% if collection == 'document' %} aria-current="page"{% endif %}>Documents</a>
+    <a href="{{ url_for('documents_page', collection='document') }}"{% if collection == 'document' and not ephemeral %} aria-current="page"{% endif %}>Documents</a>
+    <a href="{{ url_for('documents_page', collection='document', temporary=1) }}"{% if ephemeral %} aria-current="page"{% endif %}>Ephemeral documents</a>
     <a href="{{ url_for('documents_page', collection='resource') }}"{% if collection == 'resource' %} aria-current="page"{% endif %}>Resources</a>
   </nav>
   <form method="get">
+    {% if ephemeral %}<input type="hidden" name="temporary" value="1">{% endif %}
     <label for="document-search">Find in {{ 'Resources' if collection == 'resource' else 'Documents' }}</label>
     <input type="search" id="document-search" name="q" maxlength="80" value="{{ query }}">
     <label>Category<select name="category">
@@ -42,11 +44,13 @@
         <summary>Manage {{ doc.filename }}</summary>
         <form method="post" action="{{ url_for('update_document', document_id=doc.id) }}">
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          {% if not doc.ephemeral %}
           <label>Access <select name="visibility"><option value="private">Only me</option><option value="shared"{% if doc.visibility == 'shared' %} selected{% endif %}>Household</option></select></label>
           {{ classify(doc.collection, doc.category, doc.tags) }}
+          {% endif %}
           {% if indexing_enabled and (not is_image or image_ocr_enabled) %}
           <label><input type="checkbox" name="index" value="1"{% if doc.indexed or doc.index_state %} checked{% endif %}> Index text</label>
-          {% if doc.media_type == 'text/plain' %}
+          {% if doc.media_type == 'text/plain' and not doc.ephemeral %}
           <label><input type="checkbox" name="chat" value="1"{% if doc.chat_enabled %} checked{% endif %}> Allow Chat to read excerpts from the index</label>
           {% endif %}
           {% if doc.index_state == 'queued' %}<p>Waiting for indexing.</p>{% endif %}
@@ -58,17 +62,17 @@
           {% endif %}
           <button>Save settings</button>
         </form>
-        {% if is_image and doc.index_state == 'ready' and poster_events_enabled %}
+        {% if poster_events_enabled and ((is_image and image_ocr_enabled and doc.index_state == 'ready') or (doc.ephemeral and (doc.indexed or (doc.media_type == 'application/pdf' and doc.index_state == 'ready')))) %}
         <form method="post" action="{{ url_for('request_poster_events', document_id=doc.id) }}">
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
           <button>Suggest calendar events</button>
-          <small>Sends recognized text, not the image, to the configured Chat model. Nothing is added automatically.</small>
+          <small>Sends only extracted text to the configured Chat model. Nothing is added automatically.</small>
         </form>
         {% endif %}
         <form method="post" action="{{ url_for('delete_document', document_id=doc.id) }}">
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-          <label><input type="checkbox" name="confirm" value="1" required> Delete this document from the vault</label>
-          <button>Delete document</button>
+          <label><input type="checkbox" name="confirm" value="1" required> {{ 'Discard this temporary source' if doc.ephemeral else 'Delete this document from the vault' }}</label>
+          <button>{{ 'Discard source' if doc.ephemeral else 'Delete document' }}</button>
         </form>
       </details>
       {% endif %}
@@ -76,7 +80,42 @@
     {% else %}<li>No matching documents.</li>{% endfor %}
   </ul>
 </section>
+{% if collection == 'resource' and not query and not category and not tag %}
+<section class="panel">
+  <h2>Starter cooking references</h2>
+  <ul>
+    <li><a href="https://opentextbc.ca/basickitchenandfoodservicemanagement/">Basic Kitchen and Food Service Management</a></li>
+    <li><a href="https://opentextbc.ca/ingredients/">Understanding Ingredients for the Canadian Baker</a></li>
+    <li><a href="https://opentextbc.ca/modernpastryandplateddesserts/">Modern Pastry and Plated Dessert Techniques</a></li>
+  </ul>
+  <p>BC Cook Articulation Committee · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> except where noted. These links are not indexed; import an EPUB to search it locally.</p>
+</section>
+{% endif %}
 {% if current_user['account_kind'] == 'person' %}
+{% if ephemeral %}
+<section class="panel">
+  <h2>Capture or upload</h2>
+  <p>Temporary sources are private and excluded from Home Hub backups. Discard the original after checking your results.</p>
+  <form method="post" action="{{ url_for('upload_document') }}" enctype="multipart/form-data">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="temporary" value="1">
+    <label>Take a photo <input type="file" name="camera" accept="image/jpeg,image/png" capture="environment"></label>
+    <label>Or choose a file <input type="file" name="file" accept=".pdf,.txt,.png,.jpg,.jpeg"></label>
+    {% if indexing_enabled %}<label><input type="checkbox" name="index" value="1"> Index text{% if not image_ocr_enabled %} (not available for images){% endif %}</label>{% endif %}
+    <button>Save temporary source</button>
+  </form>
+</section>
+<section class="panel">
+  <h2>Paste email or other text</h2>
+  <form method="post" action="{{ url_for('upload_document') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="temporary" value="1">
+    {% if indexing_enabled %}<input type="hidden" name="index" value="1">{% endif %}
+    <label>Text<textarea name="pasted_text" rows="5" maxlength="16384" required></textarea></label>
+    <button>Save temporary text</button>
+  </form>
+</section>
+{% else %}
 <section class="panel">
   <h2>Upload a document</h2>
   <form method="post" action="{{ url_for('upload_document') }}" enctype="multipart/form-data">
@@ -97,5 +136,6 @@
     <button class="primary">Upload</button>
   </form>
 </section>
+{% endif %}
 {% endif %}
 {% endblock %}
