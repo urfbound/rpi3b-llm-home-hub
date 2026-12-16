@@ -66,11 +66,13 @@ SHOPPING_CATEGORIES = (
 )
 RECIPE_SERVING_MIN = limits.RECIPE_SERVING_MINIMUM
 RECIPE_SERVING_MAX = limits.RECIPE_SERVING_MAXIMUM
-FEATURE_TAB_DEFAULT_ORDER = ('weather', 'rss', 'games', 'chat', 'sticky_notes')
 FEATURE_TAB_LABELS = {
+    'lists': 'Lists', 'flyers': 'Flyers', 'recipes': 'Recipes',
+    'calendar': 'Calendar', 'documents': 'Documents',
     'weather': 'Weather', 'rss': 'RSS', 'games': 'Games',
     'chat': 'Chat', 'sticky_notes': 'Sticky Notes',
 }
+FEATURE_TAB_DEFAULT_ORDER = tuple(FEATURE_TAB_LABELS)
 VULGAR_FRACTIONS = {
     '¼': Fraction(1, 4), '½': Fraction(1, 2), '¾': Fraction(3, 4),
     '⅐': Fraction(1, 7), '⅑': Fraction(1, 9), '⅒': Fraction(1, 10),
@@ -567,10 +569,15 @@ def feature_tab_order(db):
         stored = json.loads(setting_text(db, 'feature_tab_order', '[]'))
     except (TypeError, ValueError):
         stored = []
-    if (not isinstance(stored, list) or len(stored) != len(FEATURE_TAB_DEFAULT_ORDER)
-            or set(stored) != set(FEATURE_TAB_DEFAULT_ORDER)):
+    if (not isinstance(stored, list)
+            or any(not isinstance(tab, str) or tab not in FEATURE_TAB_LABELS for tab in stored)
+            or len(stored) != len(set(stored))):
         return list(FEATURE_TAB_DEFAULT_ORDER)
-    return stored
+    # Keep existing relative preferences and fill the default slots for tabs
+    # that weren't orderable when this preference was saved.
+    seen = set(stored)
+    ordered = iter(stored)
+    return [next(ordered) if tab in seen else tab for tab in FEATURE_TAB_DEFAULT_ORDER]
 
 def household_weather(db):
     name = setting_text(db, 'weather_location_name')
@@ -1933,25 +1940,31 @@ def create_app(test_config=None):
         if user:
             db = get_db()
             feature_order = feature_tab_order(db)
-            endpoints = {
-                'weather': ('weather_page',),
-                'rss': ('rss_page', 'add_rss_feed', 'delete_rss_feed', 'move_rss_feed'),
-                'games': ('games.page',),
-                'chat': ('chat_page', 'create_chat_conversation', 'view_chat',
-                         'toggle_chat_pin', 'delete_own_chat'),
-                'sticky_notes': ('sticky_notes_page', 'create_sticky_note',
-                                 'delete_sticky_note'),
-            }
             destinations = {
+                'lists': '/lists', 'flyers': url_for('flyers_page'), 'recipes': '/recipes',
+                'calendar': '/calendar', 'documents': url_for('documents_page'),
                 'weather': url_for('weather_page'), 'rss': url_for('rss_page'),
                 'games': url_for('games.page'), 'chat': url_for('chat_page'),
                 'sticky_notes': url_for('sticky_notes_page'),
             }
+            active = {
+                'lists': request.path.startswith('/lists'),
+                'flyers': request.path.startswith('/flyers'),
+                'recipes': request.path.startswith('/recipes'),
+                'calendar': request.path.startswith(('/calendar', '/events')),
+                'documents': request.endpoint == 'documents_page',
+                'weather': request.endpoint == 'weather_page',
+                'rss': request.endpoint in ('rss_page', 'add_rss_feed', 'delete_rss_feed', 'move_rss_feed'),
+                'games': request.blueprint == 'games',
+                'chat': request.endpoint in ('chat_page', 'create_chat_conversation', 'view_chat',
+                                             'toggle_chat_pin', 'delete_own_chat'),
+                'sticky_notes': request.endpoint in ('sticky_notes_page', 'create_sticky_note',
+                                                     'delete_sticky_note'),
+            }
             feature_tabs = [
                 {'id': tab_id, 'label': FEATURE_TAB_LABELS[tab_id],
                  'href': destinations[tab_id],
-                 'active': (request.blueprint == 'games' if tab_id == 'games'
-                            else request.endpoint in endpoints[tab_id]),
+                 'active': active[tab_id],
                  'visible': tab_id != 'chat' or chat_nav_enabled}
                 for tab_id in feature_order
             ]
