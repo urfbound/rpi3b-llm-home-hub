@@ -12,8 +12,12 @@
   <p role="status">{{ 'Waiting for the model.' if status.status == 'queued' else 'Reading the recognized text.' }}</p>
   <p><a href="{{ url_for('review_poster_events', document_id=poster.id, request_id=status.id) }}">Check again</a></p>
   <script>setTimeout(() => location.reload(), 3000);</script>
-  {% elif status.status == 'failed' %}
-  <p>The model could not prepare proposals. Return to Documents to retry or add the events manually.</p>
+  {% elif status.status in ('failed', 'read_failed') %}
+  {% if status.status == 'read_failed' %}
+  <p>Text extraction failed. The model was not called.</p>
+  {% else %}
+  <p>The model could not prepare proposals. Try again or add the events manually.</p>
+  {% endif %}
   {% if intake and intake_available and poster.attempts < 3 %}
   <form method="post" action="{{ url_for('retry_intake', document_id=poster.id) }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
@@ -25,7 +29,7 @@
   <ul>
     {% for event in status.result.proposals %}
     <li>
-      <strong>{{ event.title }}</strong> · {{ event.event_date }}{% if event.start_time %} · {{ event.start_time }}{% if event.end_time %}–{{ event.end_time }}{% endif %}{% endif %}
+      <strong>{{ event.title }}</strong> · {{ event.event_date or 'Year needed' }}{% if event.start_time %} · {{ event.start_time }}{% if event.end_time %}–{{ event.end_time }}{% endif %}{% endif %}
       <p>{{ event.evidence }}</p>
       {% if intake %}
         {% if loop.index0 in applied %}<span>Saved</span>
@@ -37,7 +41,13 @@
     {% endfor %}
   </ul>
   {% else %}
-  {% if intake %}<p>No supported draft could be verified from this source. Open the original to enter it manually.</p>
+  {% if intake %}
+  {% if status.status == 'no_text' %}<p>No readable text was found. The model was not called.</p>
+  {% elif status.status == 'ocr_off' %}<p>Image text recognition is off. The model was not called.</p>
+  {% elif status.status == 'no_draft' %}<p>The model returned no supported suggestions.</p>
+  {% elif poster.attempts == 0 %}<p>Automatic analysis did not run for this upload.</p>
+  {% else %}<p>No proposals were saved. This earlier review did not record whether any text was read or sent to the model.</p>{% endif %}
+  <p>Open the original to enter it manually.</p>
   <p><a href="/recipes">Recipes</a> · <a href="{{ url_for('flyers_page') }}">Flyers</a></p>
   {% else %}<p>No events with a confirmed date were found in the recognized text.</p>{% endif %}
   {% endif %}

@@ -77,6 +77,88 @@ def candidate(**changes):
     }
 
 
+def test_wizard_suggests_yearless_calendar_events_without_guessing_or_saving(app, monkeypatch):
+    app.config.update(POSTER_EVENTS_ENABLED=True, IMAGE_OCR_ENABLED=True)
+    source = ('Christmas Eve December 24th at 7 PM\nWorship Meeting Sunday, January 10th at 11:15 AM\n'
+              'Science Fair on March 15, 2027 at 6 PM')
+    monkeypatch.setattr(document_vault, 'extract_document', lambda *args, **kwargs:
+                        ([(None, source)], 'ready'))
+    app.config['CHAT_COMPLETION'] = lambda *_: json.dumps({'kind': 'calendar', 'events': [
+        candidate(title='Christmas Eve', date='12-24', start_time='19:00', evidence=source.splitlines()[0]),
+        candidate(title='Worship Meeting', date='2026-01-10', start_time='11:15', evidence=source.splitlines()[1]),
+        candidate(title='Invented date', date='12-25', evidence=source.splitlines()[0]),
+        candidate(title='Invented quote', date='01-10', evidence='January 10th at noon'),
+        candidate(date='2028-03-15'),
+    ]})
+    alice = sign_in(app, 'alice', 'alice chat password')
+    bob = sign_in(app, 'bob', 'bob chat password')
+    upload = alice.post('/wizard/upload', data={
+        '_csrf': csrf(alice), 'temporary': '1', 'wizard': 'wizard', 'file': (BytesIO(png()), 'newsletter.png'),
+    })
+    assert upload.status_code == HTTPStatus.FOUND
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    review = alice.get(upload.location).data
+    assert b'Christmas Eve' in review and b'Worship Meeting' in review and b'Year needed' in review
+    assert b'2026-01-10' not in review and b'Invented' not in review and b'Science Fair' not in review
+    document_id = upload.location.rsplit('/', 1)[1]
+    editor_url = f'/events/new?intake={document_id}&candidate=1'
+    assert bob.get(editor_url).status_code == HTTPStatus.NOT_FOUND
+    editor = alice.get(editor_url).data
+    assert b'name="event_date" value=""' in editor and b'Worship Meeting Sunday, January 10th' in editor
+    token = re.search(rb'name="intake_draft" value="([^"]+)"', editor)[1].decode()
+    form = {'_csrf': csrf(alice), 'intake_draft': token, 'title': 'Worship Meeting',
+            'event_date': '', 'start_time': '11:15', 'visibility': 'private'}
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT COUNT(*) FROM events').fetchone() == (0,)
+    assert alice.post('/events', data=form).status_code == HTTPStatus.BAD_REQUEST
+    assert alice.post('/events', data={**form, 'event_date': '2027-01-10'}).status_code == HTTPStatus.FOUND
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT event_date,visibility FROM events').fetchall() == [('2027-01-10', 'private')]
+
+
+@pytest.mark.parametrize(('extraction', 'completion', 'status'), [
+    (None, None, b'Image text recognition is off. The model was not called.'),
+    ('no_text', None, b'No readable text was found. The model was not called.'),
+    ('failed', None, b'Text extraction failed. The model was not called.'),
+    ('ready', {'kind': 'unknown'}, b'The model returned no supported suggestions.'),
+])
+def test_wizard_review_explains_how_far_analysis_got(app, monkeypatch, extraction, completion, status):
+    app.config.update(POSTER_EVENTS_ENABLED=True, IMAGE_OCR_ENABLED=extraction is not None)
+    extraction_calls = []
+
+    def extract(*args, **kwargs):
+        extraction_calls.append(args)
+        return ([(None, POSTER)] if extraction == 'ready' else [], extraction)
+
+    monkeypatch.setattr(document_vault, 'extract_document', extract)
+    calls = []
+
+    def complete(model, messages):
+        calls.append(messages)
+        return json.dumps(completion)
+
+    app.config['CHAT_COMPLETION'] = complete
+    alice = sign_in(app, 'alice', 'alice chat password')
+    upload = alice.post('/wizard/upload', data={
+        '_csrf': csrf(alice), 'temporary': '1', 'wizard': 'wizard', 'file': (BytesIO(png()), 'poster.png'),
+    })
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    assert len(extraction_calls) == int(extraction is not None)
+    assert len(calls) == int(completion is not None)
+    assert status in alice.get(upload.location).data
+
+
+def test_wizard_review_reports_when_analysis_never_ran(app):
+    app.config['POSTER_EVENTS_ENABLED'] = False
+    alice = sign_in(app, 'alice', 'alice chat password')
+    upload = alice.post('/wizard/upload', data={
+        '_csrf': csrf(alice), 'temporary': '1', 'wizard': 'wizard', 'pasted_text': POSTER,
+    })
+    queue = alice.get(upload.location).data
+    review_url = re.search(rb'href="(/documents/intake/\d+)"', queue)[1].decode()
+    assert b'Automatic analysis did not run for this upload.' in alice.get(review_url).data
+
+
 def test_temporary_text_opens_a_durable_owner_only_review(app):
     app.config['POSTER_EVENTS_ENABLED'] = True
     app.config['CHAT_COMPLETION'] = lambda model, messages: json.dumps([candidate()])

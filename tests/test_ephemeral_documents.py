@@ -6,6 +6,19 @@ import sqlite3
 
 from homehub.backups import create_backup
 from test_chat_requests import app, csrf, sign_in
+
+
+def test_wizard_rejects_stale_photo_form_with_recovery_link(app):
+    alice = sign_in(app, 'alice', 'alice chat password')
+    response = alice.post('/wizard/upload', data={
+        '_csrf': 'stale-token', 'temporary': '1', 'camera': (BytesIO(b'image'), 'photo.png'),
+    })
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert b'No upload was saved' in response.data
+    assert b'href="/wizard"' in response.data
+    assert response.headers['Cache-Control'] == 'no-store'
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT COUNT(*) FROM vault_documents').fetchone() == (0,)
 from test_document_vault import doc_id, upload
 from test_image_vault import png
 

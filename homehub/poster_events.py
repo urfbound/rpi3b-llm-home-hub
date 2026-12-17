@@ -40,23 +40,25 @@ def messages(source):
     ]
 
 
-def date_in_evidence(value, evidence):
+def date_in_evidence(value, evidence, *, without_year=False):
+    # Leap year only for validating a month/day pair; never used as an event date.
+    iso_value = f'2000-{value}' if without_year else value
     try:
-        day = date.fromisoformat(value)
+        day = date.fromisoformat(iso_value)
     except ValueError:
         return False
-    if day.isoformat() != value:
+    if day.isoformat() != iso_value:
         return False
     month = MONTHS[day.month - 1]
     month_text = rf'(?:{month}|{month[:3]}\.?)'
     day_text = rf'{day.day:02d}(?:st|nd|rd|th)?' if day.day >= 10 else rf'0?{day.day}(?:st|nd|rd|th)?'
-    return bool(re.search(
-        rf'(?<!\w)(?:{value}|{month_text}\s+{day_text},?\s+{day.year:04d}|'
-        rf'{day_text}\s+{month_text},?\s+{day.year:04d})(?!\w)', evidence, re.IGNORECASE,
-    ))
+    month_day = rf'(?:{month_text}\s+{day_text}|{day_text}\s+{month_text})'
+    pattern = (rf'{month_day}(?!\w|\.?,?\s+\d{{4}}\b)' if without_year else
+               rf'(?:{value}|{month_day},?\s+{day.year:04d})(?!\w)')
+    return bool(re.search(rf'(?<!\w){pattern}', evidence, re.IGNORECASE))
 
 
-def candidates(response, source):
+def candidates(response, source, *, allow_yearless=False):
     if not isinstance(response, str) or len(response) > 12000:
         raise ChatProviderError('The model did not return valid calendar proposals.')
     fenced = re.fullmatch(r'```(?:json)?\s*(.*?)\s*```', response.strip(), re.DOTALL)
@@ -72,6 +74,12 @@ def candidates(response, source):
         if not isinstance(row, dict) or row.keys() != fields or not all(isinstance(value, str) for value in row.values()):
             continue
         evidence = ' '.join(row['evidence'].split())
-        if not 1 <= len(evidence) <= 240 or evidence not in source or not date_in_evidence(row['date'], evidence):
+        if not 1 <= len(evidence) <= 240 or evidence not in source:
             continue
-        yield row, evidence
+        value = row['date']
+        if date_in_evidence(value, evidence):
+            yield row, evidence
+        elif (allow_yearless and re.fullmatch(r'(?:[0-9]{4}-)?[0-9]{2}-[0-9]{2}', value)
+                and date_in_evidence(value[-5:], evidence, without_year=True)):
+            # Some models fill in a year even when asked not to. Don't copy it into the draft.
+            yield {**row, 'date': ''}, evidence

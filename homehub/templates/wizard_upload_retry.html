@@ -1,0 +1,11 @@
+{% extends 'base.html' %}
+{% block page_title %}Retry Wizard upload · {% endblock %}
+{% block content %}
+<section class="panel">
+  <h1>Start the upload again</h1>
+  <p>No upload was saved. {% if current_user %}This form no longer matches your session.
+    {% else %}Your session is no longer active. Sign in again to continue.{% endif %}</p>
+  <p>Reopen Wizard and select your photos or file again.</p>
+  <p><a href="{{ url_for('wizard') }}">Reopen Wizard</a></p>
+</section>
+{% endblock %}

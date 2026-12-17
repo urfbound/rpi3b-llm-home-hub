@@ -1107,15 +1107,16 @@ def process_calendar_year(db, directory, year, *, archive):
         db.execute('DELETE FROM calendar_archive_failures WHERE year=?', (year,))
     return True
 
-def event_form_values(form):
+def event_form_values(form, *, allow_missing_date=False):
     title = form.get('title', '').strip()
     event_date = form.get('event_date', '').strip()
     description = form.get('description', '').strip()
-    try:
-        if date.fromisoformat(event_date).isoformat() != event_date:
-            raise ValueError
-    except ValueError:
-        raise FormError('event_date', 'Enter a valid event date.')
+    if event_date or not allow_missing_date:
+        try:
+            if date.fromisoformat(event_date).isoformat() != event_date:
+                raise ValueError
+        except ValueError:
+            raise FormError('event_date', 'Enter a valid event date.')
     if not title or len(title) > limits.EVENT_TITLE_MAXIMUM:
         raise FormError('title', f'Enter an event title of up to {limits.EVENT_TITLE_MAXIMUM} characters.')
     if len(description) > limits.EVENT_DESCRIPTION_MAXIMUM:
@@ -1570,17 +1571,17 @@ def create_app(test_config=None):
         completion = app.config.get('CHAT_COMPLETION') or provider.complete
         return completion(job['model'], messages)
 
-    def calendar_drafts(job, source, response=None):
+    def calendar_drafts(job, source, response=None, *, allow_yearless=False):
         if response is None:
             response = intake_completion(job, poster_events.messages(source), poster_events.EVENT_SCHEMA)
         proposals = []
-        for candidate, evidence in poster_events.candidates(response, source):
+        for candidate, evidence in poster_events.candidates(response, source, allow_yearless=allow_yearless):
             if candidate['end_time'] and not candidate['start_time']:
                 continue
             form = {**candidate, 'event_date': candidate['date'],
                     'all_day': '1' if not candidate['start_time'] else '0'}
             try:
-                event = event_form_values(form)
+                event = event_form_values(form, allow_missing_date=allow_yearless)
             except BadRequest:
                 continue
             event['evidence'] = evidence
@@ -1613,6 +1614,7 @@ def create_app(test_config=None):
                     source = bytes(row['content']).decode('utf-8-sig')
                 elif media_type == 'application/pdf' or (
                         media_type.startswith('image/') and app.config['IMAGE_OCR_ENABLED']):
+                    state = 'read_failed'
                     fragments = []
                     for photo in (row, *extra):
                         pages, extraction = document_vault.extract_document(
@@ -1635,6 +1637,7 @@ def create_app(test_config=None):
                     if not allowed or not poster_enabled(db):
                         return
                 if source.strip():
+                    state = 'failed'
                     hint = row['route_hint']
                     messages = intake_routing.messages(source)
                     if hint != 'auto':
@@ -1645,10 +1648,14 @@ def create_app(test_config=None):
                     if hint not in ('auto', kind):
                         kind = 'manual'
                     if kind == 'calendar' and isinstance(data, list):
-                        proposals = calendar_drafts(job, intake_routing.normalized(source), json.dumps(data))
+                        proposals = calendar_drafts(job, intake_routing.normalized(source), json.dumps(data),
+                                                    allow_yearless=True)
                     elif kind in ('recipe', 'flyer'):
                         proposals = [{'kind': kind, 'draft': data}]
-                state = 'ready' if proposals else 'manual'
+                    state = 'ready' if proposals else 'no_draft'
+                else:
+                    state = ('ocr_off' if media_type.startswith('image/') and not app.config['IMAGE_OCR_ENABLED']
+                             else 'no_text')
         except ChatProviderError:
             pass
         with background_database(epoch) as db:
@@ -2158,6 +2165,10 @@ def create_app(test_config=None):
             token = session.get('csrf_token')
             supplied = request.form.get('_csrf', '') or request.headers.get('X-CSRF-Token', '')
             if not token or not secrets.compare_digest(token, supplied):
+                if request.endpoint == 'wizard_upload':
+                    response = make_response(render_template('wizard_upload_retry.html'), HTTPStatus.BAD_REQUEST)
+                    response.headers['Cache-Control'] = 'no-store'
+                    return response
                 abort(HTTPStatus.BAD_REQUEST, description='Invalid CSRF token')
 
     @app.template_filter('friendly_date')
@@ -3935,11 +3946,11 @@ def create_app(test_config=None):
     def retry_intake(document_id):
         db = get_db()
         row = intake_review_row(db, document_id)
-        if not poster_enabled(db) or row['state'] != 'failed' or row['attempts'] >= 3:
+        if not poster_enabled(db) or row['state'] not in ('failed', 'read_failed') or row['attempts'] >= 3:
             abort(HTTPStatus.CONFLICT)
         with db:
             db.execute("""UPDATE temporary_intake SET state='queued'
-                        WHERE document_id=? AND revision=? AND state='failed' AND attempts<3""",
+                        WHERE document_id=? AND revision=? AND state IN ('failed','read_failed') AND attempts<3""",
                        (document_id, row['revision']))
         with maintenance:
             enqueue_intake(db, request_state['restore_epoch'])
