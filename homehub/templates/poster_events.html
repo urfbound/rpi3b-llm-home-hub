@@ -4,12 +4,21 @@
 <section class="panel">
   <h1>{{ 'Event proposals' if poster.ephemeral else 'Poster event proposals' }}</h1>
   <p>Source: <a href="{{ url_for('download_document', document_id=poster.id) }}">{{ poster.filename }}</a></p>
-  {% if status.status in ('queued', 'running') %}
+  {% if intake and status.status == 'queued' %}
+  <p role="status">{{ 'Waiting for analysis. You can leave and return from the review inbox.' if intake_available else 'Automatic analysis is unavailable. You can add an event manually.' }}</p>
+  {% if intake_available %}<script>setTimeout(() => location.reload(), 5000);</script>{% endif %}
+  {% elif status.status in ('queued', 'running') %}
   <p role="status">{{ 'Waiting for the model.' if status.status == 'queued' else 'Reading the recognized text.' }}</p>
   <p><a href="{{ url_for('review_poster_events', document_id=poster.id, request_id=status.id) }}">Check again</a></p>
   <script>setTimeout(() => location.reload(), 3000);</script>
   {% elif status.status == 'failed' %}
   <p>The model could not prepare proposals. Return to Documents to retry or add the events manually.</p>
+  {% if intake and intake_available and poster.attempts < 3 %}
+  <form method="post" action="{{ url_for('retry_intake', document_id=poster.id) }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <button>Retry analysis</button>
+  </form>
+  {% endif %}
   {% elif status.result.proposals %}
   <p>Check each proposal against the poster. Open an event in the editor to change or save it.</p>
   <ul>
@@ -17,13 +26,19 @@
     <li>
       <strong>{{ event.title }}</strong> · {{ event.event_date }}{% if event.start_time %} · {{ event.start_time }}{% if event.end_time %}–{{ event.end_time }}{% endif %}{% endif %}
       <p>{{ event.evidence }}</p>
+      {% if intake %}
+        {% if loop.index0 in applied %}<span>Saved</span>
+        {% else %}<a href="{{ url_for('new_event', intake=poster.id, candidate=loop.index0) }}">Review in Calendar</a>{% endif %}
+      {% else %}
       <a href="{{ url_for('new_event', poster=poster.id, request_id=status.id, candidate=loop.index0) }}">Review in Calendar</a>
+      {% endif %}
     </li>
     {% endfor %}
   </ul>
   {% else %}
   <p>No events with a confirmed date were found in the recognized text.</p>
   {% endif %}
+  {% if intake %}<p><a href="{{ url_for('new_event') }}">Add an event manually</a></p>{% endif %}
   {% if poster.ephemeral %}
   <form method="post" action="{{ url_for('delete_document', document_id=poster.id) }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">

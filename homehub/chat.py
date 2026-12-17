@@ -352,7 +352,9 @@ class ChatRequestQueue:
                     raise ChatAlreadyPending(latest['id'])
             if self._digest is not None:
                 max_waiting = min(max_waiting, 1)
-            if len(self._pending) >= max_waiting:
+            background = bool(job.get('background'))
+            waiting = sum(bool(item.get('background')) == background for item in self._pending)
+            if waiting >= (1 if background else max_waiting):
                 raise ChatQueueFull
             self._sequence += 1
             queued = dict(job, status='queued', sequence=self._sequence, error='')
@@ -390,7 +392,8 @@ class ChatRequestQueue:
             return None
 
     def _ordered_pending(self):
-        return sorted(self._pending, key=lambda job: (not job['is_admin'], job['sequence']))
+        return sorted(self._pending, key=lambda job: (
+            bool(job.get('background')), not job['is_admin'], job['sequence']))
 
     def _run(self):
         while True:

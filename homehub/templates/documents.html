@@ -14,6 +14,26 @@
 {% endmacro %}
 {% block content %}
 <div class="page-heading"><div><h1>{{ 'Resources' if collection == 'resource' else 'Ephemeral documents' if ephemeral else 'Documents' }}</h1></div></div>
+{% if ephemeral and intake_rows %}
+<section class="panel" aria-labelledby="intake-inbox">
+  <h2 id="intake-inbox">Review inbox</h2>
+  <ul>
+    {% for intake in intake_rows %}
+    <li><a href="{{ url_for('review_intake', document_id=intake.id) }}">{{ intake.filename }}</a>
+      · {{ {'queued': 'Awaiting analysis', 'ready': 'Ready to review', 'manual': 'Needs manual review', 'failed': 'Analysis failed'}[intake.state] }}
+      {% if intake.state != 'queued' and not intake.seen %}<strong>New</strong>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% if current_user['account_kind'] == 'person' %}
+  <form method="post" action="{{ url_for('intake_notices') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <label class="radio-line"><input type="checkbox" name="enabled" value="1"{% if not intake_muted %} checked{% endif %}> Show document review notices</label>
+    <button>Save notification preference</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
 <section class="panel">
   <nav class="list-tabs" aria-label="Vault collections">
     <a href="{{ url_for('documents_page', collection='document') }}"{% if collection == 'document' and not ephemeral %} aria-current="page"{% endif %}>Documents</a>
@@ -63,7 +83,7 @@
           {% endif %}
           <button>Save settings</button>
         </form>
-        {% if poster_events_enabled and ((is_image and image_ocr_enabled and doc.index_state == 'ready') or (doc.ephemeral and (doc.indexed or (doc.media_type == 'application/pdf' and doc.index_state == 'ready')))) %}
+        {% if poster_events_enabled and doc.id not in (intake_rows|map(attribute='id')|list) and ((is_image and image_ocr_enabled and doc.index_state == 'ready') or (doc.ephemeral and (doc.indexed or (doc.media_type == 'application/pdf' and doc.index_state == 'ready')))) %}
         <form method="post" action="{{ url_for('request_poster_events', document_id=doc.id) }}">
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
           <button>Suggest calendar events</button>
@@ -97,12 +117,17 @@
 <section class="panel">
   <h2>Capture or upload</h2>
   <p>Temporary sources are private and excluded from Home Hub backups. Discard the original after checking your results.</p>
+  {% if poster_events_enabled %}
+  <p>Home Hub sends extracted text, not images, to the configured model to look for calendar events. Nothing is added until you review and save. Automatically analyzed sources expire after 24 hours.</p>
+  {% else %}
+  <p>Automatic analysis is off. You can still save a source to review manually.</p>
+  {% endif %}
   <form method="post" action="{{ url_for('upload_document') }}" enctype="multipart/form-data">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <input type="hidden" name="temporary" value="1">
     <label>Take a photo <input type="file" name="camera" accept="image/jpeg,image/png" capture="environment"></label>
     <label>Or choose a file <input type="file" name="file" accept=".pdf,.txt,.png,.jpg,.jpeg"></label>
-    {% if indexing_enabled %}<label><input type="checkbox" name="index" value="1"> Index text{% if not image_ocr_enabled %} (not available for images){% endif %}</label>{% endif %}
+    {% if indexing_enabled and not poster_events_enabled %}<label><input type="checkbox" name="index" value="1"> Index text{% if not image_ocr_enabled %} (not available for images){% endif %}</label>{% endif %}
     <button>Save temporary source</button>
   </form>
 </section>

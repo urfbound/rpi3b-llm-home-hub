@@ -1,10 +1,12 @@
 from http import HTTPStatus
 import json
+import re
 import sqlite3
 from subprocess import CompletedProcess
 from threading import Event
 
 from homehub import document_vault
+from homehub.app import create_app
 from test_chat_requests import app, csrf, sign_in, submit
 from test_document_vault import doc_id, index_next_pdf, upload
 from test_image_vault import png
@@ -29,6 +31,68 @@ def candidate(**changes):
         'description': '', 'evidence': 'Science Fair on March 15, 2027 at 6 PM',
         **changes,
     }
+
+
+def test_temporary_text_opens_a_durable_owner_only_review(app):
+    app.config['POSTER_EVENTS_ENABLED'] = True
+    app.config['CHAT_COMPLETION'] = lambda model, messages: json.dumps([candidate()])
+    alice = sign_in(app, 'alice', 'alice chat password')
+    bob = sign_in(app, 'bob', 'bob chat password')
+    response = alice.post('/documents/upload', data={
+        '_csrf': csrf(alice), 'temporary': '1', 'pasted_text': POSTER,
+    })
+    assert response.status_code == HTTPStatus.FOUND
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    assert '/intake/' in response.location
+    assert bob.get(response.location).status_code == HTTPStatus.NOT_FOUND
+    assert b'Document review ready' in alice.get('/documents').data
+    assert b'Document review ready' not in bob.get('/documents').data
+    assert alice.post('/documents/intake/notices', data={'_csrf': csrf(alice)}).status_code == HTTPStatus.FOUND
+    inbox = alice.get('/documents?temporary=1').data
+    assert b'Document review ready' not in inbox
+    assert b'Ready to review' in inbox
+    assert b'Science Fair' in alice.get(response.location).data
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT COUNT(*) FROM events').fetchone() == (0,)
+        assert db.execute("SELECT state FROM temporary_intake").fetchone() == ('ready',)
+    document_id = response.location.rsplit('/', 1)[1]
+    editor = alice.get(f'/events/new?intake={document_id}&candidate=0')
+    draft = re.search(rb'name="intake_draft" value="([^"]+)"', editor.data)[1].decode()
+    form = {'intake_draft': draft, 'title': 'Science Fair', 'event_date': '2027-03-15',
+            'visibility': 'private', 'start_time': '18:00'}
+    assert bob.post('/events', data={**form, '_csrf': csrf(bob)}).status_code == HTTPStatus.NOT_FOUND
+    assert alice.post('/events', data={**form, '_csrf': csrf(alice)}).status_code == HTTPStatus.FOUND
+    assert alice.post('/events', data={**form, '_csrf': csrf(alice)}).status_code == HTTPStatus.CONFLICT
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.execute("UPDATE temporary_intake SET expires_at='2000-01-01 00:00:00'")
+    app.extensions['homehub_intake_tick']()
+    assert alice.get(response.location).status_code == HTTPStatus.NOT_FOUND
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT COUNT(*) FROM events').fetchone() == (1,)
+        assert db.execute('SELECT COUNT(*) FROM temporary_intake').fetchone() == (0,)
+
+
+def test_queued_camera_intake_recovers_after_restart_without_sending_the_image(app, monkeypatch):
+    app.config.update(POSTER_EVENTS_ENABLED=True, IMAGE_OCR_ENABLED=True)
+    alice = sign_in(app, 'alice', 'alice chat password')
+    monkeypatch.setattr(app.extensions['homehub_chat_queue'], 'enqueue', lambda *args, **kwargs: None)
+    upload_response = upload(alice, 'photo.png', png(), temporary='1')
+    assert upload_response.status_code == HTTPStatus.FOUND
+    assert b'Waiting for analysis' in alice.get(upload_response.location).data
+    monkeypatch.setattr(document_vault, 'extract_document', lambda *args, **kwargs:
+                        ([(None, POSTER)], 'ready'))
+    calls = []
+
+    def complete(model, messages):
+        calls.append(json.loads(messages[-1]['content']))
+        return json.dumps([candidate()])
+
+    restarted = create_app({**app.config, 'CHAT_COMPLETION': complete})
+    restarted.extensions['homehub_intake_tick']()
+    assert restarted.extensions['homehub_chat_queue'].wait_idle(5)
+    alice = sign_in(restarted, 'alice', 'alice chat password')
+    assert b'Science Fair' in alice.get(upload_response.location).data
+    assert calls == [{'poster_text': POSTER}]
 
 
 def test_poster_proposals_use_only_ocr_then_open_a_private_unsaved_event(app, monkeypatch):

@@ -78,14 +78,13 @@ def test_resources_lists_only_the_approved_starter_sources(app):
 def test_pasted_text_can_propose_dates_and_discard_keeps_saved_event(app):
     alice = sign_in(app, 'alice', 'alice chat password')
     app.config['POSTER_EVENTS_ENABLED'] = True
-    assert paste(alice, 'Science Fair on March 15, 2027.').status_code == HTTPStatus.FOUND
-    identity = doc_id(alice, '/documents?temporary=1')
     app.config['CHAT_COMPLETION'] = lambda model, messages: json.dumps([{
         'title': 'Science Fair', 'date': '2027-03-15', 'start_time': '', 'end_time': '',
         'description': '', 'evidence': 'Science Fair on March 15, 2027',
     }])
-    response = alice.post(f'/documents/{identity}/poster-events', data={'_csrf': csrf(alice)})
+    response = paste(alice, 'Science Fair on March 15, 2027.')
     assert response.status_code == HTTPStatus.FOUND
+    identity = doc_id(alice, '/documents?temporary=1')
     assert app.extensions['homehub_chat_queue'].wait_idle(5)
     assert b'Science Fair' in alice.get(response.location).data
     assert alice.post('/events', data={'_csrf': csrf(alice), 'title': 'Science Fair',

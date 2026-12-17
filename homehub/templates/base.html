@@ -44,6 +44,7 @@
       {% endif %}
     </div>
     {% if current_user %}
+    {% if intake_unread %}<a href="{{ url_for('documents_page', temporary=1) }}">Document review ready</a>{% endif %}
     {% set visible_tabs = feature_tabs|selectattr('visible')|list %}
     <div class="compact-navigation">
       <nav class="quick-navigation" aria-label="Quick navigation">
