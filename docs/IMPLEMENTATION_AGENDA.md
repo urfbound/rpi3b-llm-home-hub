@@ -776,6 +776,46 @@ with the Chat suite:
   raster or text to an inference node. Disabling image OCR pauses queued
   image jobs and hides their text results without deleting originals;
   the PDF OCR setting is independent. Native LXC smoke testing is pending.
+- **Automatic ephemeral intake (pilot implemented locally):** When
+  poster proposals and Chat are enabled, saving a new private temporary
+  source schedules analysis without requiring the search index.
+  Drafts and unread notices survive restarts and expire with the source
+  after 24 hours. The owner can mute notices, reopen the inbox, or review
+  and save a draft once in its destination. Verify the camera/OCR and
+  notification paths on the LXC. Recipe drafts copy ingredients and method
+  from the source and require the owner to enter servings before saving.
+  Flyer drafts preserve complete printed offer lines; the owner selects a
+  tracked store and enters the URL and dates, then uses the normal import
+  review. Unknown, mixed, and unsupported layouts stay in manual review.
+  **Target flow:** Saving a temporary source should
+  immediately queue analysis and show its status; it should not require the
+  user to enable indexing, run a worker manually, or choose a proposal tool.
+  In the request, save the private source and durable job together, then
+  return without waiting for OCR or inference. Extract bounded text locally
+  (pasted text, PDF text layer, opt-in OCR), then use the shared inference
+  worker for a tool-free, structured classification and draft. Keep waiting
+  intake below interactive Chat and bound queue size, retry count, and source
+  lifetime. Show a retry or manual-entry path if a capability is disabled or
+  a source cannot be read. Do not opt users into sending raw images.
+  - Start with calendar events: reuse the evidence checks and prefilled
+    editor. Then add recipes using the normal recipe draft and validators,
+    and flyers using the existing import review. Ask the owner to choose a
+    store when it is ambiguous; do not guess prices, units, or edition dates.
+    Unknown or mixed documents can ask the owner to choose a route or discard.
+  - During the pilot, require review for every write. Show the draft inline
+    when ready and add a durable, owner-only in-app review inbox with an
+    unread badge for users who navigate away. Default readiness notices on
+    with a per-user opt-out; turning notices off must not approve anything
+    or hide drafts from the intake status page. No email or browser push
+    in the first slice.
+  - Recheck ownership, source revision, destination access, and current
+    field validation on approval. Apply at most once, including retries or
+    double submissions. Expire or discard the source, OCR, and pending drafts
+    together and exclude them from backups and general Chat; approved records
+    follow their destination's normal retention. Consider explicit per-route
+    auto-apply opt-in only after pilot results establish reliable evidence,
+    validation, and duplicate detection. A model confidence score alone
+    is not enough; ambiguous, shared, or replacement writes require review.
 - **Poster calendar proposals:** Enable with `HOMEHUB_POSTER_EVENTS=1` on
   an installation with local image OCR and Chat enabled. The image owner
   may send a bounded OCR excerpt (not the image) to the configured model

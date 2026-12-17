@@ -1,0 +1,58 @@
+{% extends 'base.html' %}
+{% block page_title %}Document review · {% endblock %}
+{% block content %}
+<section class="panel">
+  <h1>{{ 'Review recipe' if kind == 'recipe' else 'Review flyer' }}</h1>
+  <p><a href="{{ url_for('download_document', document_id=poster.id) }}">Open source: {{ poster.filename }}</a></p>
+  {% if saved %}
+  <p>This draft was saved.</p>
+  {% elif kind == 'recipe' %}
+  <p>Check the extracted recipe against the source. Fill in the serving count and adjust ingredients or steps before saving.</p>
+  <form method="post" action="{{ url_for('add_recipe') }}" data-unsaved-form>
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="intake_draft" value="{{ token }}">
+    <input type="hidden" name="visibility" value="private">
+    <label>Name<input name="title" value="{{ draft.title }}" maxlength="{{ limits.RECIPE_TITLE_MAXIMUM }}" required></label>
+    <label>Description<input name="description" maxlength="{{ limits.RECIPE_DESCRIPTION_MAXIMUM }}"></label>
+    <label>Servings<input type="number" name="default_servings" min="{{ limits.RECIPE_SERVING_MINIMUM }}" max="{{ limits.RECIPE_SERVING_MAXIMUM }}" required></label>
+    {% set ingredients = draft.ingredients %}
+    <fieldset><legend>Ingredients</legend>
+      {% for ingredient in ingredients %}
+      <label>Ingredient {{ loop.index }}<input name="ingredient_name" value="{{ ingredient.name }}" maxlength="{{ limits.RECIPE_INGREDIENT_NAME_MAXIMUM }}" required></label>
+      <label>Quantity<input name="ingredient_quantity" value="{{ ingredient.quantity }}" maxlength="{{ limits.RECIPE_INGREDIENT_QUANTITY_MAXIMUM }}"></label>
+      <label>Unit<input name="ingredient_unit" value="{{ ingredient.unit }}" maxlength="{{ limits.RECIPE_INGREDIENT_UNIT_MAXIMUM }}"></label>
+      <label>Note<input name="ingredient_note" value="{{ ingredient.note }}" maxlength="{{ limits.RECIPE_INGREDIENT_NOTE_MAXIMUM }}"></label>
+      {% endfor %}
+    </fieldset>
+    <fieldset><legend>Method</legend>
+      {% for step in draft.steps %}
+      <label>Step {{ loop.index }}<textarea name="step" maxlength="{{ limits.RECIPE_STEP_TEXT_MAXIMUM }}" required>{{ step }}</textarea></label>
+      {% endfor %}
+    </fieldset>
+    <button class="primary">Save private recipe</button>
+  </form>
+  {% else %}
+  <p>Choose the tracked store and enter the source URL and dates from the edition. Only offers that matched a complete source line were copied; check for missing rows and restrictions.</p>
+  {% if not stores %}<p><a href="{{ url_for('flyers_page') }}">Add a tracked store in Flyers</a> before continuing.</p>{% endif %}
+  <form method="post" action="{{ url_for('flyer_import') }}" data-unsaved-form>
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="intake_draft" value="{{ token }}">
+    <label>Store<select name="store_id" required>
+      <option value="">Choose a tracked store</option>
+      {% for store in stores %}<option value="{{ store.id }}">{{ store.name }}</option>{% endfor %}
+    </select></label>
+    <label>Source URL<input type="url" name="source" required></label>
+    <label>Starts<input type="date" name="valid_from" required></label>
+    <label>Ends<input type="date" name="valid_to" required></label>
+    <label>Offers (product, tab, price, optional tab and conditions)<textarea name="rows" rows="8" required>{{ draft }}</textarea></label>
+    <button class="primary"{% if not stores %} disabled{% endif %}>Review flyer import</button>
+  </form>
+  {% endif %}
+  <p><a href="{{ url_for('documents_page', temporary=1) }}">Back to review inbox</a></p>
+  <form method="post" action="{{ url_for('delete_document', document_id=poster.id) }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <label><input type="checkbox" name="confirm" value="1" required> Discard source and draft</label>
+    <button>Discard source</button>
+  </form>
+</section>
+{% endblock %}

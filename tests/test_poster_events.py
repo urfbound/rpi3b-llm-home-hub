@@ -1,10 +1,13 @@
+from datetime import date
 from http import HTTPStatus
 import json
+import re
 import sqlite3
 from subprocess import CompletedProcess
 from threading import Event
 
-from homehub import document_vault
+from homehub import document_vault, intake_routing
+from homehub.app import create_app
 from test_chat_requests import app, csrf, sign_in, submit
 from test_document_vault import doc_id, index_next_pdf, upload
 from test_image_vault import png
@@ -29,6 +32,136 @@ def candidate(**changes):
         'description': '', 'evidence': 'Science Fair on March 15, 2027 at 6 PM',
         **changes,
     }
+
+
+def test_temporary_text_opens_a_durable_owner_only_review(app):
+    app.config['POSTER_EVENTS_ENABLED'] = True
+    app.config['CHAT_COMPLETION'] = lambda model, messages: json.dumps([candidate()])
+    alice = sign_in(app, 'alice', 'alice chat password')
+    bob = sign_in(app, 'bob', 'bob chat password')
+    response = alice.post('/documents/upload', data={
+        '_csrf': csrf(alice), 'temporary': '1', 'pasted_text': POSTER,
+    })
+    assert response.status_code == HTTPStatus.FOUND
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    assert '/intake/' in response.location
+    assert bob.get(response.location).status_code == HTTPStatus.NOT_FOUND
+    assert b'Document review ready' in alice.get('/documents').data
+    assert b'Document review ready' not in bob.get('/documents').data
+    assert alice.post('/documents/intake/notices', data={'_csrf': csrf(alice)}).status_code == HTTPStatus.FOUND
+    inbox = alice.get('/documents?temporary=1').data
+    assert b'Document review ready' not in inbox
+    assert b'Ready to review' in inbox
+    assert b'Science Fair' in alice.get(response.location).data
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT COUNT(*) FROM events').fetchone() == (0,)
+        assert db.execute("SELECT state FROM temporary_intake").fetchone() == ('ready',)
+    document_id = response.location.rsplit('/', 1)[1]
+    editor = alice.get(f'/events/new?intake={document_id}&candidate=0')
+    draft = re.search(rb'name="intake_draft" value="([^"]+)"', editor.data)[1].decode()
+    form = {'intake_draft': draft, 'title': 'Science Fair', 'event_date': '2027-03-15',
+            'visibility': 'private', 'start_time': '18:00'}
+    assert bob.post('/events', data={**form, '_csrf': csrf(bob)}).status_code == HTTPStatus.NOT_FOUND
+    assert alice.post('/events', data={**form, '_csrf': csrf(alice)}).status_code == HTTPStatus.FOUND
+    assert alice.post('/events', data={**form, '_csrf': csrf(alice)}).status_code == HTTPStatus.CONFLICT
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.execute("UPDATE temporary_intake SET expires_at='2000-01-01 00:00:00'")
+    app.extensions['homehub_intake_tick']()
+    assert alice.get(response.location).status_code == HTTPStatus.NOT_FOUND
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT COUNT(*) FROM events').fetchone() == (1,)
+        assert db.execute('SELECT COUNT(*) FROM temporary_intake').fetchone() == (0,)
+
+
+def test_queued_camera_intake_recovers_after_restart_without_sending_the_image(app, monkeypatch):
+    app.config.update(POSTER_EVENTS_ENABLED=True, IMAGE_OCR_ENABLED=True)
+    alice = sign_in(app, 'alice', 'alice chat password')
+    monkeypatch.setattr(app.extensions['homehub_chat_queue'], 'enqueue', lambda *args, **kwargs: None)
+    upload_response = upload(alice, 'photo.png', png(), temporary='1')
+    assert upload_response.status_code == HTTPStatus.FOUND
+    assert b'Waiting for analysis' in alice.get(upload_response.location).data
+    monkeypatch.setattr(document_vault, 'extract_document', lambda *args, **kwargs:
+                        ([(None, POSTER)], 'ready'))
+    calls = []
+
+    def complete(model, messages):
+        calls.append(json.loads(messages[-1]['content']))
+        return json.dumps([candidate()])
+
+    restarted = create_app({**app.config, 'CHAT_COMPLETION': complete})
+    restarted.extensions['homehub_intake_tick']()
+    assert restarted.extensions['homehub_chat_queue'].wait_idle(5)
+    alice = sign_in(restarted, 'alice', 'alice chat password')
+    assert b'Science Fair' in alice.get(upload_response.location).data
+    assert calls == [{'poster_text': POSTER}]
+
+
+def test_intake_routes_recipe_and_requires_a_single_explicit_save(app):
+    app.config['POSTER_EVENTS_ENABLED'] = True
+    app.config['CHAT_COMPLETION'] = lambda *_: json.dumps({
+        'kind': 'recipe', 'recipe': {'title': 'Toast', 'ingredients': [
+            {'quantity': '1', 'unit': 'slice', 'name': 'bread', 'note': ''}],
+                                     'steps': ['Toast the bread.']},
+    })
+    alice = sign_in(app, 'alice', 'alice chat password')
+    response = alice.post('/documents/upload', data={
+        '_csrf': csrf(alice), 'temporary': '1', 'pasted_text': 'Toast\n1 slice bread\nToast the bread.',
+    })
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    review = alice.get(response.location)
+    assert b'Review recipe' in review.data
+    draft = re.search(rb'name="intake_draft" value="([^"]+)"', review.data)[1].decode()
+    form = {'_csrf': csrf(alice), 'intake_draft': draft, 'title': 'Toast', 'default_servings': '1',
+            'ingredient_quantity': '1', 'ingredient_unit': 'slice', 'ingredient_name': 'bread',
+            'ingredient_note': '', 'step': 'Toast the bread.', 'visibility': 'private'}
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT COUNT(*) FROM recipes').fetchone() == (0,)
+    assert alice.post('/recipes', data=form).status_code == HTTPStatus.FOUND
+    assert alice.post('/recipes', data=form).status_code == HTTPStatus.CONFLICT
+
+
+def test_intake_routes_only_verbatim_flyer_rows_to_import_review(app, monkeypatch):
+    monkeypatch.setattr('homehub.app.household_today', lambda db=None: date(2026, 12, 16))
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.execute("INSERT INTO flyer_stores(owner_id,name) VALUES(2,'Market')")
+    app.config['POSTER_EVENTS_ENABLED'] = True
+    app.config['CHAT_COMPLETION'] = lambda *_: json.dumps({
+        'kind': 'flyer', 'offers': [
+            {'title': 'Apples', 'price': '$2.99/lb', 'qualifier': 'Member price'},
+            {'title': 'Pears', 'price': '$1.00', 'qualifier': ''},
+            {'title': 'Bananas', 'price': '$0.99/lb', 'qualifier': ''},
+        ],
+    })
+    alice = sign_in(app, 'alice', 'alice chat password')
+    response = alice.post('/documents/upload', data={
+        '_csrf': csrf(alice), 'temporary': '1',
+        'pasted_text': 'Produce specials\nApples $2.99/lb Member price\nBananas $0.99/lb Limit 2',
+    })
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    review = alice.get(response.location).data
+    assert b'Review flyer' in review and b'Member price' in review
+    assert b'Bananas' not in review and b'Pears' not in review
+    assert b'name="store_id"' in review and b'name="valid_from"' in review
+    draft = re.search(rb'name="intake_draft" value="([^"]+)"', review)[1].decode()
+    fields = {'_csrf': csrf(alice), 'intake_draft': draft, 'store_id': '1',
+              'source': 'https://example.test/flyer', 'valid_from': '2026-12-16',
+              'valid_to': '2026-12-20', 'rows': 'Apples\t$2.99/lb\tMember price'}
+    preview = alice.post('/flyers/import', data=fields)
+    assert preview.status_code == HTTPStatus.OK
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT COUNT(*) FROM flyer_offers').fetchone() == (0,)
+    signature = re.search(rb'name="review" value="([^"]+)"', preview.data)[1].decode()
+    approved = {**fields, 'review': signature}
+    assert alice.post('/flyers/import', data=approved).status_code == HTTPStatus.FOUND
+    assert alice.post('/flyers/import', data=approved).status_code == HTTPStatus.CONFLICT
+
+
+def test_intake_does_not_accept_a_clipped_flyer_line_or_mixed_classification():
+    response = json.dumps({'kind': 'flyer', 'offers': [
+        {'title': 'Apples', 'price': '$2.99/lb', 'qualifier': ''},
+    ]})
+    assert intake_routing.decode(response, 'Produce\nApples $2.99/lb', truncated=True) == ('manual', None)
+    assert intake_routing.decode('{"kind":"mixed"}', 'Produce\nApples $2.99/lb') == ('manual', None)
 
 
 def test_poster_proposals_use_only_ocr_then_open_a_private_unsaved_event(app, monkeypatch):

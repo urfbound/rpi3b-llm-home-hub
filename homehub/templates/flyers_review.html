@@ -15,6 +15,7 @@
   <form method="post">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <input type="hidden" name="review" value="{{ token }}">
+    {% if intake_draft %}<input type="hidden" name="intake_draft" value="{{ intake_draft }}">{% endif %}
     {% if quick %}<input type="hidden" name="mode" value="quick">{% endif %}
     <input type="hidden" name="store_id" value="{{ store.id }}">
     <input type="hidden" name="source" value="{{ edition[0] }}">

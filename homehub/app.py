@@ -27,7 +27,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError
 from . import constants as limits
-from . import document_vault, poster_events, sticky_notes
+from . import document_vault, intake_routing, poster_events, sticky_notes
 from . import flyers
 from .chat import (ChatAlreadyPending, ChatProviderError, ChatQueueFull, ChatRequestQueue,
                    OllamaProvider, OpenAICompatibleProvider, list_ollama_models,
@@ -956,6 +956,19 @@ def initialize_database(db_path):
             db.execute('UPDATE shopping_items SET list_id=? WHERE list_id IS NULL',
                        (default_list_id,))
             document_vault.upgrade_vault(db)
+            db.execute("""CREATE TABLE IF NOT EXISTS temporary_intake (
+                document_id INTEGER PRIMARY KEY REFERENCES vault_documents(id) ON DELETE CASCADE,
+                revision TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'queued',
+                proposals TEXT NOT NULL DEFAULT '[]',
+                applied TEXT NOT NULL DEFAULT '[]',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                seen INTEGER NOT NULL DEFAULT 0,
+                expires_at TEXT NOT NULL DEFAULT (datetime('now', '+1 day'))
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS temporary_intake_notice_mutes (
+                user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
+            )""")
             flyer_columns = {row[1] for row in db.execute('PRAGMA table_info(flyer_offers)')}
             if 'retain_history' not in flyer_columns:
                 db.execute('ALTER TABLE flyer_offers ADD COLUMN retain_history INTEGER NOT NULL '
@@ -1536,10 +1549,18 @@ def create_app(test_config=None):
         g.pop('db', None)
         if not source:
             raise ChatProviderError('No recognized text is available for this poster.')
+        return {'proposals': calendar_drafts(job, source),
+                'expires_at': time.monotonic() + poster_events.REVIEW_SECONDS}
+
+    def intake_completion(job, messages, schema):
         provider = chat_provider(job['provider'], job['endpoint'], ollama=job['ollama_settings'],
-                                 format_schema=poster_events.EVENT_SCHEMA)
+                                 format_schema=schema)
         completion = app.config.get('CHAT_COMPLETION') or provider.complete
-        response = completion(job['model'], poster_events.messages(source))
+        return completion(job['model'], messages)
+
+    def calendar_drafts(job, source, response=None):
+        if response is None:
+            response = intake_completion(job, poster_events.messages(source), poster_events.EVENT_SCHEMA)
         proposals = []
         for candidate, evidence in poster_events.candidates(response, source):
             if candidate['end_time'] and not candidate['start_time']:
@@ -1553,9 +1574,70 @@ def create_app(test_config=None):
             event['evidence'] = evidence
             if event not in proposals:
                 proposals.append(event)
-        return {'proposals': proposals, 'expires_at': time.monotonic() + poster_events.REVIEW_SECONDS}
+        return proposals
+
+    def process_intake(job):
+        _, owner, document_id, revision = job['chat_key']
+        epoch = job['epoch']
+        with background_database(epoch) as db:
+            row = db.execute("""
+                SELECT d.media_type,d.content,i.attempts FROM temporary_intake i
+                JOIN vault_documents d ON d.id=i.document_id AND d.revision=i.revision
+                JOIN users u ON u.id=d.owner_id AND u.active=1 AND u.account_kind='person'
+                WHERE d.id=? AND d.owner_id=? AND d.revision=? AND d.ephemeral=1
+                  AND i.state='queued' AND i.expires_at>CURRENT_TIMESTAMP
+            """, (document_id, owner, revision)).fetchone()
+            if not row or not poster_enabled(db):
+                return
+            db.execute('UPDATE temporary_intake SET attempts=attempts+1 WHERE document_id=?', (document_id,))
+        proposals = []
+        state = 'failed'
+        try:
+            if row['attempts'] < 3:
+                media_type = row['media_type']
+                if media_type == 'text/plain':
+                    source = bytes(row['content']).decode('utf-8-sig')
+                elif media_type == 'application/pdf' or (
+                        media_type.startswith('image/') and app.config['IMAGE_OCR_ENABLED']):
+                    pages, extraction = document_vault.extract_document(
+                        row['content'], media_type, allow_ocr=app.config['DOCUMENT_OCR_ENABLED'])
+                    if extraction == 'failed':
+                        raise ChatProviderError('Text extraction failed.')
+                    source = '\n'.join(page[1] for page in pages)
+                else:
+                    source = ''
+                encoded = source.encode('utf-8')
+                source = encoded[:poster_events.MAX_SOURCE_BYTES].decode('utf-8', errors='ignore')
+                with background_database(epoch) as db:
+                    allowed = db.execute("""
+                        SELECT 1 FROM vault_documents d JOIN users u ON u.id=d.owner_id
+                        JOIN temporary_intake i ON i.document_id=d.id AND i.revision=d.revision
+                        WHERE d.id=? AND d.owner_id=? AND d.revision=? AND u.active=1
+                          AND i.state='queued' AND i.expires_at>CURRENT_TIMESTAMP
+                    """, (document_id, owner, revision)).fetchone()
+                    if not allowed or not poster_enabled(db):
+                        return
+                if source.strip():
+                    response = intake_completion(job, intake_routing.messages(source), intake_routing.SCHEMA)
+                    kind, data = intake_routing.decode(
+                        response, source, truncated=len(encoded) > poster_events.MAX_SOURCE_BYTES)
+                    if kind == 'calendar' and isinstance(data, list):
+                        proposals = calendar_drafts(job, intake_routing.normalized(source), json.dumps(data))
+                    elif kind in ('recipe', 'flyer'):
+                        proposals = [{'kind': kind, 'draft': data}]
+                state = 'ready' if proposals else 'manual'
+        except ChatProviderError:
+            pass
+        with background_database(epoch) as db:
+            db.execute("""
+                UPDATE temporary_intake SET proposals=?,state=?,seen=0
+                WHERE document_id=? AND revision=? AND state='queued' AND expires_at>CURRENT_TIMESTAMP
+                  AND EXISTS (SELECT 1 FROM vault_documents d WHERE d.id=? AND d.revision=?)
+            """, (json.dumps(proposals), state, document_id, revision, document_id, revision))
 
     def process_chat_job(job):
+        if job['chat_key'][0] == 'intake':
+            return process_intake(job)
         if not app.config['INFERENCE_ENABLED']:
             raise ChatProviderError('Inference is disabled on this installation.')
         with app.app_context():
@@ -1950,6 +2032,49 @@ def create_app(test_config=None):
 
     app.extensions['homehub_document_index_tick'] = document_index_tick
 
+    def enqueue_intake(db, epoch):
+        if not poster_enabled(db):
+            return
+        model = setting_text(db, 'chat_poster_model') or setting_text(db, 'chat_model')
+        if not model:
+            return
+        for row in db.execute("""
+            SELECT d.id,d.owner_id,d.revision FROM temporary_intake i
+            JOIN vault_documents d ON d.id=i.document_id AND d.revision=i.revision
+            JOIN users u ON u.id=d.owner_id AND u.active=1
+            WHERE i.state='queued' AND i.expires_at>CURRENT_TIMESTAMP
+            ORDER BY i.expires_at,d.id LIMIT 2
+        """).fetchall():
+            job = {
+                'id': secrets.token_urlsafe(18), 'epoch': epoch, 'model': model,
+                'chat_key': ('intake', row['owner_id'], row['id'], row['revision']),
+                'provider': setting_text(db, 'chat_provider', 'local_ollama'),
+                'endpoint': setting_text(db, 'chat_endpoint'),
+                'ollama_settings': ollama_task_settings(db, 'poster'),
+                'is_admin': False, 'background': True,
+            }
+            try:
+                chat_queue.enqueue(job, max_waiting=1)
+                return
+            except ChatAlreadyPending:
+                continue
+            except ChatQueueFull:
+                return
+
+    def intake_tick():
+        with maintenance:
+            epoch = request_state['restore_epoch']
+        try:
+            with background_database(epoch) as db:
+                db.execute("""DELETE FROM vault_documents WHERE ephemeral=1 AND id IN (
+                    SELECT document_id FROM temporary_intake WHERE expires_at<=CURRENT_TIMESTAMP
+                )""")
+                enqueue_intake(db, epoch)
+        except BackgroundInterrupted:
+            pass
+
+    app.extensions['homehub_intake_tick'] = intake_tick
+
     @app.before_request
     def enter_request():
         with maintenance:
@@ -2041,9 +2166,19 @@ def create_app(test_config=None):
             user and user['account_kind'] != 'house'
             and chat_is_enabled(get_db()))
         feature_tabs = []
+        intake_unread = False
         feature_order = list(FEATURE_TAB_DEFAULT_ORDER)
         if user:
             db = get_db()
+            if user['account_kind'] == 'person' and app.config['POSTER_EVENTS_ENABLED']:
+                intake_unread = bool(db.execute("""
+                    SELECT 1 FROM temporary_intake i JOIN vault_documents d
+                      ON d.id=i.document_id AND d.revision=i.revision
+                    WHERE d.owner_id=? AND i.seen=0 AND i.state!='queued'
+                      AND i.expires_at>CURRENT_TIMESTAMP
+                      AND NOT EXISTS (SELECT 1 FROM temporary_intake_notice_mutes WHERE user_id=d.owner_id)
+                    LIMIT 1
+                """, (user['id'],)).fetchone())
             feature_order = feature_tab_order(db)
             destinations = {
                 'lists': '/lists', 'flyers': url_for('flyers_page'), 'recipes': '/recipes',
@@ -2076,6 +2211,7 @@ def create_app(test_config=None):
                 for tab_id in feature_order
             ]
         return dict(current_user=user, csrf_token=session['csrf_token'], limits=limits,
+                    intake_unread=intake_unread,
                     chat_nav_enabled=chat_nav_enabled, feature_tabs=feature_tabs,
                     feature_tab_order=feature_order,
                     feature_tab_labels=FEATURE_TAB_LABELS)
@@ -3573,6 +3709,7 @@ def create_app(test_config=None):
         db = get_db()
         owner = g.user['id']
         approval = request.form.get('review')
+        intake_token = request.form.get('intake_draft')
         quick = request.form.get('mode') == 'quick'
         retain_history = int(request.form.get('retain_history') == '1')
         household_date = household_today(db)
@@ -3582,6 +3719,8 @@ def create_app(test_config=None):
         with db:
             if approval:
                 db.execute('BEGIN IMMEDIATE')
+            intake_state = (validate_intake_draft(db, intake_token, 'flyer')
+                            if intake_token is not None else None)
             store = db.execute('SELECT * FROM flyer_stores WHERE id=? AND owner_id=?',
                                (request.form.get('store_id', ''), owner)).fetchone()
             if store is None:
@@ -3596,7 +3735,7 @@ def create_app(test_config=None):
 
             def signature(revision):
                 return login_key(app.config['SECRET_KEY'], 'flyer-import',
-                                 json.dumps([owner, store['id'], edition, rows, revision, quick]))
+                                 json.dumps([owner, store['id'], edition, rows, revision, quick, intake_token]))
 
             if approval:
                 revision, _, key = approval.partition('.')
@@ -3613,6 +3752,10 @@ def create_app(test_config=None):
                     flyers.replace_edition(db, store['id'], edition, offers, retain_history)
                 if db.execute('SELECT COUNT(*) FROM flyer_offers').fetchone()[0] > flyers.OFFER_LIMIT:
                     abort(HTTPStatus.CONFLICT, description='The flyer pilot cache has reached 5,000 offers.')
+                if intake_state:
+                    document_id, applied = intake_state
+                    db.execute('UPDATE temporary_intake SET applied=? WHERE document_id=?',
+                               (json.dumps(applied), document_id))
                 if quick:
                     flash(f'Prices saved for {store["name"]}.')
                     return redirect(url_for('flyer_quick', store_id=store['id']))
@@ -3622,7 +3765,7 @@ def create_app(test_config=None):
             'flyers_review.html', store=store, edition=edition, rows=rows, offers=offers,
             excluded=len(review), review=review, token=f'{current}.{signature(current)}',
             edition_status=flyers.edition_status(*edition[1:], household_date.isoformat()),
-            quick=quick, comparison_price=flyers.comparison_price,
+            quick=quick, comparison_price=flyers.comparison_price, intake_draft=intake_token,
         ))
         response.headers['Cache-Control'] = 'no-store'
         return response
@@ -3655,7 +3798,17 @@ def create_app(test_config=None):
                                                  indexing_enabled=indexing,
                                                  ocr_enabled=app.config['DOCUMENT_OCR_ENABLED'],
                                                  image_ocr_enabled=image_ocr,
-                                                 poster_events_enabled=poster_enabled(db)))
+                                                 poster_events_enabled=poster_enabled(db),
+                                                 intake_muted=bool(ephemeral and db.execute(
+                                                     'SELECT 1 FROM temporary_intake_notice_mutes WHERE user_id=?',
+                                                     (user_id,)).fetchone()),
+                                                 intake_rows=db.execute("""
+                                                     SELECT d.id,d.filename,i.state,i.seen
+                                                     FROM temporary_intake i JOIN vault_documents d
+                                                       ON d.id=i.document_id AND d.revision=i.revision
+                                                     WHERE d.owner_id=? AND i.expires_at>CURRENT_TIMESTAMP
+                                                     ORDER BY d.id DESC
+                                                 """, (user_id,)).fetchall() if ephemeral else ()))
         response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -3670,6 +3823,86 @@ def create_app(test_config=None):
             abort(HTTPStatus.NOT_FOUND)
         return poster, status
 
+    def intake_review_row(db, document_id):
+        row = db.execute("""
+            SELECT d.id,d.filename,d.ephemeral,i.*
+            FROM temporary_intake i JOIN vault_documents d
+              ON d.id=i.document_id AND d.revision=i.revision
+            WHERE d.id=? AND d.owner_id=? AND d.ephemeral=1 AND i.expires_at>CURRENT_TIMESTAMP
+        """, (document_id, g.user['id'])).fetchone()
+        if row is None:
+            abort(HTTPStatus.NOT_FOUND)
+        return row
+
+    def validate_intake_draft(db, token, kind):
+        try:
+            document_id, revision, index = token.split(':')
+            document_id, index = int(document_id), int(index)
+        except ValueError:
+            abort(HTTPStatus.BAD_REQUEST)
+        row = intake_review_row(db, document_id)
+        applied = json.loads(row['applied'])
+        proposals = json.loads(row['proposals'])
+        if (row['revision'] != revision or row['state'] != 'ready'
+                or not 0 <= index < len(proposals) or index in applied
+                or proposals[index].get('kind', 'calendar') != kind):
+            abort(HTTPStatus.CONFLICT, description='This draft is no longer available to save.')
+        return document_id, applied + [index]
+
+    @app.get('/documents/intake/<int:document_id>')
+    @login_required
+    def review_intake(document_id):
+        db = get_db()
+        row = intake_review_row(db, document_id)
+        if row['state'] != 'queued' and not row['seen']:
+            with db:
+                db.execute('UPDATE temporary_intake SET seen=1 WHERE document_id=? AND revision=?',
+                           (document_id, row['revision']))
+        proposals = json.loads(row['proposals'])
+        kind = proposals[0].get('kind', 'calendar') if proposals else 'calendar'
+        status = {'status': row['state'], 'result': {'proposals': proposals}}
+        if kind in ('recipe', 'flyer'):
+            stores = db.execute('SELECT id,name FROM flyer_stores WHERE owner_id=? ORDER BY name',
+                                (g.user['id'],)).fetchall() if kind == 'flyer' else ()
+            response = make_response(render_template(
+                'intake_routed.html', poster=row, kind=kind, draft=proposals[0]['draft'],
+                stores=stores, token=f'{document_id}:{row["revision"]}:0',
+                saved=bool(json.loads(row['applied'])),
+            ))
+            response.headers['Cache-Control'] = 'no-store'
+            return response
+        response = make_response(render_template('poster_events.html', poster=row, status=status,
+                                                 intake=True, applied=json.loads(row['applied']),
+                                                 intake_available=poster_enabled(db)))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @app.post('/documents/intake/notices')
+    @login_required
+    def intake_notices():
+        db = get_db()
+        with db:
+            if request.form.get('enabled') == '1':
+                db.execute('DELETE FROM temporary_intake_notice_mutes WHERE user_id=?', (g.user['id'],))
+            else:
+                db.execute('INSERT OR IGNORE INTO temporary_intake_notice_mutes VALUES(?)', (g.user['id'],))
+        return redirect(url_for('documents_page', temporary=1))
+
+    @app.post('/documents/intake/<int:document_id>/retry')
+    @login_required
+    def retry_intake(document_id):
+        db = get_db()
+        row = intake_review_row(db, document_id)
+        if not poster_enabled(db) or row['state'] != 'failed' or row['attempts'] >= 3:
+            abort(HTTPStatus.CONFLICT)
+        with db:
+            db.execute("""UPDATE temporary_intake SET state='queued'
+                        WHERE document_id=? AND revision=? AND state='failed' AND attempts<3""",
+                       (document_id, row['revision']))
+        with maintenance:
+            enqueue_intake(db, request_state['restore_epoch'])
+        return redirect(url_for('review_intake', document_id=document_id))
+
     @app.post('/documents/<int:document_id>/poster-events')
     @login_required
     def request_poster_events(document_id):
@@ -3677,6 +3910,9 @@ def create_app(test_config=None):
         poster = poster_source(db, owner_id, document_id) if poster_enabled(db) else None
         if poster is None:
             abort(HTTPStatus.NOT_FOUND)
+        if poster['ephemeral'] and db.execute(
+                'SELECT 1 FROM temporary_intake WHERE document_id=?', (document_id,)).fetchone():
+            return redirect(url_for('review_intake', document_id=document_id))
         model = setting_text(db, 'chat_poster_model') or setting_text(db, 'chat_model')
         if not model:
             abort(HTTPStatus.SERVICE_UNAVAILABLE, description='An administrator must select a Chat model.')
@@ -3718,6 +3954,8 @@ def create_app(test_config=None):
         if pasted and (uploaded is not None or len(pasted.encode('utf-8')) > 16 * 1024 or '\x00' in pasted):
             abort(HTTPStatus.BAD_REQUEST, description='Paste up to 16 KiB of text, or upload one file.')
         db = get_db()
+        automatic = ephemeral and poster_enabled(db) and bool(
+            setting_text(db, 'chat_poster_model') or setting_text(db, 'chat_model'))
         try:
             if pasted:
                 filename, media_type, content = 'pasted-note.txt', 'text/plain', pasted.encode('utf-8')
@@ -3741,12 +3979,19 @@ def create_app(test_config=None):
                 )
                 if ephemeral:
                     db.execute("INSERT OR IGNORE INTO app_settings VALUES('ephemeral_vault_used','1')")
+                if automatic:
+                    db.execute("""INSERT INTO temporary_intake(document_id,revision)
+                                 SELECT id,revision FROM vault_documents WHERE id=?""", (inserted.lastrowid,))
                 if index:
                     document_vault.add_passages(db, inserted.lastrowid, [(None, index)])
         except document_vault.VaultFull as exc:
             abort(HTTPStatus.CONFLICT, description=str(exc))
         except document_vault.VaultError as exc:
             abort(HTTPStatus.BAD_REQUEST, description=str(exc))
+        if automatic:
+            with maintenance:
+                enqueue_intake(db, request_state['restore_epoch'])
+            return redirect(url_for('review_intake', document_id=inserted.lastrowid))
         return redirect(url_for('documents_page', collection=collection, temporary=1 if ephemeral else None))
 
     @app.get('/documents/<int:document_id>/download')
@@ -5002,6 +5247,11 @@ def create_app(test_config=None):
             error = FormError(None, f'Your recipe book is full ({limits.RECIPE_MAXIMUM} recipes).')
             return index(recipe_draft_values(request.form, error)), HTTPStatus.CONFLICT
         with db:
+            if 'intake_draft' in request.form:
+                db.execute('BEGIN IMMEDIATE')
+                document_id, applied = validate_intake_draft(db, request.form['intake_draft'], 'recipe')
+                db.execute('UPDATE temporary_intake SET applied=? WHERE document_id=?',
+                           (json.dumps(applied), document_id))
             cursor = db.execute(
                 'INSERT INTO recipes(title,description,default_servings,created_by,visibility) '
                 'VALUES(?,?,?,?,?)', (title, description, servings, g.user['id'], visibility)
@@ -5238,6 +5488,20 @@ def create_app(test_config=None):
         if default_title:
             event['title'] = default_title
         from_poster = 'poster' in request.args
+        intake_draft = None
+        if 'intake' in request.args:
+            document_id = request.args.get('intake', type=int)
+            candidate = request.args.get('candidate', type=int)
+            row = intake_review_row(db, document_id)
+            proposals = json.loads(row['proposals'])
+            if (candidate is None or not 0 <= candidate < len(proposals)
+                    or proposals[candidate].get('kind', 'calendar') != 'calendar'):
+                abort(HTTPStatus.NOT_FOUND)
+            if candidate in json.loads(row['applied']):
+                abort(HTTPStatus.CONFLICT)
+            event.update(proposals[candidate], visibility='private', recipe_id=None,
+                         recipe_servings=None, meal_prep=0, meal_slot=None, recipe_title_auto=0)
+            intake_draft = f'{document_id}:{row["revision"]}:{candidate}'
         if from_poster:
             poster_id = request.args.get('poster', type=int)
             request_id = request.args.get('request_id', '')
@@ -5258,8 +5522,9 @@ def create_app(test_config=None):
             'event_form.html', event=event, editing=False, users=users,
             selected_participant_ids=[], recipes=recipes,
             event_calendar_date=event_date.isoformat() if 'date' in request.args else None,
+            intake_draft=intake_draft,
         ))
-        if from_poster:
+        if from_poster or intake_draft:
             response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -5316,10 +5581,15 @@ def create_app(test_config=None):
             return rejected_event(db, error)
         with db:
             db.execute('BEGIN IMMEDIATE')
+            if 'intake_draft' in request.form:
+                document_id, applied = validate_intake_draft(db, request.form['intake_draft'], 'calendar')
             try:
                 enforce_event_budget(db, g.user['id'], occurrence_dates)
             except BadRequest as error:
                 return rejected_event(db, error)
+            if 'intake_draft' in request.form:
+                db.execute('UPDATE temporary_intake SET applied=? WHERE document_id=?',
+                           (json.dumps(applied), document_id))
             first_id = None
             occurrence_ids = []
             for occurrence_date in occurrence_dates:
@@ -5573,14 +5843,15 @@ def main():
 
     def run_background_checks():
         while not stop.is_set():
-            for check in ('rss_digest', 'document_index'):
+            for check in ('rss_digest', 'intake', 'document_index'):
                 try:
                     app.extensions[f'homehub_{check}_tick']()
                 except sqlite3.Error:
                     app.logger.warning('Could not run background check: %s.', check)
             stop.wait(60)
 
-    if app.config['INFERENCE_ENABLED'] or (app.config['DOCUMENT_INDEXING_ENABLED']
+    if app.config['INFERENCE_ENABLED'] or app.config['POSTER_EVENTS_ENABLED'] or (
+                                           app.config['DOCUMENT_INDEXING_ENABLED']
                                            and app.config['DOCUMENT_INDEX_SCHEDULED']):
         threading.Thread(target=run_background_checks, name='homehub-background-checks', daemon=True).start()
     try:

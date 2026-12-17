@@ -442,6 +442,7 @@
     {% if current_user['account_kind'] != 'house' %}<details id="new-recipe" class="recipe-create-disclosure"{% if form_error %} open{% endif %}><summary class="button primary">New recipe</summary>
     {% set draft = recipe|default({}) %}
     <form method="post" action="{{ url_for('add_recipe') }}" class="recipe-create" data-unsaved-form{% if form_error %} data-unsaved-draft{% endif %}>
+      {% if form_error and request.form.get('intake_draft') %}<input type="hidden" name="intake_draft" value="{{ request.form.get('intake_draft') }}">{% endif %}
       <input type="hidden" name="_csrf" value="{{ csrf_token }}">
       {{ form_error_notice(form_error) }}
       <label>Name<input name="title" placeholder="Favourite dinner" maxlength="{{ limits.RECIPE_TITLE_MAXIMUM }}" value="{{ draft.get('title', '') }}"{{ field_error(form_error, 'title') }} required></label>
