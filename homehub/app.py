@@ -1734,7 +1734,7 @@ def create_app(test_config=None):
                         rss_sources, summary_messages = rss_summary_input(articles)
                         # Do not give feed content to the tool-enabled conversation.
                         if not articles:
-                            response = 'No cached RSS articles are available to summarize.'
+                            response = 'No cached RSS articles match the requested feeds.'
                         else:
                             response_model = job.get('rss_model') or job['model']
                             if completion is not None:

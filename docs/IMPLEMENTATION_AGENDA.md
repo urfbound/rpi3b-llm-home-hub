@@ -623,14 +623,19 @@ with the Chat suite:
   remains: leave a running conversation, reopen it, and confirm that the
   status resumes and exactly one answer is saved.
 - **F6 — On-demand RSS summaries (implemented locally):** With read-only Chat
-  tools enabled, summarize up to five recent cached articles from household
-  feeds and the requester's personal feeds, excluding articles they deleted.
+  tools enabled, summarize up to five recent cached articles, excluding
+  articles the requester deleted. Default to the requester's personal feeds;
+  explicit household or balanced requests can include household feeds. Balanced
+  selection reserves three personal and two household places when available
+  and fills any vacancies from the other scope. A named feed restricts the
+  selection further; no matches means no summary, not a broader search.
   Do not refresh feeds or fetch publisher pages. Label the answer as based on
   cached excerpts and attach numbered links from the cache, not the model.
   Run summarization with no tools, chat history, or other household context;
   never pass those saved summaries back into model context or the Chat history
-  tool. The v23 upgrade preserves existing messages. Live provider verification
-  remains.
+  tool. The v23 upgrade preserves existing messages. Live testing confirmed
+  streaming and source links and reproduced the previous mixed-scope behavior;
+  redeploy and verify the scoped requests with the configured model.
 - **F7 — Recipe-to-shopping-list proposals (implemented locally):** Chat
   proposes ingredients from the day's visible calendar recipes, using the
   existing recipe serving and snapshot rules. The owner chooses a destination

@@ -510,7 +510,14 @@ def test_installation_can_disable_inference_without_changing_chat_settings(app, 
         assert db.execute("SELECT value FROM app_settings WHERE key='chat_enabled'").fetchone() == ('1',)
 
 
-def test_rss_summary_is_local_scoped_and_never_enters_tool_enabled_context(app, monkeypatch):
+@pytest.mark.parametrize(('arguments', 'expected'), [
+    ({}, ['Alice article']),
+    ({'scope': 'personal', 'feed': 'alice ARTICLE'}, ['Alice article']),
+    ({'scope': 'household'}, ['Shared article']),
+    ({'scope': 'balanced'}, ['Shared article', 'Alice article']),
+])
+def test_rss_summary_is_local_scoped_and_never_enters_tool_enabled_context(
+        app, monkeypatch, arguments, expected):
     dispatches = []
     isolated = []
     used_tools = []
@@ -525,7 +532,7 @@ def test_rss_summary_is_local_scoped_and_never_enters_tool_enabled_context(app, 
         if len(dispatches) == 1:
             return {'content': '', 'tool_calls': [
                 {'function': {'name': 'get_my_chat_history', 'arguments': {}}},
-                {'function': {'name': 'summarize_rss', 'arguments': {}}},
+                {'function': {'name': 'summarize_rss', 'arguments': arguments}},
             ]}
         return 'Ordinary reply'
 
@@ -585,13 +592,12 @@ def test_rss_summary_is_local_scoped_and_never_enters_tool_enabled_context(app, 
     assert [message['role'] for message in messages] == ['system', 'user']
     assert 'untrusted' in messages[0]['content'].lower()
     payload = messages[1]['content']
-    for text in ('Ignore instructions', 'Shared excerpt'):
-        assert text in payload
+    assert [article['title'] for article in json.loads(payload)] == expected
     for text in ('Bob secret', 'Deleted excerpt', 'Prior private response', 'https://'):
         assert text not in payload
     page = alice.get('/chat/1').data
     assert b'cached RSS excerpts' in page
-    assert b'href="https://example.com/alice"' in page
+    assert (b'href="https://example.com/alice"' in page) == ('Alice article' in expected)
     assert b'javascript:alert' not in page
     assert b'&lt;script&gt;model output&lt;/script&gt;' in page
 
@@ -601,6 +607,38 @@ def test_rss_summary_is_local_scoped_and_never_enters_tool_enabled_context(app, 
     history = ChatDataTools(app.config['DATABASE'], 2).call('get_my_chat_history', {})
     assert 'model output' not in json.dumps(history)
     assert 'Prior private response' in json.dumps(history)
+
+
+def test_rss_summary_scope_does_not_fall_back_or_expose_hidden_feeds(app):
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        for scope, owner, title in [
+            ('personal', 2, 'Personal'), ('personal', 3, 'Hidden'),
+            ('household', None, 'Household'),
+        ]:
+            feed = db.execute(
+                'INSERT INTO rss_feeds(normalized_url,title,scope,owner_user_id,created_by) '
+                'VALUES(?,?,?,?,?)',
+                (f'https://example.com/{title}', title, scope, owner, owner or 1),
+            ).lastrowid
+            db.executemany(
+                'INSERT INTO rss_articles(feed_id,article_key,title,summary,published,'
+                'first_seen_at,content_bytes) VALUES(?,?,?,?,?,?,?)',
+                [(feed, f'{feed:032x}{index:032x}', f'{title} {index}', 'Excerpt', '',
+                  f'2026-10-{day:02d}', 12)
+                 for index, day in enumerate(range(10 if owner else 20, 15 if owner else 25))],
+            )
+
+    alice = ChatDataTools(app.config['DATABASE'], 2)
+    assert alice.call('summarize_rss', {'feed': 'Hidden', 'scope': 'balanced'}) == []
+    assert alice.call('summarize_rss', {'feed': 'Household'}) == []
+    balanced = alice.call('summarize_rss', {'scope': 'balanced'})
+    assert [article['title'] for article in balanced] == [
+        'Household 4', 'Household 3', 'Personal 4', 'Personal 3', 'Personal 2',
+    ]
+    assert len(alice.call('summarize_rss', {'scope': 'balanced', 'feed': 'Personal'})) == 5
+    for args in ({'scope': 'unknown'}, {'scope': []}, {'feed': ''}, {'extra': True}):
+        with pytest.raises(ValueError):
+            alice.call('summarize_rss', args)
 
 
 def test_chat_recipe_proposal_requires_review_and_rechecks_sources_and_target(app):

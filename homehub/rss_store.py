@@ -117,7 +117,7 @@ def set_article_state(db, user_id, article_id, *, is_read=None,
     )
 
 
-def articles_for_user(db, user_id, *, recent_limit=None):
+def articles_for_user(db, user_id, *, recent_limit=None, scope=None, feed_title=None):
     """List household and owned personal articles with isolated state."""
     query = (
         'SELECT a.id,a.feed_id,a.title,a.url,a.summary,a.published,a.first_seen_at,'
@@ -129,6 +129,12 @@ def articles_for_user(db, user_id, *, recent_limit=None):
         '(f.scope="personal" AND f.owner_user_id=?)) '
     )
     params = (user_id, user_id)
+    if scope is not None:
+        query += 'AND f.scope=? '
+        params += (scope,)
+    if feed_title is not None:
+        query += 'AND f.title=? COLLATE NOCASE '
+        params += (feed_title,)
     if recent_limit is None:
         query += 'ORDER BY f.sort_order,f.id,a.first_seen_at DESC,a.id DESC'
     else:
