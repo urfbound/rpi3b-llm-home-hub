@@ -766,11 +766,23 @@ with the Chat suite:
   the cookbook option without disabling saved-recipe matching.
 - **Local image OCR:** Documents stores PNG and JPEG originals and can index
   English text from opted-in images (for example, receipts or event posters).
-  `HOMEHUB_IMAGE_OCR=1` enables the optional Pillow/Tesseract worker path.
+  Admin → Wizard & OCR enables the optional Pillow/Tesseract worker path.
   It accepts up to 16 megapixels for OCR, resizes on the LXC, and sends no
   raster or text to an inference node. Disabling image OCR pauses queued
   image jobs and hides their text results without deleting originals;
   the PDF OCR setting is independent. Native LXC smoke testing is pending.
+- **Simplify OCR installation:** Evaluate an optional Ubuntu LXC installer
+  profile or prebuilt image that includes Pillow in the Home Hub service
+  environment, Tesseract, and English language data. Compare footprint,
+  update ownership, and third-party license notices before bundling. If
+  bundling is not worthwhile, keep a copy-paste setup and verification
+  guide for fresh installs and upgrades in
+  [the LXC deployment guide](./UBUNTU_LXC_DEPLOYMENT.md#optional-image-ocr).
+- **French OCR:** Evaluate an Admin language selector for installed
+  Tesseract packs, starting with English, French, and English + French.
+  Keep English as the default and test accuracy and runtime on bilingual
+  photos and scanned PDFs. Test French date recognition and calendar
+  proposals separately; OCR language support alone does not enable them.
 - **Wizard (automatic temporary intake):** Wizard is a capture-first tab
   with a private review queue, a badge for unread results, and a reorderable
   Home quick-upload card. Users can pick Auto or a route hint, reanalyze an
