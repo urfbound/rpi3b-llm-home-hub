@@ -2158,6 +2158,10 @@ def create_app(test_config=None):
             token = session.get('csrf_token')
             supplied = request.form.get('_csrf', '') or request.headers.get('X-CSRF-Token', '')
             if not token or not secrets.compare_digest(token, supplied):
+                if request.endpoint == 'wizard_upload':
+                    response = make_response(render_template('wizard_upload_retry.html'), HTTPStatus.BAD_REQUEST)
+                    response.headers['Cache-Control'] = 'no-store'
+                    return response
                 abort(HTTPStatus.BAD_REQUEST, description='Invalid CSRF token')
 
     @app.template_filter('friendly_date')

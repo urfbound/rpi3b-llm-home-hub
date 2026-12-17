@@ -826,6 +826,13 @@ with the Chat suite:
   validates the returned evidence and event fields. No event or Chat history
   entry is created automatically. Live small-model extraction quality remains
   to be checked.
+- **Decide how Wizard handles event dates without years:** Keep requiring
+  explicit years until reviewed. Compare asking for a year, suggesting a
+  year from an explicit publication/issue date, and suggesting the next
+  occurrence from the household date. Evaluate December-to-January
+  rollover, old uploads, and printed weekday/date conflicts. If suggestions
+  are approved, show which years were inferred and require confirmation
+  before saving.
 - **Next candidates:** Compare keyword retrieval with embeddings
   only on misses from the evaluation set. Profile on the CPU-only inference
   node (8 GB RAM, four i5-8500T cores); keep keyword search independent of it,
