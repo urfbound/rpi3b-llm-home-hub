@@ -53,7 +53,7 @@ def test_admin_can_enable_and_pause_wizard_analysis_without_a_restart(app, monke
 
     def upload_photo():
         response = alice.post('/wizard/upload', data={
-            '_csrf': csrf(alice), 'temporary': '1', 'wizard': 'wizard',
+            '_csrf': csrf(alice), 'temporary': '1', 'wizard': 'wizard', 'route_hint': 'calendar',
             'file': (BytesIO(png()), 'poster.png'),
         })
         assert app.extensions['homehub_chat_queue'].wait_idle(5)
@@ -127,6 +127,75 @@ def candidate(**changes):
     }
 
 
+@pytest.mark.parametrize('hint, expected_calls', [('auto', 2), ('calendar', 1)])
+def test_wizard_classifies_only_auto_then_extracts_events(app, hint, expected_calls):
+    app.config['POSTER_EVENTS_ENABLED'] = True
+    calls = []
+
+    def complete(model, messages):
+        calls.append(messages[0]['content'])
+        if hint == 'auto' and len(calls) == 1:
+            return '{"kind":"calendar"}'
+        return json.dumps({'kind': 'calendar', 'events': [candidate()]})
+
+    app.config['CHAT_COMPLETION'] = complete
+    alice = sign_in(app, 'alice', 'alice chat password')
+    response = alice.post('/wizard/upload', data={
+        '_csrf': csrf(alice), 'wizard': 'wizard', 'temporary': '1',
+        'route_hint': hint, 'pasted_text': POSTER,
+    })
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    assert len(calls) == expected_calls
+    assert 'Classify' not in calls[-1] and 'ingredients' not in calls[-1]
+    review = alice.get(response.location).data
+    assert b'Science Fair' in review and b'Analysis time' in review
+    assert b'input tokens' not in review
+
+
+def test_wizard_shows_provider_token_totals_for_both_auto_passes(app, monkeypatch):
+    app.config['POSTER_EVENTS_ENABLED'] = True
+    app.config.pop('CHAT_COMPLETION')
+    replies = iter([
+        (['kind'], '{"kind":"calendar"}', 110, 8),
+        (['kind', 'events'], json.dumps({'kind': 'calendar', 'events': [candidate()]}), 180, 75),
+    ])
+
+    def respond(request, **kwargs):
+        fields, content, input_tokens, output_tokens = next(replies)
+        assert json.loads(request.data)['format']['required'] == fields
+        return BytesIO(json.dumps({
+            'message': {'content': content}, 'prompt_eval_count': input_tokens, 'eval_count': output_tokens,
+        }).encode())
+
+    monkeypatch.setattr('homehub.chat.urlopen', respond)
+    alice = sign_in(app, 'alice', 'alice chat password')
+    response = alice.post('/wizard/upload', data={
+        '_csrf': csrf(alice), 'wizard': 'wizard', 'temporary': '1', 'pasted_text': POSTER,
+    })
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    review = alice.get(response.location).data
+    assert b'Analysis time' in review and b'290 input tokens' in review and b'83 output tokens' in review
+
+
+def test_wizard_asks_for_a_route_when_auto_returns_mixed(app):
+    app.config['POSTER_EVENTS_ENABLED'] = True
+    calls = []
+
+    def complete(model, messages):
+        calls.append(messages)
+        return '{"kind":"mixed"}'
+
+    app.config['CHAT_COMPLETION'] = complete
+    alice = sign_in(app, 'alice', 'alice chat password')
+    response = alice.post('/wizard/upload', data={
+        '_csrf': csrf(alice), 'wizard': 'wizard', 'temporary': '1', 'pasted_text': POSTER,
+    })
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    assert len(calls) == 1
+    review = alice.get(response.location).data
+    assert b'multiple kinds of actionable content' in review and b'Analyze again' in review
+
+
 def test_wizard_suggests_yearless_calendar_events_without_guessing_or_saving(app, monkeypatch):
     app.config.update(POSTER_EVENTS_ENABLED=True, IMAGE_OCR_ENABLED=True)
     source = ('Christmas Eve December 24th at 7 PM\nWorship Meeting Sunday, January 10th at 11:15 AM\n'
@@ -143,7 +212,8 @@ def test_wizard_suggests_yearless_calendar_events_without_guessing_or_saving(app
     alice = sign_in(app, 'alice', 'alice chat password')
     bob = sign_in(app, 'bob', 'bob chat password')
     upload = alice.post('/wizard/upload', data={
-        '_csrf': csrf(alice), 'temporary': '1', 'wizard': 'wizard', 'file': (BytesIO(png()), 'newsletter.png'),
+        '_csrf': csrf(alice), 'temporary': '1', 'wizard': 'wizard', 'route_hint': 'calendar',
+        'file': (BytesIO(png()), 'newsletter.png'),
     })
     assert upload.status_code == HTTPStatus.FOUND
     assert app.extensions['homehub_chat_queue'].wait_idle(5)
@@ -215,7 +285,7 @@ def test_temporary_text_opens_a_durable_owner_only_review(app):
     alice = sign_in(app, 'alice', 'alice chat password')
     bob = sign_in(app, 'bob', 'bob chat password')
     response = alice.post('/documents/upload', data={
-        '_csrf': csrf(alice), 'temporary': '1', 'pasted_text': POSTER,
+        '_csrf': csrf(alice), 'temporary': '1', 'route_hint': 'calendar', 'pasted_text': POSTER,
     })
     assert response.status_code == HTTPStatus.FOUND
     assert app.extensions['homehub_chat_queue'].wait_idle(5)
@@ -252,7 +322,7 @@ def test_queued_camera_intake_recovers_after_restart_without_sending_the_image(a
     app.config.update(POSTER_EVENTS_ENABLED=True, IMAGE_OCR_ENABLED=True)
     alice = sign_in(app, 'alice', 'alice chat password')
     monkeypatch.setattr(app.extensions['homehub_chat_queue'], 'enqueue', lambda *args, **kwargs: None)
-    upload_response = upload(alice, 'photo.png', png(), temporary='1')
+    upload_response = upload(alice, 'photo.png', png(), temporary='1', route_hint='calendar')
     assert upload_response.status_code == HTTPStatus.FOUND
     assert b'Waiting for analysis' in alice.get(upload_response.location).data
     monkeypatch.setattr(document_vault, 'extract_document', lambda *args, **kwargs:
@@ -280,7 +350,8 @@ def test_intake_routes_recipe_and_requires_a_single_explicit_save(app):
     })
     alice = sign_in(app, 'alice', 'alice chat password')
     response = alice.post('/documents/upload', data={
-        '_csrf': csrf(alice), 'temporary': '1', 'pasted_text': 'Toast\n1 slice bread\nToast the bread.',
+        '_csrf': csrf(alice), 'temporary': '1', 'route_hint': 'recipe',
+        'pasted_text': 'Toast\n1 slice bread\nToast the bread.',
     })
     assert app.extensions['homehub_chat_queue'].wait_idle(5)
     review = alice.get(response.location)
@@ -314,7 +385,7 @@ def test_intake_routes_only_verbatim_flyer_rows_to_import_review(app, monkeypatc
         app.config['IMAGE_OCR_ENABLED'] = True
         monkeypatch.setattr(document_vault, 'extract_document', lambda *args, **kwargs: ([(None, source)], 'ready'))
     response = alice.post('/documents/upload', data={
-        '_csrf': csrf(alice), 'temporary': '1',
+        '_csrf': csrf(alice), 'temporary': '1', 'route_hint': 'flyer',
         **({'file': (BytesIO(png()), 'flyer.png')} if paper else {'pasted_text': source}),
     })
     assert app.extensions['homehub_chat_queue'].wait_idle(5)

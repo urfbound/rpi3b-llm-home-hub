@@ -798,7 +798,10 @@ with the Chat suite:
   from the source and require the owner to enter servings before saving.
   Flyer drafts preserve complete printed offer lines; the owner selects a
   tracked store and enters the URL and dates, then uses the normal import
-  review. Unknown, mixed, and unsupported layouts stay in manual review.
+  review. Auto classifies actionable content before using one focused
+  extractor; a selected route skips classification. If Auto finds mixed
+  actionable content, users can select a route and reanalyze. Results show
+  processing time and token totals when the provider reports them.
   Review distinguishes uploads not analyzed, unreadable sources, extraction
   failures, and model replies that produced no supported suggestions.
   **Target flow:** Saving a temporary source should
@@ -847,6 +850,11 @@ with the Chat suite:
   issue date or the next occurrence from the household date. Evaluate
   December-to-January rollover, old uploads, and weekday/date conflicts.
   Any inferred year must be identified and confirmed before saving.
+- **Choosing models:** Add a deployment guide for comparing task-specific
+  model choices on the same OCR excerpts and review examples. Cover CPU and
+  memory budgets, quantization and context length, thinking on/off, setup of
+  the per-task model override, and how to measure elapsed time, token usage,
+  verified drafts, and incorrect fields before choosing a default.
 - **Next candidates:** Compare keyword retrieval with embeddings
   only on misses from the evaluation set. Profile on the CPU-only inference
   node (8 GB RAM, four i5-8500T cores); keep keyword search independent of it,

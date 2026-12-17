@@ -1,3 +1,6 @@
+{% if analysis_metrics %}
+<p class="muted">Analysis time: {{ '%.2f'|format(analysis_metrics.seconds) }} s (excluding queue wait){% if analysis_metrics.input_tokens is defined %} · {{ analysis_metrics.input_tokens }} input tokens · {{ analysis_metrics.output_tokens }} output tokens{% endif %}</p>
+{% endif %}
 {% for photo in photo_pages %}
 <p><a href="{{ url_for('download_intake_photo', document_id=poster.id, page=photo.page) }}">Open photo {{ photo.page }}</a></p>
 {% endfor %}
