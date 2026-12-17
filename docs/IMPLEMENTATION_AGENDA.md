@@ -183,10 +183,13 @@ approves the completed change.
 - Visual follow-up: give Games full-width Play actions and single-column
   cards on phones; keep the selected month and day in event creation
   breadcrumbs; add a direct jump to Calendar's existing agenda.
-- **Design a more readable mobile calendar for busy months.** Compare an
-  agenda-first layout and a compact month grid with day selection. Keep day
-  links, date-aware creation, and event visibility rules; use months with
-  several events per day to evaluate how quickly people can find a plan.
+- **Design a more readable mobile calendar for busy months.** The browser
+  comparison favored an upcoming agenda for finding what's next and a month
+  grid for opening a known date. Next: prototype explicit Agenda and Month
+  views, with Agenda first on narrow screens and earlier dates available on
+  demand. Keep the month view on desktop, and preserve day links, date-aware
+  creation, and event visibility rules. At 320px, reduce space above the agenda
+  so that the first upcoming event fits in the initial viewport.
 - UX audit first pass: add confirmation before deleting contacts and chat
   histories; recover recipe/event drafts from validation errors; keep list
   completion in place; clarify private sharing and replace people
