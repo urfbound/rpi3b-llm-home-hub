@@ -122,6 +122,26 @@ def test_ollama_thinking_checkboxes_save_independent_task_values(app):
     assert {key: setting_values(app).get(key) for key in expected} == expected
 
 
+def test_ollama_advanced_settings_validate_and_clear_overrides(app):
+    admin = sign_in(app, 'admin', 'admin chat password')
+    fields = dict(model='gemma3:270m', max_queue_depth='2', pairs_per_chat='12',
+                  thinking_settings='1', default_num_ctx='4096', rss_temperature='0',
+                  document_num_predict='512', poster_keep_alive='0')
+    assert post(admin, **fields).status_code == HTTPStatus.FOUND
+    page = admin.get('/admin/accounts').data
+    assert page.count(b'<summary>Advanced') == 4
+    expected = {'chat_default_num_ctx': '4096', 'chat_rss_temperature': '0.0',
+                'chat_document_num_predict': '512', 'chat_poster_keep_alive': '0'}
+    settings = setting_values(app)
+    assert {key: settings.get(key) for key in expected} == expected
+    for field, invalid in [('default_num_ctx', '999999'), ('rss_temperature', 'nan'),
+                           ('document_num_predict', '-1'), ('poster_keep_alive', '-1')]:
+        assert post(admin, **{**fields, field: invalid}).status_code == HTTPStatus.BAD_REQUEST
+        assert setting_values(app) == settings
+    assert post(admin, **{**fields, 'default_num_ctx': ''}).status_code == HTTPStatus.FOUND
+    assert not setting_values(app).get('chat_default_num_ctx')
+
+
 def test_distinct_task_models_are_limited_and_verified(app):
     admin = sign_in(app, 'admin', 'admin chat password')
     fields = dict(chat_enabled='1', model='gemma3:270m', max_queue_depth='8',

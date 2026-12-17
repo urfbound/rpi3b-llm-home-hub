@@ -51,6 +51,7 @@ def test_digest_uses_local_time_and_owned_cached_articles(app, window, monkeypat
     def complete(provider, model, messages):
         assert model == 'rss-specialist'
         assert provider.think is False
+        assert provider.options == {'num_predict': 480}
         assert [message['role'] for message in messages] == ['system', 'user']
         calls.append(messages[1]['content'])
         return 'Private digest text'
@@ -61,6 +62,7 @@ def test_digest_uses_local_time_and_owned_cached_articles(app, window, monkeypat
         db.execute("INSERT INTO app_settings VALUES('weather_timezone','America/Toronto')")
         db.execute("INSERT INTO app_settings VALUES('chat_rss_model','rss-specialist')")
         db.execute("INSERT INTO app_settings VALUES('chat_rss_think','0')")
+        db.execute("INSERT INTO app_settings VALUES('chat_rss_num_predict','480')")
     article(app, 1, instant(13, 16))
     article(app, 2, instant(14, 6))
     article(app, 3, instant(14, 7), owner=3)

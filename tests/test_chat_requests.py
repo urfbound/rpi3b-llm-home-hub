@@ -441,6 +441,8 @@ def test_chat_reports_stream_phases_without_exposing_reasoning(
             ('chat_endpoint', 'https://agent.example.com:8443' if openai else ''),
             ('chat_data_tools_enabled', str(int(use_tools))),
             ('chat_default_think', '0'),
+            ('chat_default_num_ctx', '4096'),
+            ('chat_default_keep_alive', '90'),
         ])
     alice = sign_in(app, 'alice', 'alice chat password')
     bob = sign_in(app, 'bob', 'bob chat password')
@@ -473,9 +475,11 @@ def test_chat_reports_stream_phases_without_exposing_reasoning(
     assert b'Public reply' in history
     assert b'Private trace' not in history
     if openai:
-        assert 'think' not in payloads[0]
+        assert not {'think', 'options', 'keep_alive'} & payloads[0].keys()
     else:
         assert payloads[0]['think'] is False
+        assert payloads[0]['options']['num_ctx'] == 4096
+        assert payloads[0]['keep_alive'] == 90
 
 
 def test_chat_requires_enabled_feature_and_a_selected_model(app):
@@ -527,6 +531,7 @@ def test_rss_summary_is_local_scoped_and_never_enters_tool_enabled_context(app, 
 
     def summary_completion(provider, model, messages, **_kwargs):
         assert provider.think is False
+        assert provider.options == {'num_predict': 480}
         isolated.append((model, messages))
         return '<script>model output</script> [1]'
 
@@ -543,6 +548,7 @@ def test_rss_summary_is_local_scoped_and_never_enters_tool_enabled_context(app, 
             ('chat_data_tools_enabled', '1'), ('rss_outbound_enabled', '0'),
             ('chat_rss_model', 'rss-specialist'),
             ('chat_default_think', '1'), ('chat_rss_think', '0'),
+            ('chat_default_num_predict', '1024'), ('chat_rss_num_predict', '480'),
         ])
         for index, (scope, owner, title, url, excerpt) in enumerate([
             ('personal', 2, 'Alice article', 'https://example.com/alice',

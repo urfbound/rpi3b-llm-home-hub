@@ -57,6 +57,12 @@ CHAT_TASK_MODELS = {
     'poster_model': 'Poster event proposals',
 }
 CHAT_THINK_FIELDS = ('default_think', *(field.replace('_model', '_think') for field in CHAT_TASK_MODELS))
+OLLAMA_TASK_OPTIONS = {
+    'num_predict': ('Generation token limit', 1, 8192, 1),
+    'temperature': ('Temperature', 0, 2, 'any'),
+    'num_ctx': ('Context window (tokens)', 512, 32768, 1),
+    'keep_alive': ('Keep warm (seconds; 0 unloads)', 0, 3600, 1),
+}
 CHAT_MODEL_LIMIT_DEFAULT = 1
 LOGIN_WINDOW_SECONDS = 15 * 60
 LOGIN_USERNAME_LIMIT = 5
@@ -566,9 +572,38 @@ def setting_text(db, key, default=''):
     row = db.execute('SELECT value FROM app_settings WHERE key=?', (key,)).fetchone()
     return row['value'] if row else default
 
-def chat_thinking(db, field):
-    value = setting_text(db, f'chat_{field}')
-    return {'1': True, '0': False}.get(value)
+def ollama_task_settings(db, task):
+    think = {'1': True, '0': False}.get(setting_text(db, f'chat_{task}_think'))
+    options = {}
+    for option in OLLAMA_TASK_OPTIONS:
+        value = setting_text(db, f'chat_{task}_{option}')
+        if value:
+            options[option] = float(value) if option == 'temperature' else int(value)
+    return {'think': think, 'keep_alive': options.pop('keep_alive', None), 'options': options}
+
+
+def ollama_option_updates(form):
+    updates = []
+    for field in CHAT_THINK_FIELDS:
+        updates.append((f'chat_{field}', '1' if form.get(field) == '1' else '0'))
+        task = field.removesuffix('_think')
+        for option, (label, minimum, maximum, _) in OLLAMA_TASK_OPTIONS.items():
+            field_name = f'{task}_{option}'
+            if field_name not in form:
+                continue
+            raw = form[field_name].strip()
+            value = ''
+            if raw:
+                try:
+                    number = float(raw) if option == 'temperature' else int(raw)
+                    if not minimum <= number <= maximum:
+                        raise ValueError
+                except ValueError:
+                    abort(HTTPStatus.BAD_REQUEST,
+                          description=f'{label} must be between {minimum} and {maximum}.')
+                value = str(number)
+            updates.append((f'chat_{field_name}', value))
+    return updates
 
 def feature_tab_order(db):
     try:
@@ -1455,12 +1490,13 @@ def create_app(test_config=None):
     maintenance = threading.Condition()
     request_state = {'active': 0, 'restoring': False, 'restore_epoch': 0}
 
-    def chat_provider(kind, endpoint, *, think=None):
+    def chat_provider(kind, endpoint, *, ollama=None, format_schema=None):
+        settings = ollama or {}
         if kind == 'remote_ollama':
-            return OllamaProvider(endpoint, allow_remote=True, think=think)
+            return OllamaProvider(endpoint, allow_remote=True, format_schema=format_schema, **settings)
         if kind == 'openai_compatible':
             return OpenAICompatibleProvider(endpoint, api_key=app.config['CHAT_API_KEY'])
-        return OllamaProvider(app.config['OLLAMA_BASE_URL'], think=think)
+        return OllamaProvider(app.config['OLLAMA_BASE_URL'], format_schema=format_schema, **settings)
 
     def chat_models_for(kind, endpoint):
         if kind == 'remote_ollama':
@@ -1500,7 +1536,8 @@ def create_app(test_config=None):
         g.pop('db', None)
         if not source:
             raise ChatProviderError('No recognized text is available for this poster.')
-        provider = chat_provider(job['provider'], job['endpoint'], think=job['think'])
+        provider = chat_provider(job['provider'], job['endpoint'], ollama=job['ollama_settings'],
+                                 format_schema=poster_events.EVENT_SCHEMA)
         completion = app.config.get('CHAT_COMPLETION') or provider.complete
         response = completion(job['model'], poster_events.messages(source))
         proposals = []
@@ -1554,7 +1591,7 @@ def create_app(test_config=None):
             shopping_proposal = None
             provider_kind = job.get('provider', 'local_ollama')
             endpoint = job.get('endpoint', '')
-            provider = chat_provider(provider_kind, endpoint, think=job.get('default_think'))
+            provider = chat_provider(provider_kind, endpoint, ollama=job.get('default_ollama'))
             queue = app.extensions['homehub_chat_queue']
 
             def on_chunk(text):
@@ -1645,7 +1682,7 @@ def create_app(test_config=None):
                                 answer = completion(document_model, isolated)
                             else:
                                 document_provider = chat_provider(
-                                    provider_kind, endpoint, think=job.get('document_think'))
+                                    provider_kind, endpoint, ollama=job.get('document_ollama'))
                                 answer = document_provider.complete(document_model, isolated)
                             if not isinstance(answer, str) or not answer.strip():
                                 raise ChatProviderError('The model returned an empty document answer.')
@@ -1703,7 +1740,8 @@ def create_app(test_config=None):
                             if completion is not None:
                                 response = completion(response_model, summary_messages)
                             else:
-                                rss_provider = chat_provider(provider_kind, endpoint, think=job.get('rss_think'))
+                                rss_provider = chat_provider(
+                                    provider_kind, endpoint, ollama=job.get('rss_ollama'))
                                 response = rss_provider.complete(
                                     response_model, summary_messages, on_chunk=on_chunk, on_phase=on_phase,
                                 )
@@ -1828,12 +1866,12 @@ def create_app(test_config=None):
             lower, lower_id = rss_digest.digest_window(db, schedule)
             articles = rss_digest.private_articles(db, user_id, lower, lower_id, cutoff)
             model = setting_text(db, 'chat_rss_model') or setting_text(db, 'chat_model')
-            think = chat_thinking(db, 'rss_think')
+            ollama = ollama_task_settings(db, 'rss')
             provider_kind = setting_text(db, 'chat_provider', 'local_ollama')
             endpoint = setting_text(db, 'chat_endpoint')
         sections = []
         if articles:
-            provider = chat_provider(provider_kind, endpoint, think=think)
+            provider = chat_provider(provider_kind, endpoint, ollama=ollama)
             completion = app.config.get('CHAT_COMPLETION')
 
             def complete(messages):
@@ -2936,7 +2974,8 @@ def create_app(test_config=None):
         if chat_model and chat_model not in chat_models:
             chat_models.insert(0, chat_model)
         task_models = {task: setting_text(db, f'chat_{task}') for task in CHAT_TASK_MODELS}
-        task_thinking = {field: chat_thinking(db, field) is not False for field in CHAT_THINK_FIELDS}
+        task_ollama = {task: ollama_task_settings(db, task)
+                       for task in ('default', 'rss', 'document', 'poster')}
         return render_template('accounts.html', users=users, counts=counts,
                                ownership=ownership,
                                idle_hours=setting(db, 'session_idle_hours', limits.SESSION_IDLE_HOURS_DEFAULT),
@@ -2975,7 +3014,7 @@ def create_app(test_config=None):
                                inference_enabled=app.config['INFERENCE_ENABLED'],
                                chat_model=chat_model,
                                task_model_labels=CHAT_TASK_MODELS, task_models=task_models,
-                               task_thinking=task_thinking,
+                               task_ollama=task_ollama, ollama_option_fields=OLLAMA_TASK_OPTIONS,
                                chat_model_limit=setting(db, 'chat_model_limit', CHAT_MODEL_LIMIT_DEFAULT),
                                chat_provider=chat_provider_kind,
                                chat_endpoint=chat_endpoint,
@@ -3099,8 +3138,7 @@ def create_app(test_config=None):
             if 'model_limit' in request.form:
                 settings.append(('chat_model_limit', str(model_limit)))
             if provider_kind != 'openai_compatible' and request.form.get('thinking_settings') == '1':
-                settings.extend((f'chat_{field}', '1' if request.form.get(field) == '1' else '0')
-                                for field in CHAT_THINK_FIELDS)
+                settings.extend(ollama_option_updates(request.form))
             db.executemany(
                 'INSERT INTO app_settings(key,value) VALUES(?,?) '
                 'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
@@ -3297,9 +3335,9 @@ def create_app(test_config=None):
             'model': model,
             'rss_model': setting_text(db, 'chat_rss_model'),
             'document_model': setting_text(db, 'chat_document_model'),
-            'default_think': chat_thinking(db, 'default_think'),
-            'rss_think': chat_thinking(db, 'rss_think'),
-            'document_think': chat_thinking(db, 'document_think'),
+            'default_ollama': ollama_task_settings(db, 'default'),
+            'rss_ollama': ollama_task_settings(db, 'rss'),
+            'document_ollama': ollama_task_settings(db, 'document'),
             'provider': setting_text(db, 'chat_provider', 'local_ollama'),
             'endpoint': setting_text(db, 'chat_endpoint'),
             'prompt': prompt,
@@ -3647,7 +3685,7 @@ def create_app(test_config=None):
             'id': job_id, 'owner_id': owner_id,
             'chat_key': ('poster', owner_id, document_id, poster['revision']),
             'model': model, 'provider': setting_text(db, 'chat_provider', 'local_ollama'),
-            'think': chat_thinking(db, 'poster_think'),
+            'ollama_settings': ollama_task_settings(db, 'poster'),
             'endpoint': setting_text(db, 'chat_endpoint'), 'is_admin': False,
         }
         try:

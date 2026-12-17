@@ -165,6 +165,8 @@ def _stream_response(response, *, kind, on_chunk=None, on_phase=None):
                 for index, call in enumerate(message.get('tool_calls') or ()):
                     tool_calls[index] = call
                 finished = bool(item.get('done'))
+                if finished and item.get('done_reason') == 'length':
+                    raise ChatProviderError('Ollama reached the generation token limit before finishing.')
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise ChatProviderError('The model returned an invalid stream.') from exc
         if not isinstance(chunk, str):
@@ -208,10 +210,14 @@ class ChatProvider:
 class OllamaProvider(ChatProvider):
     """Native Ollama chat completion against a configured node."""
 
-    def __init__(self, base_url=OLLAMA_DEFAULT_URL, *, allow_remote=False, think=None):
+    def __init__(self, base_url=OLLAMA_DEFAULT_URL, *, allow_remote=False, think=None,
+                 options=None, keep_alive=None, format_schema=None):
         self.base_url = validate_chat_endpoint(base_url, local_only=not allow_remote)
         self.allow_remote = allow_remote
         self.think = think
+        self.options = dict(options or {})
+        self.keep_alive = keep_alive
+        self.format_schema = format_schema
 
     def _request(self, model, messages, tools=None, *, on_chunk=None, on_phase=None, think=None):
         if not isinstance(model, str) or not model.strip() or len(model) > 128:
@@ -224,6 +230,12 @@ class OllamaProvider(ChatProvider):
         if not self.allow_remote:
             payload['keep_alive'] = 0
             payload['options'] = {'num_ctx': CHAT_CONTEXT_TOKENS_DEFAULT}
+        if self.options:
+            payload.setdefault('options', {}).update(self.options)
+        if self.keep_alive is not None:
+            payload['keep_alive'] = self.keep_alive
+        if self.format_schema is not None:
+            payload['format'] = self.format_schema
         if think is not None:
             payload['think'] = think
         if tools is not None:
@@ -257,6 +269,8 @@ class OllamaProvider(ChatProvider):
         except (OSError, URLError, TimeoutError, ValueError) as exc:
             raise ChatProviderError('Ollama could not complete the request.') from exc
         message = result.get('message') if isinstance(result, dict) else None
+        if isinstance(result, dict) and result.get('done_reason') == 'length':
+            raise ChatProviderError('Ollama reached the generation token limit before finishing.')
         if not isinstance(message, dict) or not isinstance(message.get('content'), str):
             raise ChatProviderError('Ollama returned an invalid chat response.')
         tool_calls = message.get('tool_calls', [])

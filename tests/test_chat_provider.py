@@ -131,6 +131,38 @@ def test_ollama_retries_only_explicit_thinking_unsupported_error(monkeypatch, un
         assert len(calls) == 1
 
 
+@pytest.mark.parametrize('remote', [False, True])
+def test_ollama_sends_advanced_options_and_schema(monkeypatch, remote):
+    calls = []
+
+    def open_chat(request, timeout):
+        calls.append(json.loads(request.data))
+        return FakeResponse({'message': {'content': '[]'}})
+
+    monkeypatch.setattr('homehub.chat._open_remote' if remote else 'homehub.chat.urlopen',
+                        open_chat)
+    schema = {'type': 'array'}
+    options = {'num_ctx': 4096, 'temperature': 0, 'num_predict': 512}
+    assert OllamaProvider(allow_remote=remote, options=options, keep_alive=60,
+                          format_schema=schema).complete('model', []) == '[]'
+    assert calls[0]['options'] == options
+    assert calls[0]['keep_alive'] == 60
+    assert calls[0]['format'] == schema
+
+
+@pytest.mark.parametrize('stream', [False, True])
+def test_ollama_does_not_accept_a_token_capped_reply(monkeypatch, stream):
+    frame = {'message': {'content': 'Partial answer'}, 'done': True, 'done_reason': 'length'}
+
+    class Stream(FakeResponse):
+        def __iter__(self):
+            yield json.dumps(frame).encode()
+
+    monkeypatch.setattr('homehub.chat.urlopen', lambda *args, **kwargs: Stream(frame))
+    with pytest.raises(ChatProviderError, match='token limit'):
+        OllamaProvider().complete('model', [], on_chunk=(lambda _: None) if stream else None)
+
+
 def test_ollama_provider_sends_only_supplied_tool_schemas(monkeypatch):
     calls = []
 

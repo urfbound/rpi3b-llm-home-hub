@@ -246,6 +246,7 @@ def test_vault_chat_is_opt_in_isolated_and_revocable(app, monkeypatch):
         db.execute("INSERT INTO app_settings VALUES('chat_data_tools_enabled','1')")
         db.execute("INSERT INTO app_settings VALUES('chat_document_model','document-specialist')")
         db.execute("INSERT INTO app_settings VALUES('chat_document_think','1')")
+        db.execute("INSERT INTO app_settings VALUES('chat_document_num_ctx','4096')")
     alice = sign_in(app, 'alice', 'alice chat password')
     bob = sign_in(app, 'bob', 'bob chat password')
     admin = sign_in(app, 'admin', 'admin chat password')
@@ -265,6 +266,7 @@ def test_vault_chat_is_opt_in_isolated_and_revocable(app, monkeypatch):
     def summarize(provider, model, messages):
         assert model == 'document-specialist'
         assert provider.think is True
+        assert provider.options == {'num_ctx': 4096}
         isolated.append(messages)
         return '<b>Plain private reply</b>'
 

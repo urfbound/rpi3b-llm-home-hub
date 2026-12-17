@@ -603,10 +603,12 @@ with the Chat suite:
   extraction, all on the configured provider. The distinct-model limit
   defaults to one and permits up to four; reuse of a model across tasks
   counts only once. This setting does not manage server-side model residency.
-  Native Ollama has separate thinking checkboxes for Chat/tool calls, RSS
-  summaries/digests, document answers, and poster event proposals. Unsaved
-  settings leave model defaults alone; saved choices request on/off even when
-  a task uses the default Chat model. OpenAI-compatible APIs are unchanged.
+  Native Ollama has separate Advanced panels for Chat/tool calls, RSS
+  summaries/digests, document answers, and poster event proposals. Each
+  supports thinking, a generation token limit, temperature, context size,
+  and a keep-warm duration. Blank numeric fields preserve existing defaults.
+  Ollama replies stopped by the token limit are reported as incomplete.
+  OpenAI-compatible APIs are unchanged.
 - **F4 — Working-state bubbles (implemented locally):** Keep queue position
   separate. Show Working… until a stream reports reasoning (`🧠...`) or starts
   sending a reply (`🗣️...`). Do not expose or save structured reasoning text.
@@ -775,8 +777,10 @@ with the Chat suite:
   through the shared Chat queue. Proposals use quoted ISO or English
   month-name dates with an explicit year, expire after ten minutes, and
   open the normal Calendar editor with private visibility preselected.
-  No event or Chat history entry is created automatically. Live small-model
-  extraction quality remains to be checked.
+  Native Ollama receives a JSON schema for the proposal; Home Hub still
+  validates the returned evidence and event fields. No event or Chat history
+  entry is created automatically. Live small-model extraction quality remains
+  to be checked.
 - **Next candidates:** Compare keyword retrieval with embeddings
   only on misses from the evaluation set. Profile on the CPU-only inference
   node (8 GB RAM, four i5-8500T cores); keep keyword search independent of it,
