@@ -8,7 +8,8 @@ from subprocess import CompletedProcess
 from threading import Event
 import pytest
 
-from homehub import document_vault, intake_routing
+from homehub import document_vault, intake_routing, poster_events
+from homehub.chat import ChatProviderError
 from homehub.app import create_app
 from test_chat_requests import app, csrf, sign_in, submit
 from test_document_vault import doc_id, index_next_pdf, upload
@@ -107,6 +108,39 @@ def test_grouped_wizard_photos_are_one_private_submission_with_48_hour_expiry(ap
         assert db.execute("""SELECT COUNT(*) FROM temporary_intake
                              WHERE route_hint='calendar' AND expires_at > datetime('now','+47 hours')
                                AND expires_at <= datetime('now','+48 hours')""").fetchone() == (1,)
+
+
+def test_wizard_shows_private_ocr_text_even_if_the_model_fails(app, monkeypatch):
+    app.config.update(POSTER_EVENTS_ENABLED=True, IMAGE_OCR_ENABLED=True)
+    prefix = '<script>ocr text</script>\n'
+    model_text = prefix.ljust(poster_events.MAX_SOURCE_BYTES, 'x')
+    source_text = model_text + '\nText beyond the model limit'
+    monkeypatch.setattr(document_vault, 'extract_document', lambda *args, **kwargs:
+                        ([(None, source_text)], 'ready'))
+    sent_text = []
+
+    def fail_completion(model, messages):
+        sent_text.append(json.loads(messages[-1]['content'])['poster_text'])
+        raise ChatProviderError('No response')
+
+    app.config['CHAT_COMPLETION'] = fail_completion
+    alice = sign_in(app, 'alice', 'alice chat password')
+    bob = sign_in(app, 'bob', 'bob chat password')
+    upload = alice.post('/wizard/upload', data={
+        '_csrf': csrf(alice), 'temporary': '1', 'wizard': 'wizard', 'route_hint': 'calendar',
+        'file': (BytesIO(png()), 'poster.png'),
+    })
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    review = alice.get(upload.location)
+    assert sent_text == [model_text]
+    assert review.headers['Cache-Control'] == 'no-store'
+    assert b'<details class="wizard-extracted-text">' in review.data
+    assert b'<summary>Text extracted from the document</summary>' in review.data
+    assert b'&lt;script&gt;ocr text&lt;/script&gt;' in review.data and b'<script>ocr text' not in review.data
+    assert b'Additional text not sent to the model' in review.data
+    assert b'Text beyond the model limit' in review.data
+    assert bob.get(upload.location).status_code == HTTPStatus.NOT_FOUND
+    assert b'ocr text' not in alice.get('/wizard').data
 
 
 def indexed_poster(app, alice, monkeypatch):
@@ -219,7 +253,8 @@ def test_wizard_suggests_yearless_calendar_events_without_guessing_or_saving(app
     assert app.extensions['homehub_chat_queue'].wait_idle(5)
     review = alice.get(upload.location).data
     assert b'Christmas Eve' in review and b'Worship Meeting' in review and b'Year needed' in review
-    assert b'2026-01-10' not in review and b'Invented' not in review and b'Science Fair' not in review
+    assert b'2026-01-10' not in review and b'Invented' not in review
+    assert b'<strong>Science Fair</strong>' not in review
     document_id = upload.location.rsplit('/', 1)[1]
     editor_url = f'/events/new?intake={document_id}&candidate=1'
     assert bob.get(editor_url).status_code == HTTPStatus.NOT_FOUND
@@ -391,7 +426,8 @@ def test_intake_routes_only_verbatim_flyer_rows_to_import_review(app, monkeypatc
     assert app.extensions['homehub_chat_queue'].wait_idle(5)
     review = alice.get(response.location).data
     assert b'Review flyer' in review and b'Member price' in review
-    assert b'Bananas' not in review and b'Pears' not in review
+    draft_rows = re.search(rb'<textarea\b[^>]*\bname="rows"[^>]*>(.*?)</textarea>', review, re.S)[1]
+    assert b'Apples' in draft_rows and b'Bananas' not in draft_rows and b'Pears' not in draft_rows
     assert b'name="store_id"' in review and b'name="valid_from"' in review
     draft = re.search(rb'name="intake_draft" value="([^"]+)"', review)[1].decode()
     fields = {'_csrf': csrf(alice), 'intake_draft': draft, 'store_id': '1',

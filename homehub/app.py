@@ -976,6 +976,8 @@ def initialize_database(db_path):
                               WHERE expires_at>CURRENT_TIMESTAMP""")
             if 'analysis_metrics' not in intake_columns:
                 db.execute("ALTER TABLE temporary_intake ADD COLUMN analysis_metrics TEXT NOT NULL DEFAULT '{}'")
+            if 'extraction_review' not in intake_columns:
+                db.execute("ALTER TABLE temporary_intake ADD COLUMN extraction_review TEXT NOT NULL DEFAULT '{}'")
             db.execute("""CREATE TABLE IF NOT EXISTS temporary_intake_photos (
                 document_id INTEGER NOT NULL REFERENCES vault_documents(id) ON DELETE CASCADE,
                 page INTEGER NOT NULL,
@@ -1645,6 +1647,7 @@ def create_app(test_config=None):
                                   WHERE document_id=? ORDER BY page""", (document_id,)).fetchall()
             db.execute('UPDATE temporary_intake SET attempts=attempts+1 WHERE document_id=?', (document_id,))
         proposals = []
+        extraction_review = {}
         state = 'failed'
         try:
             if row['attempts'] < 3:
@@ -1669,6 +1672,14 @@ def create_app(test_config=None):
                 if not still_available():
                     return
                 if source.strip():
+                    if media_type != 'text/plain':
+                        excerpt_end = len(source.encode('utf-8'))
+                        preview_limit = document_vault.INDEX_LIMIT
+                        extraction_review = {
+                            'model_text': source,
+                            'remaining_text': encoded[excerpt_end:preview_limit].decode('utf-8', errors='ignore'),
+                            'preview_limited': len(encoded) > preview_limit,
+                        }
                     state = 'failed'
                     route = row['route_hint']
                     if route == 'auto':
@@ -1696,10 +1707,11 @@ def create_app(test_config=None):
             metrics['input_tokens'], metrics['output_tokens'] = map(sum, zip(*usage))
         with background_database(epoch) as db:
             db.execute("""
-                UPDATE temporary_intake SET proposals=?,state=?,seen=0,analysis_metrics=?
+                UPDATE temporary_intake SET proposals=?,state=?,seen=0,analysis_metrics=?,extraction_review=?
                 WHERE document_id=? AND revision=? AND state='queued' AND expires_at>CURRENT_TIMESTAMP
                   AND EXISTS (SELECT 1 FROM vault_documents d WHERE d.id=? AND d.revision=?)
-            """, (json.dumps(proposals), state, json.dumps(metrics), document_id, revision, document_id, revision))
+            """, (json.dumps(proposals), state, json.dumps(metrics), json.dumps(extraction_review, ensure_ascii=False),
+                  document_id, revision, document_id, revision))
 
     def process_chat_job(job):
         if job['chat_key'][0] == 'intake':
@@ -3950,6 +3962,7 @@ def create_app(test_config=None):
                                  (document_id,)).fetchall()
         kind = proposals[0].get('kind', 'calendar') if proposals else 'calendar'
         analysis_metrics = json.loads(row['analysis_metrics'])
+        extraction_review = json.loads(row['extraction_review'])
         status = {'status': row['state'], 'result': {'proposals': proposals}}
         if kind in ('recipe', 'flyer'):
             stores = db.execute('SELECT id,name FROM flyer_stores WHERE owner_id=? ORDER BY name',
@@ -3960,12 +3973,14 @@ def create_app(test_config=None):
                 saved=bool(json.loads(row['applied'])), photo_pages=photo_pages,
                 intake_available=bool(wizard_model(db)),
                 analysis_metrics=analysis_metrics,
+                extraction_review=extraction_review,
             ))
             response.headers['Cache-Control'] = 'no-store'
             return response
         response = make_response(render_template('poster_events.html', poster=row, status=status,
                                                  intake=True, applied=json.loads(row['applied']),
                                                  analysis_metrics=analysis_metrics,
+                                                 extraction_review=extraction_review,
                                                  intake_available=bool(wizard_model(db)), photo_pages=photo_pages))
         response.headers['Cache-Control'] = 'no-store'
         return response
@@ -3989,7 +4004,7 @@ def create_app(test_config=None):
         if not wizard_model(db) or row['state'] not in ('failed', 'read_failed') or row['attempts'] >= 3:
             abort(HTTPStatus.CONFLICT)
         with db:
-            db.execute("""UPDATE temporary_intake SET state='queued',analysis_metrics='{}'
+            db.execute("""UPDATE temporary_intake SET state='queued',analysis_metrics='{}',extraction_review='{}'
                         WHERE document_id=? AND revision=? AND state IN ('failed','read_failed') AND attempts<3""",
                        (document_id, row['revision']))
         with maintenance:
@@ -4011,7 +4026,8 @@ def create_app(test_config=None):
             revision = secrets.token_urlsafe(18)
             db.execute('UPDATE vault_documents SET revision=? WHERE id=?', (revision, document_id))
             db.execute("""UPDATE temporary_intake
-                          SET revision=?,route_hint=?,state='queued',proposals='[]',seen=0,analysis_metrics='{}'
+                          SET revision=?,route_hint=?,state='queued',proposals='[]',seen=0,
+                              analysis_metrics='{}',extraction_review='{}'
                           WHERE document_id=?""", (revision, hint, document_id))
         with maintenance:
             enqueue_intake(db, request_state['restore_epoch'])

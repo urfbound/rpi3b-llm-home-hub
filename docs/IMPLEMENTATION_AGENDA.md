@@ -801,7 +801,9 @@ with the Chat suite:
   review. Auto classifies actionable content before using one focused
   extractor; a selected route skips classification. If Auto finds mixed
   actionable content, users can select a route and reanalyze. Results show
-  processing time and token totals when the provider reports them.
+  processing time and token totals when the provider reports them. The
+  private review also shows extracted photo or PDF text, separating the
+  model excerpt from additional text that was not sent.
   Review distinguishes uploads not analyzed, unreadable sources, extraction
   failures, and model replies that produced no supported suggestions.
   **Target flow:** Saving a temporary source should
