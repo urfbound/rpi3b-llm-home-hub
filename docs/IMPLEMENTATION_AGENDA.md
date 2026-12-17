@@ -462,6 +462,13 @@ approves the completed change.
   which notes will go away. Sticky Notes is in the shared feature-tab order;
   Home remains first and Admin last. Verify the arrow navigation, outlines,
   long note wrapping, and confirmations on a physical phone in light and dark.
+- **Future Sticky Notes features:**
+  - Add reactions to individual sticky notes.
+  - Let authors mention other users in a note and integrate mentions with
+    future notifications. Mentions must not grant access to a private note.
+  - Allow anonymous notes whose authors cannot be identified even by admins.
+  - Add optional topic tags, such as `conversation`, `maintenance`, and
+    `request`.
 
 ### Chat
 
