@@ -771,11 +771,23 @@ with the Chat suite:
   the cookbook option without disabling saved-recipe matching.
 - **Local image OCR:** Documents stores PNG and JPEG originals and can index
   English text from opted-in images (for example, receipts or event posters).
-  `HOMEHUB_IMAGE_OCR=1` enables the optional Pillow/Tesseract worker path.
+  Admin → Wizard & OCR enables the optional Pillow/Tesseract worker path.
   It accepts up to 16 megapixels for OCR, resizes on the LXC, and sends no
   raster or text to an inference node. Disabling image OCR pauses queued
   image jobs and hides their text results without deleting originals;
   the PDF OCR setting is independent. Native LXC smoke testing is pending.
+- **Simplify OCR installation:** Evaluate an optional Ubuntu LXC installer
+  profile or prebuilt image that includes Pillow in the Home Hub service
+  environment, Tesseract, and English language data. Compare footprint,
+  update ownership, and third-party license notices before bundling. If
+  bundling is not worthwhile, keep a copy-paste setup and verification
+  guide for fresh installs and upgrades in
+  [the LXC deployment guide](./UBUNTU_LXC_DEPLOYMENT.md#optional-image-ocr).
+- **French OCR:** Evaluate an Admin language selector for installed
+  Tesseract packs, starting with English, French, and English + French.
+  Keep English as the default and test accuracy and runtime on bilingual
+  photos and scanned PDFs. Test French date recognition and calendar
+  proposals separately; OCR language support alone does not enable them.
 - **Wizard (automatic temporary intake):** Wizard is a capture-first tab
   with a private review queue, a badge for unread results, and a reorderable
   Home quick-upload card. Users can pick Auto or a route hint, reanalyze an
@@ -791,7 +803,12 @@ with the Chat suite:
   from the source and require the owner to enter servings before saving.
   Flyer drafts preserve complete printed offer lines; the owner selects a
   tracked store and enters the URL and dates, then uses the normal import
-  review. Unknown, mixed, and unsupported layouts stay in manual review.
+  review. Auto classifies actionable content before using one focused
+  extractor; a selected route skips classification. If Auto finds mixed
+  actionable content, users can select a route and reanalyze. Results show
+  processing time and token totals when the provider reports them. The
+  private review also shows extracted photo or PDF text, separating the
+  model excerpt from additional text that was not sent.
   Review distinguishes uploads not analyzed, unreadable sources, extraction
   failures, and model replies that produced no supported suggestions.
   **Target flow:** Saving a temporary source should
@@ -840,6 +857,11 @@ with the Chat suite:
   issue date or the next occurrence from the household date. Evaluate
   December-to-January rollover, old uploads, and weekday/date conflicts.
   Any inferred year must be identified and confirmed before saving.
+- **Choosing models:** Add a deployment guide for comparing task-specific
+  model choices on the same OCR excerpts and review examples. Cover CPU and
+  memory budgets, quantization and context length, thinking on/off, setup of
+  the per-task model override, and how to measure elapsed time, token usage,
+  verified drafts, and incorrect fields before choosing a default.
 - **Next candidates:** Compare keyword retrieval with embeddings
   only on misses from the evaluation set. Profile on the CPU-only inference
   node (8 GB RAM, four i5-8500T cores); keep keyword search independent of it,

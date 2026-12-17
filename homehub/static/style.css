@@ -75,3 +75,5 @@ header .toolbar{order:2;margin-left:auto}header .site-nav{order:3;flex:1 0 100%;
 .icon-arrow::before{content:"";position:absolute;left:0;right:.22em;top:50%;border-top:.1em solid currentColor}
 .icon-arrow::after{content:"";position:absolute;top:50%;right:.08em;width:.4em;height:.4em;border-top:.1em solid currentColor;border-right:.1em solid currentColor;transform:translateY(-50%) rotate(45deg)}
 .icon-arrow-left{transform:scaleX(-1)}.icon-arrow-up{transform:rotate(-90deg)}.icon-arrow-down{transform:rotate(90deg)}
+.wizard-extracted-text{margin-block:1rem}
+.wizard-extracted-text pre{max-height:24rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}

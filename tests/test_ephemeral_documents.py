@@ -91,7 +91,8 @@ def test_resources_lists_only_the_approved_starter_sources(app):
 def test_pasted_text_can_propose_dates_and_discard_keeps_saved_event(app):
     alice = sign_in(app, 'alice', 'alice chat password')
     app.config['POSTER_EVENTS_ENABLED'] = True
-    app.config['CHAT_COMPLETION'] = lambda model, messages: json.dumps([{
+    app.config['CHAT_COMPLETION'] = lambda model, messages: json.dumps(
+        {'kind': 'calendar'} if 'Classify' in messages[0]['content'] else [{
         'title': 'Science Fair', 'date': '2027-03-15', 'start_time': '', 'end_time': '',
         'description': '', 'evidence': 'Science Fair on March 15, 2027',
     }])

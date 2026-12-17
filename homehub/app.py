@@ -969,10 +969,15 @@ def initialize_database(db_path):
             db.execute("""CREATE TABLE IF NOT EXISTS temporary_intake_notice_mutes (
                 user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
             )""")
-            if 'route_hint' not in {row[1] for row in db.execute('PRAGMA table_info(temporary_intake)')}:
+            intake_columns = {row[1] for row in db.execute('PRAGMA table_info(temporary_intake)')}
+            if 'route_hint' not in intake_columns:
                 db.execute("ALTER TABLE temporary_intake ADD COLUMN route_hint TEXT NOT NULL DEFAULT 'auto'")
                 db.execute("""UPDATE temporary_intake SET expires_at=datetime(expires_at,'+1 day')
                               WHERE expires_at>CURRENT_TIMESTAMP""")
+            if 'analysis_metrics' not in intake_columns:
+                db.execute("ALTER TABLE temporary_intake ADD COLUMN analysis_metrics TEXT NOT NULL DEFAULT '{}'")
+            if 'extraction_review' not in intake_columns:
+                db.execute("ALTER TABLE temporary_intake ADD COLUMN extraction_review TEXT NOT NULL DEFAULT '{}'")
             db.execute("""CREATE TABLE IF NOT EXISTS temporary_intake_photos (
                 document_id INTEGER NOT NULL REFERENCES vault_documents(id) ON DELETE CASCADE,
                 page INTEGER NOT NULL,
@@ -1576,11 +1581,14 @@ def create_app(test_config=None):
         return {'proposals': calendar_drafts(job, source),
                 'expires_at': time.monotonic() + poster_events.REVIEW_SECONDS}
 
-    def intake_completion(job, messages, schema):
+    def intake_completion(job, messages, schema, *, on_usage=None):
+        completion = app.config.get('CHAT_COMPLETION')
+        if completion:
+            return completion(job['model'], messages)
         provider = chat_provider(job['provider'], job['endpoint'], ollama=job['ollama_settings'],
                                  format_schema=schema)
-        completion = app.config.get('CHAT_COMPLETION') or provider.complete
-        return completion(job['model'], messages)
+        options = {'on_usage': on_usage} if on_usage is not None else {}
+        return provider.complete(job['model'], messages, **options)
 
     def calendar_drafts(job, source, response=None, *, allow_yearless=False):
         if response is None:
@@ -1603,6 +1611,27 @@ def create_app(test_config=None):
     def process_intake(job):
         _, owner, document_id, revision = job['chat_key']
         epoch = job['epoch']
+        started = time.monotonic()
+        usage = []
+
+        def complete(source, route, schema):
+            usage.append((None, None))
+
+            def record_tokens(input_tokens, output_tokens):
+                usage[-1] = (input_tokens, output_tokens)
+
+            return intake_completion(job, intake_routing.messages(source, route), schema, on_usage=record_tokens)
+
+        def still_available():
+            with background_database(epoch) as db:
+                allowed = db.execute("""
+                    SELECT 1 FROM vault_documents d JOIN users u ON u.id=d.owner_id
+                    JOIN temporary_intake i ON i.document_id=d.id AND i.revision=d.revision
+                    WHERE d.id=? AND d.owner_id=? AND d.revision=? AND u.active=1
+                      AND i.state='queued' AND i.expires_at>CURRENT_TIMESTAMP
+                """, (document_id, owner, revision)).fetchone()
+                return allowed and poster_enabled(db)
+
         with background_database(epoch) as db:
             row = db.execute("""
                 SELECT d.media_type,d.content,i.attempts,i.route_hint FROM temporary_intake i
@@ -1618,6 +1647,7 @@ def create_app(test_config=None):
                                   WHERE document_id=? ORDER BY page""", (document_id,)).fetchall()
             db.execute('UPDATE temporary_intake SET attempts=attempts+1 WHERE document_id=?', (document_id,))
         proposals = []
+        extraction_review = {}
         state = 'failed'
         try:
             if row['attempts'] < 3:
@@ -1639,43 +1669,49 @@ def create_app(test_config=None):
                     source = ''
                 encoded = source.encode('utf-8')
                 source = encoded[:poster_events.MAX_SOURCE_BYTES].decode('utf-8', errors='ignore')
-                with background_database(epoch) as db:
-                    allowed = db.execute("""
-                        SELECT 1 FROM vault_documents d JOIN users u ON u.id=d.owner_id
-                        JOIN temporary_intake i ON i.document_id=d.id AND i.revision=d.revision
-                        WHERE d.id=? AND d.owner_id=? AND d.revision=? AND u.active=1
-                          AND i.state='queued' AND i.expires_at>CURRENT_TIMESTAMP
-                    """, (document_id, owner, revision)).fetchone()
-                    if not allowed or not poster_enabled(db):
-                        return
+                if not still_available():
+                    return
                 if source.strip():
+                    if media_type != 'text/plain':
+                        excerpt_end = len(source.encode('utf-8'))
+                        preview_limit = document_vault.INDEX_LIMIT
+                        extraction_review = {
+                            'model_text': source,
+                            'remaining_text': encoded[excerpt_end:preview_limit].decode('utf-8', errors='ignore'),
+                            'preview_limited': len(encoded) > preview_limit,
+                        }
                     state = 'failed'
-                    hint = row['route_hint']
-                    messages = intake_routing.messages(source)
-                    if hint != 'auto':
-                        messages[0]['content'] += f' The user selected the {hint} route; use it only if supported by the source.'
-                    response = intake_completion(job, messages, intake_routing.SCHEMA)
-                    kind, data = intake_routing.decode(
-                        response, source, truncated=len(encoded) > poster_events.MAX_SOURCE_BYTES)
-                    if hint not in ('auto', kind):
-                        kind = 'manual'
-                    if kind == 'calendar' and isinstance(data, list):
-                        proposals = calendar_drafts(job, intake_routing.normalized(source), json.dumps(data),
-                                                    allow_yearless=True)
-                    elif kind in ('recipe', 'flyer'):
-                        proposals = [{'kind': kind, 'draft': data}]
-                    state = 'ready' if proposals else 'no_draft'
+                    route = row['route_hint']
+                    if route == 'auto':
+                        response = complete(source, route, intake_routing.CLASSIFICATION_SCHEMA)
+                        route = intake_routing.classification(response)
+                        if not still_available():
+                            return
+                    if route in intake_routing.EXTRACTION_SCHEMAS:
+                        response = complete(source, route, intake_routing.EXTRACTION_SCHEMAS[route])
+                        kind, data = intake_routing.decode(
+                            response, source, truncated=len(encoded) > poster_events.MAX_SOURCE_BYTES)
+                        if kind == route == 'calendar' and isinstance(data, list):
+                            proposals = calendar_drafts(job, intake_routing.normalized(source), json.dumps(data),
+                                                        allow_yearless=True)
+                        elif kind == route and kind in ('recipe', 'flyer'):
+                            proposals = [{'kind': kind, 'draft': data}]
+                    state = 'ready' if proposals else 'mixed' if route == 'mixed' else 'no_draft'
                 else:
                     state = ('ocr_off' if media_type.startswith('image/') and not image_ocr
                              else 'no_text')
         except ChatProviderError:
             pass
+        metrics = {'seconds': round(time.monotonic() - started, 2)}
+        if usage and all(type(count) is int and count >= 0 for pair in usage for count in pair):
+            metrics['input_tokens'], metrics['output_tokens'] = map(sum, zip(*usage))
         with background_database(epoch) as db:
             db.execute("""
-                UPDATE temporary_intake SET proposals=?,state=?,seen=0
+                UPDATE temporary_intake SET proposals=?,state=?,seen=0,analysis_metrics=?,extraction_review=?
                 WHERE document_id=? AND revision=? AND state='queued' AND expires_at>CURRENT_TIMESTAMP
                   AND EXISTS (SELECT 1 FROM vault_documents d WHERE d.id=? AND d.revision=?)
-            """, (json.dumps(proposals), state, document_id, revision, document_id, revision))
+            """, (json.dumps(proposals), state, json.dumps(metrics), json.dumps(extraction_review, ensure_ascii=False),
+                  document_id, revision, document_id, revision))
 
     def process_chat_job(job):
         if job['chat_key'][0] == 'intake':
@@ -3925,6 +3961,8 @@ def create_app(test_config=None):
         photo_pages = db.execute('SELECT page FROM temporary_intake_photos WHERE document_id=? ORDER BY page',
                                  (document_id,)).fetchall()
         kind = proposals[0].get('kind', 'calendar') if proposals else 'calendar'
+        analysis_metrics = json.loads(row['analysis_metrics'])
+        extraction_review = json.loads(row['extraction_review'])
         status = {'status': row['state'], 'result': {'proposals': proposals}}
         if kind in ('recipe', 'flyer'):
             stores = db.execute('SELECT id,name FROM flyer_stores WHERE owner_id=? ORDER BY name',
@@ -3934,11 +3972,15 @@ def create_app(test_config=None):
                 stores=stores, token=f'{document_id}:{row["revision"]}:0',
                 saved=bool(json.loads(row['applied'])), photo_pages=photo_pages,
                 intake_available=bool(wizard_model(db)),
+                analysis_metrics=analysis_metrics,
+                extraction_review=extraction_review,
             ))
             response.headers['Cache-Control'] = 'no-store'
             return response
         response = make_response(render_template('poster_events.html', poster=row, status=status,
                                                  intake=True, applied=json.loads(row['applied']),
+                                                 analysis_metrics=analysis_metrics,
+                                                 extraction_review=extraction_review,
                                                  intake_available=bool(wizard_model(db)), photo_pages=photo_pages))
         response.headers['Cache-Control'] = 'no-store'
         return response
@@ -3962,7 +4004,7 @@ def create_app(test_config=None):
         if not wizard_model(db) or row['state'] not in ('failed', 'read_failed') or row['attempts'] >= 3:
             abort(HTTPStatus.CONFLICT)
         with db:
-            db.execute("""UPDATE temporary_intake SET state='queued'
+            db.execute("""UPDATE temporary_intake SET state='queued',analysis_metrics='{}',extraction_review='{}'
                         WHERE document_id=? AND revision=? AND state IN ('failed','read_failed') AND attempts<3""",
                        (document_id, row['revision']))
         with maintenance:
@@ -3983,7 +4025,9 @@ def create_app(test_config=None):
                 abort(HTTPStatus.CONFLICT)
             revision = secrets.token_urlsafe(18)
             db.execute('UPDATE vault_documents SET revision=? WHERE id=?', (revision, document_id))
-            db.execute("""UPDATE temporary_intake SET revision=?,route_hint=?,state='queued',proposals='[]',seen=0
+            db.execute("""UPDATE temporary_intake
+                          SET revision=?,route_hint=?,state='queued',proposals='[]',seen=0,
+                              analysis_metrics='{}',extraction_review='{}'
                           WHERE document_id=?""", (revision, hint, document_id))
         with maintenance:
             enqueue_intake(db, request_state['restore_epoch'])

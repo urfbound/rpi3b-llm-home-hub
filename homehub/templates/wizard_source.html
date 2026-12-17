@@ -1,3 +1,18 @@
+{% if analysis_metrics %}
+<p class="muted">Analysis time: {{ '%.2f'|format(analysis_metrics.seconds) }} s (excluding queue wait){% if analysis_metrics.input_tokens is defined %} · {{ analysis_metrics.input_tokens }} input tokens · {{ analysis_metrics.output_tokens }} output tokens{% endif %}</p>
+{% endif %}
+{% if extraction_review %}
+<details class="wizard-extracted-text">
+  <summary>Text extracted from the document</summary>
+  <p class="muted">Excerpt used for model analysis</p>
+  <pre tabindex="0" aria-label="Model excerpt"><code>{{ extraction_review.model_text }}</code></pre>
+  {% if extraction_review.remaining_text %}
+  <p class="muted">Additional text not sent to the model</p>
+  <pre tabindex="0" aria-label="Additional extracted text"><code>{{ extraction_review.remaining_text }}</code></pre>
+  {% endif %}
+  {% if extraction_review.preview_limited %}<p class="muted">The preview reached its size limit.</p>{% endif %}
+</details>
+{% endif %}
 {% for photo in photo_pages %}
 <p><a href="{{ url_for('download_intake_photo', document_id=poster.id, page=photo.page) }}">Open photo {{ photo.page }}</a></p>
 {% endfor %}
