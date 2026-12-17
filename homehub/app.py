@@ -27,7 +27,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError
 from . import constants as limits
-from . import document_vault, poster_events
+from . import document_vault, poster_events, sticky_notes
 from . import flyers
 from .chat import (ChatAlreadyPending, ChatProviderError, ChatQueueFull, ChatRequestQueue,
                    OllamaProvider, OpenAICompatibleProvider, list_ollama_models,
@@ -307,7 +307,8 @@ CREATE TABLE IF NOT EXISTS sticky_notes (
  color TEXT NOT NULL CHECK(color IN ({','.join(repr(color) for color in limits.STICKY_NOTE_COLORS)})),
  everyone INTEGER NOT NULL DEFAULT 0 CHECK(everyone IN (0,1)),
  created_at TEXT NOT NULL,
- expires_at TEXT
+ expires_at TEXT,
+ parent_note_id INTEGER REFERENCES sticky_notes(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS sticky_notes_author_active ON sticky_notes(author_user_id,expires_at);
 CREATE TABLE IF NOT EXISTS sticky_note_recipients (
@@ -921,6 +922,7 @@ def initialize_database(db_path):
                            'DEFAULT 0 CHECK(retain_history IN (0,1))')
             if 'flyer_url' not in {row[1] for row in db.execute('PRAGMA table_info(flyer_stores)')}:
                 db.execute("ALTER TABLE flyer_stores ADD COLUMN flyer_url TEXT NOT NULL DEFAULT ''")
+            sticky_notes.upgrade(db)
             if db.execute('PRAGMA foreign_key_check').fetchone():
                 raise RuntimeError('Database relationships failed verification')
             db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
@@ -2010,7 +2012,7 @@ def create_app(test_config=None):
                 'games': request.blueprint == 'games',
                 'chat': request.endpoint in ('chat_page', 'create_chat_conversation', 'view_chat',
                                              'toggle_chat_pin', 'delete_own_chat'),
-                'sticky_notes': request.endpoint in ('sticky_notes_page', 'create_sticky_note',
+                'sticky_notes': request.endpoint in ('sticky_notes_page', 'create_sticky_note', 'reply_sticky_note',
                                                      'delete_sticky_note'),
             }
             feature_tabs = [
@@ -2110,43 +2112,30 @@ def create_app(test_config=None):
     def sticky_notes_page():
         db = get_db()
         now = datetime.now(timezone.utc).isoformat()
-        notes = db.execute(
-            "SELECT DISTINCT sticky_notes.*,users.display_name AS author_name, "
-            "CASE WHEN sticky_notes.everyone=1 THEN 'Everyone' ELSE 'Selected people' END AS recipient_scope "
-            'FROM sticky_notes JOIN users ON users.id=sticky_notes.author_user_id '
-            'LEFT JOIN sticky_note_recipients ON sticky_note_recipients.note_id=sticky_notes.id '
-            'WHERE (sticky_notes.expires_at IS NULL OR sticky_notes.expires_at>?) '
-            'AND (sticky_notes.author_user_id=? OR sticky_notes.everyone=1 '
-            'OR sticky_note_recipients.user_id=?) '
-            'ORDER BY sticky_notes.created_at DESC,sticky_notes.id DESC',
-            (now, g.user['id'], g.user['id']),
-        ).fetchall()
+        stacks = sticky_notes.visible_stacks(db, g.user['id'], now)
+        selected_stack, selected_note = sticky_notes.stack_containing(
+            stacks, request.args.get('note', type=int))
+        selected_root = selected_stack[0]['id'] if selected_stack else None
+        wall = [(stack, selected_note['depth'] if root_id == selected_root else 0)
+                for root_id, stack in stacks.items()]
         users = db.execute(
             'SELECT id,display_name,username FROM users WHERE active=1 AND id<>? '
             'ORDER BY display_name COLLATE NOCASE,id', (g.user['id'],)
         ).fetchall()
-        active_count = db.execute(
-            'SELECT count(*) FROM sticky_notes WHERE author_user_id=? '
-            'AND (expires_at IS NULL OR expires_at>?)', (g.user['id'], now)
-        ).fetchone()[0]
-        return render_template('sticky_notes.html', notes=notes, users=users,
+        return render_template('sticky_notes.html', wall=wall, users=users,
                                colors=limits.STICKY_NOTE_COLORS,
                                expiry_maximum=limits.STICKY_NOTE_EXPIRY_DAYS_MAXIMUM,
-                               active_count=active_count,
+                               reply_maximum=limits.STICKY_NOTE_REPLY_MAXIMUM,
+                               active_count=sticky_notes.active_count(db, g.user['id'], now),
                                note_limit=limits.STICKY_NOTES_PER_USER_MAXIMUM)
 
     @app.post('/sticky-notes')
+    @app.post('/sticky-notes/<int:note_id>/reply', endpoint='reply_sticky_note')
     @login_required
-    def create_sticky_note():
+    def create_sticky_note(note_id=None):
         db = get_db()
         text = request.form.get('text', '').strip()
         color = request.form.get('color', '')
-        everyone = request.form.get('everyone') == '1'
-        recipient_values = request.form.getlist('recipient_ids')
-        try:
-            recipient_ids = sorted({int(value) for value in recipient_values})
-        except ValueError:
-            abort(HTTPStatus.BAD_REQUEST)
         expiry_value = request.form.get('expires_in_days', '').strip()
         try:
             expiry_days = int(expiry_value) if expiry_value else None
@@ -2157,8 +2146,16 @@ def create_app(test_config=None):
                 or (expiry_days is not None and not 1 <= expiry_days <= limits.STICKY_NOTE_EXPIRY_DAYS_MAXIMUM)
                 ):
             abort(HTTPStatus.BAD_REQUEST)
-        if not everyone and not recipient_ids:
-            recipient_ids = [g.user['id']]
+        everyone = note_id is None and request.form.get('everyone') == '1'
+        recipient_ids = []
+        if note_id is None:
+            try:
+                recipient_ids = sorted({int(value) for value in request.form.getlist('recipient_ids')})
+            except ValueError:
+                abort(HTTPStatus.BAD_REQUEST)
+            if not everyone and not recipient_ids:
+                recipient_ids = [g.user['id']]
+        db.execute('BEGIN IMMEDIATE')
         if recipient_ids:
             placeholders = ','.join('?' for _ in recipient_ids)
             valid_ids = {row[0] for row in db.execute(
@@ -2167,49 +2164,66 @@ def create_app(test_config=None):
             if valid_ids != set(recipient_ids):
                 abort(HTTPStatus.BAD_REQUEST)
         created_at = datetime.now(timezone.utc)
+        now = created_at.isoformat()
         expires_at = (created_at + timedelta(days=expiry_days)).isoformat() if expiry_days else None
-        db.execute('BEGIN IMMEDIATE')
-        active_count = db.execute(
-            'SELECT count(*) FROM sticky_notes WHERE author_user_id=? '
-            'AND (expires_at IS NULL OR expires_at>?)',
-            (g.user['id'], created_at.isoformat()),
-        ).fetchone()[0]
-        if active_count >= limits.STICKY_NOTES_PER_USER_MAXIMUM:
-            db.rollback()
-            abort(HTTPStatus.CONFLICT)
+        parent_id = root_id = None
+        if note_id is not None:
+            stack, target = sticky_notes.stack_containing(
+                sticky_notes.visible_stacks(db, g.user['id'], now), note_id)
+            if target is None or request.form.get('created_at', target['created_at']) != target['created_at']:
+                abort(HTTPStatus.NOT_FOUND)
+            tail = stack[-1]
+            if tail['depth'] >= limits.STICKY_NOTE_REPLY_MAXIMUM:
+                abort(HTTPStatus.CONFLICT, description='This stack already has the maximum number of replies.')
+            if tail['expires_at']:
+                if expires_at and expires_at > tail['expires_at']:
+                    abort(HTTPStatus.BAD_REQUEST, description='A reply cannot expire after the preceding note.')
+                expires_at = expires_at or tail['expires_at']
+            parent_id, root_id = tail['id'], tail['root_id']
+            # The expired suffix is already invisible; clear it before reusing its slot.
+            db.execute('DELETE FROM sticky_notes WHERE parent_note_id=?', (parent_id,))
+        if sticky_notes.active_count(db, g.user['id'], now) >= limits.STICKY_NOTES_PER_USER_MAXIMUM:
+            abort(HTTPStatus.CONFLICT, description='You have reached your active sticky note limit.')
         cursor = db.execute(
-            'INSERT INTO sticky_notes(author_user_id,text,color,everyone,created_at,expires_at) '
-            'VALUES(?,?,?,?,?,?)',
-            (g.user['id'], text, color, int(everyone), created_at.isoformat(), expires_at),
+            'INSERT INTO sticky_notes(author_user_id,text,color,everyone,created_at,expires_at,parent_note_id) '
+            'VALUES(?,?,?,?,?,?,?)',
+            (g.user['id'], text, color, int(everyone), now, expires_at, parent_id),
         )
         db.executemany(
             'INSERT INTO sticky_note_recipients(note_id,user_id) VALUES(?,?)',
             [(cursor.lastrowid, user_id) for user_id in recipient_ids],
         )
         db.commit()
+        if root_id is not None:
+            return redirect(url_for('sticky_notes_page', note=cursor.lastrowid, _anchor=f'sticky-{root_id}'))
         return redirect(url_for('sticky_notes_page'))
 
     @app.post('/sticky-notes/<int:note_id>/delete')
     @login_required
     def delete_sticky_note(note_id):
         db = get_db()
-        note = db.execute('SELECT author_user_id FROM sticky_notes WHERE id=?',
-                          (note_id,)).fetchone()
-        if note is None:
+        db.execute('BEGIN IMMEDIATE')
+        now = datetime.now(timezone.utc).isoformat()
+        _, note = sticky_notes.stack_containing(sticky_notes.visible_stacks(db, g.user['id'], now), note_id)
+        if note is None or request.form.get('created_at', note['created_at']) != note['created_at']:
             abort(HTTPStatus.NOT_FOUND)
-        if note['author_user_id'] != g.user['id']:
+        if note['author_user_id'] != g.user['id'] and g.user['role'] != 'admin':
             abort(HTTPStatus.FORBIDDEN)
         db.execute('DELETE FROM sticky_notes WHERE id=?', (note_id,))
         db.commit()
+        if note['parent_note_id'] is not None:
+            return redirect(url_for('sticky_notes_page', note=note['parent_note_id'],
+                                    _anchor=f"sticky-{note['root_id']}"))
         return redirect(url_for('sticky_notes_page'))
 
     @app.post('/sticky-notes/<int:note_id>/edit')
     @login_required
     def edit_sticky_note(note_id):
         db = get_db()
-        note = db.execute('SELECT author_user_id FROM sticky_notes WHERE id=?',
-                          (note_id,)).fetchone()
-        if note is None:
+        db.execute('BEGIN IMMEDIATE')
+        now = datetime.now(timezone.utc).isoformat()
+        _, note = sticky_notes.stack_containing(sticky_notes.visible_stacks(db, g.user['id'], now), note_id)
+        if note is None or request.form.get('created_at', note['created_at']) != note['created_at']:
             abort(HTTPStatus.NOT_FOUND)
         if note['author_user_id'] != g.user['id']:
             abort(HTTPStatus.FORBIDDEN)
@@ -2220,7 +2234,7 @@ def create_app(test_config=None):
         db.execute('UPDATE sticky_notes SET text=?,color=? WHERE id=?',
                    (text, color, note_id))
         db.commit()
-        return redirect(url_for('sticky_notes_page'))
+        return redirect(url_for('sticky_notes_page', note=note_id, _anchor=f"sticky-{note['root_id']}"))
 
     @app.get('/calendar')
     @app.get('/lists')

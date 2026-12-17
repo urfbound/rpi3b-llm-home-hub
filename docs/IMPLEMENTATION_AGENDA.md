@@ -448,18 +448,20 @@ approves the completed change.
   device verification and visual review on phone/light/dark remain.
 - UX follow-up: possible duplicate contacts now use a Home Hub confirmation
   dialog instead of the browser's native confirmation popup.
-- **Sticky Notes:** The page supports 32 active notes per author, 128
-  characters per note, eight colors, direct recipients or everyone, optional
-  1-to-365-day expiry, and author-only editing/deletion. Expired notes stop
-  displaying and no longer use quota. Responsive bento cards show author/date
-  and audience; owners can copy note text to the clipboard, and deletion asks
-  for confirmation. Sticky Notes is in the shared feature-tab order. Admins can
-  move feature tabs; Home remains first and Admin last. Automated privacy,
-  limits, migration, and navigation tests pass. Phone/browser review and visual
-  light/dark review remain. Add an optional sticky-note stacking layout after a
-  later design review.
-- UX follow-up: deleting a sticky note now uses a themed dialog and states that
-  the note will be removed from everyone it was shared with.
+- **Sticky Notes:** The wall supports 64 active notes and replies per author,
+  128 characters per note, eight colors, selected recipients or everyone, and
+  optional 1-to-365-day expiry. A stack holds the original plus up to 32
+  replies. It displays one note at a time with arrow navigation and outlines
+  above-left for older notes and below-right for newer notes. Replies share
+  the original audience and append to the last active note, including when
+  another reply was posted while composing. A reply cannot outlast the note
+  before it; a blank reply expiry inherits that note's expiry. Expiry or removal
+  takes that note and the replies after it off the wall and frees quota, leaving
+  earlier notes in place. Authors can edit and copy their notes; authors and
+  admins can delete notes visible to them. The themed confirmation explains
+  which notes will go away. Sticky Notes is in the shared feature-tab order;
+  Home remains first and Admin last. Verify the arrow navigation, outlines,
+  long note wrapping, and confirmations on a physical phone in light and dark.
 
 ### Chat
 

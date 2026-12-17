@@ -44,6 +44,9 @@ deleted; removing a recipient clears only that recipient's assignment. The
 migration preserves existing account and household data while adding the new
 tables and indexes.
 
+Schema version 34 adds reply links for sticky-note stacks. Existing notes
+remain standalone notes with their original authors, audience, and expiry.
+
 ## If an upgrade fails
 
 Leave the service stopped. The transactional migration should have left the
