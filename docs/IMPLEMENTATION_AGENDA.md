@@ -804,6 +804,9 @@ with the Chat suite:
   processing time and token totals when the provider reports them. The
   private review also shows extracted photo or PDF text, separating the
   model excerpt from additional text that was not sent.
+  Schema v37 upgrades v36 installations that were missing the new review
+  columns. It preserves unexpired uploads and lets queued jobs stranded at
+  the retry limit run one more time. Verify the recovery after LXC deployment.
   Review distinguishes uploads not analyzed, unreadable sources, extraction
   failures, and model replies that produced no supported suggestions.
   **Target flow:** Saving a temporary source should
