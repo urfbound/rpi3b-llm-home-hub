@@ -3,7 +3,7 @@
 {% block content %}
 <div class="page-heading"><div><h1>Review flyer import</h1><p>{{ store.name }} · {{ edition[1]|friendly_date }} to {{ edition[2]|friendly_date }}</p></div></div>
 <section class="panel">
-  <p><strong>{{ edition_status }} edition</strong> · <a href="{{ edition[0] }}" rel="noreferrer">Check source flyer</a></p>
+  <p><strong>{{ edition_status }} edition</strong> · {% if paper %}Paper flyer{% else %}<a href="{{ edition[0] }}" rel="noreferrer">Check source flyer</a>{% endif %}</p>
   <p>Verify the store, dates and offers against the selected edition before saving.
     {% if edition_status == 'Upcoming' %}These offers won’t appear in comparisons until {{ edition[1] }}.
     {% elif edition_status == 'Expired' %}These offers won’t appear as current in comparisons.{% endif %}
@@ -18,7 +18,7 @@
     {% if intake_draft %}<input type="hidden" name="intake_draft" value="{{ intake_draft }}">{% endif %}
     {% if quick %}<input type="hidden" name="mode" value="quick">{% endif %}
     <input type="hidden" name="store_id" value="{{ store.id }}">
-    <input type="hidden" name="source" value="{{ edition[0] }}">
+    <input type="hidden" name="source" value="{{ '' if paper else edition[0] }}">
     <input type="hidden" name="valid_from" value="{{ edition[1] }}">
     <input type="hidden" name="valid_to" value="{{ edition[2] }}">
     <textarea name="rows" hidden>{{ rows }}</textarea>

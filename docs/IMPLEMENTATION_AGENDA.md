@@ -771,11 +771,16 @@ with the Chat suite:
   raster or text to an inference node. Disabling image OCR pauses queued
   image jobs and hides their text results without deleting originals;
   the PDF OCR setting is independent. Native LXC smoke testing is pending.
-- **Automatic ephemeral intake (pilot implemented locally):** When
+- **Wizard (automatic temporary intake):** Wizard is a capture-first tab
+  with a private review queue, a badge for unread results, and a reorderable
+  Home quick-upload card. Users can pick Auto or a route hint, reanalyze an
+  unsaved submission, or combine up to four photos as one submission (8 MiB
+  total). A photographed flyer without a URL is tagged Paper flyer; saving
+  the offers does not keep the image. When
   poster proposals and Chat are enabled, saving a new private temporary
   source schedules analysis without requiring the search index.
   Drafts and unread notices survive restarts and expire with the source
-  after 24 hours. The owner can mute notices, reopen the inbox, or review
+  after 48 hours. The owner can mute notices, reopen the queue, or review
   and save a draft once in its destination. Verify the camera/OCR and
   notification paths on the LXC. Recipe drafts copy ingredients and method
   from the source and require the owner to enter servings before saving.

@@ -44,12 +44,11 @@
       {% endif %}
     </div>
     {% if current_user %}
-    {% if intake_unread %}<a href="{{ url_for('documents_page', temporary=1) }}">Document review ready</a>{% endif %}
     {% set visible_tabs = feature_tabs|selectattr('visible')|list %}
     <div class="compact-navigation">
       <nav class="quick-navigation" aria-label="Quick navigation">
         {% for tab in visible_tabs[:3] %}
-        <a href="{{ tab['href'] }}" {% if tab['active'] %}aria-current="page"{% endif %}>{{ tab['label'] }}</a>
+        <a href="{{ tab['href'] }}" {% if tab['active'] %}aria-current="page"{% endif %}>{{ tab['label'] }}{% if tab.id == 'wizard' and intake_unread %} <span class="chip" title="Document review ready">Review ready</span>{% endif %}</a>
         {% endfor %}
       </nav>
       <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="site-menu">More</button>
@@ -57,7 +56,7 @@
     <nav class="site-nav" id="site-menu" aria-label="Main navigation">
       <a href="{{ url_for('index') }}" {% if request.path == '/' %}aria-current="page"{% endif %}>Home</a>
       {% for tab in visible_tabs %}
-      <a href="{{ tab['href'] }}" {% if tab['active'] %}aria-current="page"{% endif %}>{{ tab['label'] }}</a>
+      <a href="{{ tab['href'] }}" {% if tab['active'] %}aria-current="page"{% endif %}>{{ tab['label'] }}{% if tab.id == 'wizard' and intake_unread %} <span class="chip" title="Document review ready">Review ready</span>{% endif %}</a>
       {% endfor %}
       {% if current_user['role'] == 'admin' %}<a href="{{ url_for('accounts') }}" {% if request.endpoint == 'accounts' %}aria-current="page"{% endif %}>Admin</a>{% endif %}
     </nav>

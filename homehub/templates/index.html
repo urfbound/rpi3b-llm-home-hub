@@ -22,6 +22,14 @@
 </section>
 <div class="grid">
   {% if page_mode == 'home' %}
+  {% if current_user['account_kind'] == 'person' %}
+  <section class="panel" id="wizard-quick-upload">
+    <h2>Quick upload</h2>
+    {% set wizard_origin = 'home' %}
+    {% include 'wizard_capture.html' %}
+    <p><a href="{{ url_for('wizard') }}">Open Wizard{% if intake_unread %} · Review ready{% endif %}</a></p>
+  </section>
+  {% endif %}
   {% if request.args.get('kind') != 'chores' %}
   <section class="panel home-chores" id="home-chores">
     <h2>Chores · {{ weekdays[home_weekday] }}</h2>

@@ -2,7 +2,7 @@
 {% block page_title %}Flyers · {% endblock %}
 {% macro offer_line(offer) %}
   {{ offer.advertised_price }}{% if offer.qualifier %} · {{ offer.qualifier }}{% endif %}
-  <small>{{ offer.valid_from|friendly_date }} to {{ offer.valid_to|friendly_date }} · <a href="{{ offer.source }}" rel="noreferrer">Source</a></small>
+  <small>{{ offer.valid_from|friendly_date }} to {{ offer.valid_to|friendly_date }} · {% if offer.source == 'Paper flyer' %}Paper flyer{% else %}<a href="{{ offer.source }}" rel="noreferrer">Source</a>{% endif %}</small>
 {% endmacro %}
 {% block content %}
 <div class="page-heading"><div><h1>Flyers</h1><p>Compare reviewed offers from your tracked stores.</p></div>
@@ -105,7 +105,7 @@
       <ul>{% for (source, start, end), offers in editions[store.id].items() %}
         <li><details>
           <summary>{{ 'Upcoming' if start > today else 'Current' }} edition · {{ start|friendly_date }} to {{ end|friendly_date }} · {{ offers|length }} offers</summary>
-          <p><a href="{{ source }}" rel="noreferrer">Source flyer</a></p>
+          <p>{% if source == 'Paper flyer' %}Paper flyer{% else %}<a href="{{ source }}" rel="noreferrer">Source flyer</a>{% endif %}</p>
           <ul>{% for offer in offers %}
             <li>{{ offer.title }} · {{ offer.advertised_price }}{% if offer.qualifier %} · {{ offer.qualifier }}{% endif %}</li>
           {% endfor %}</ul>

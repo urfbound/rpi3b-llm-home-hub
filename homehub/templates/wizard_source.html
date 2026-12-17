@@ -1,0 +1,14 @@
+{% for photo in photo_pages %}
+<p><a href="{{ url_for('download_intake_photo', document_id=poster.id, page=photo.page) }}">Open photo {{ photo.page }}</a></p>
+{% endfor %}
+{% if intake_available and poster.state != 'queued' and poster.applied == '[]' and poster.attempts < 3 %}
+<form method="post" action="{{ url_for('reroute_intake', document_id=poster.id) }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+  <label>Try a different route<select name="route_hint">
+    {% for value, name in [('auto','Auto'),('recipe','Recipe'),('flyer','Flyer'),('calendar','Event')] %}
+    <option value="{{ value }}"{% if poster.route_hint == value %} selected{% endif %}>{{ name }}</option>
+    {% endfor %}
+  </select></label>
+  <button>Analyze again</button>
+</form>
+{% endif %}

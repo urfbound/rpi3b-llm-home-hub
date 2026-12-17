@@ -75,7 +75,7 @@ RECIPE_SERVING_MIN = limits.RECIPE_SERVING_MINIMUM
 RECIPE_SERVING_MAX = limits.RECIPE_SERVING_MAXIMUM
 FEATURE_TAB_LABELS = {
     'lists': 'Lists', 'flyers': 'Flyers', 'recipes': 'Recipes',
-    'calendar': 'Calendar', 'documents': 'Documents',
+    'calendar': 'Calendar', 'documents': 'Documents', 'wizard': 'Wizard',
     'weather': 'Weather', 'rss': 'RSS', 'games': 'Games',
     'chat': 'Chat', 'sticky_notes': 'Sticky Notes', 'contacts': 'Contacts',
 }
@@ -969,6 +969,18 @@ def initialize_database(db_path):
             db.execute("""CREATE TABLE IF NOT EXISTS temporary_intake_notice_mutes (
                 user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
             )""")
+            if 'route_hint' not in {row[1] for row in db.execute('PRAGMA table_info(temporary_intake)')}:
+                db.execute("ALTER TABLE temporary_intake ADD COLUMN route_hint TEXT NOT NULL DEFAULT 'auto'")
+                db.execute("""UPDATE temporary_intake SET expires_at=datetime(expires_at,'+1 day')
+                              WHERE expires_at>CURRENT_TIMESTAMP""")
+            db.execute("""CREATE TABLE IF NOT EXISTS temporary_intake_photos (
+                document_id INTEGER NOT NULL REFERENCES vault_documents(id) ON DELETE CASCADE,
+                page INTEGER NOT NULL,
+                filename TEXT NOT NULL,
+                media_type TEXT NOT NULL,
+                content BLOB NOT NULL,
+                PRIMARY KEY(document_id,page)
+            )""")
             flyer_columns = {row[1] for row in db.execute('PRAGMA table_info(flyer_offers)')}
             if 'retain_history' not in flyer_columns:
                 db.execute('ALTER TABLE flyer_offers ADD COLUMN retain_history INTEGER NOT NULL '
@@ -1581,7 +1593,7 @@ def create_app(test_config=None):
         epoch = job['epoch']
         with background_database(epoch) as db:
             row = db.execute("""
-                SELECT d.media_type,d.content,i.attempts FROM temporary_intake i
+                SELECT d.media_type,d.content,i.attempts,i.route_hint FROM temporary_intake i
                 JOIN vault_documents d ON d.id=i.document_id AND d.revision=i.revision
                 JOIN users u ON u.id=d.owner_id AND u.active=1 AND u.account_kind='person'
                 WHERE d.id=? AND d.owner_id=? AND d.revision=? AND d.ephemeral=1
@@ -1589,6 +1601,8 @@ def create_app(test_config=None):
             """, (document_id, owner, revision)).fetchone()
             if not row or not poster_enabled(db):
                 return
+            extra = db.execute("""SELECT media_type,content FROM temporary_intake_photos
+                                  WHERE document_id=? ORDER BY page""", (document_id,)).fetchall()
             db.execute('UPDATE temporary_intake SET attempts=attempts+1 WHERE document_id=?', (document_id,))
         proposals = []
         state = 'failed'
@@ -1599,11 +1613,14 @@ def create_app(test_config=None):
                     source = bytes(row['content']).decode('utf-8-sig')
                 elif media_type == 'application/pdf' or (
                         media_type.startswith('image/') and app.config['IMAGE_OCR_ENABLED']):
-                    pages, extraction = document_vault.extract_document(
-                        row['content'], media_type, allow_ocr=app.config['DOCUMENT_OCR_ENABLED'])
-                    if extraction == 'failed':
-                        raise ChatProviderError('Text extraction failed.')
-                    source = '\n'.join(page[1] for page in pages)
+                    fragments = []
+                    for photo in (row, *extra):
+                        pages, extraction = document_vault.extract_document(
+                            photo['content'], photo['media_type'], allow_ocr=app.config['DOCUMENT_OCR_ENABLED'])
+                        if extraction == 'failed':
+                            raise ChatProviderError('Text extraction failed.')
+                        fragments.extend(page[1] for page in pages)
+                    source = '\n'.join(fragments)
                 else:
                     source = ''
                 encoded = source.encode('utf-8')
@@ -1618,9 +1635,15 @@ def create_app(test_config=None):
                     if not allowed or not poster_enabled(db):
                         return
                 if source.strip():
-                    response = intake_completion(job, intake_routing.messages(source), intake_routing.SCHEMA)
+                    hint = row['route_hint']
+                    messages = intake_routing.messages(source)
+                    if hint != 'auto':
+                        messages[0]['content'] += f' The user selected the {hint} route; use it only if supported by the source.'
+                    response = intake_completion(job, messages, intake_routing.SCHEMA)
                     kind, data = intake_routing.decode(
                         response, source, truncated=len(encoded) > poster_events.MAX_SOURCE_BYTES)
+                    if hint not in ('auto', kind):
+                        kind = 'manual'
                     if kind == 'calendar' and isinstance(data, list):
                         proposals = calendar_drafts(job, intake_routing.normalized(source), json.dumps(data))
                     elif kind in ('recipe', 'flyer'):
@@ -2099,7 +2122,7 @@ def create_app(test_config=None):
 
     @app.before_request
     def load_context():
-        if request.endpoint == 'upload_document':
+        if request.endpoint in ('upload_document', 'wizard_upload'):
             request.max_content_length = document_vault.FILE_LIMIT + 65536
         g.app_db_path = str(db_path)
         g.user = None
@@ -2183,6 +2206,7 @@ def create_app(test_config=None):
             destinations = {
                 'lists': '/lists', 'flyers': url_for('flyers_page'), 'recipes': '/recipes',
                 'calendar': '/calendar', 'documents': url_for('documents_page'),
+                'wizard': url_for('wizard'),
                 'weather': url_for('weather_page'), 'rss': url_for('rss_page'),
                 'games': url_for('games.page'), 'chat': url_for('chat_page'),
                 'sticky_notes': url_for('sticky_notes_page'),
@@ -2193,7 +2217,9 @@ def create_app(test_config=None):
                 'flyers': request.path.startswith('/flyers'),
                 'recipes': request.path.startswith('/recipes'),
                 'calendar': request.path.startswith(('/calendar', '/events')),
-                'documents': request.endpoint == 'documents_page',
+                'documents': request.endpoint == 'documents_page' and request.args.get('temporary') != '1',
+                'wizard': request.endpoint in ('wizard', 'review_intake') or
+                          (request.endpoint == 'documents_page' and request.args.get('temporary') == '1'),
                 'weather': request.endpoint == 'weather_page',
                 'rss': request.endpoint in ('rss_page', 'add_rss_feed', 'delete_rss_feed', 'move_rss_feed'),
                 'games': request.blueprint == 'games',
@@ -2207,11 +2233,12 @@ def create_app(test_config=None):
                 {'id': tab_id, 'label': FEATURE_TAB_LABELS[tab_id],
                  'href': destinations[tab_id],
                  'active': active[tab_id],
-                 'visible': tab_id != 'chat' or chat_nav_enabled}
+                 'visible': (tab_id != 'chat' or chat_nav_enabled)
+                            and (tab_id != 'wizard' or user['account_kind'] == 'person')}
                 for tab_id in feature_order
             ]
         return dict(current_user=user, csrf_token=session['csrf_token'], limits=limits,
-                    intake_unread=intake_unread,
+                    intake_unread=intake_unread, wizard_analysis=bool(user and poster_enabled(get_db())),
                     chat_nav_enabled=chat_nav_enabled, feature_tabs=feature_tabs,
                     feature_tab_order=feature_order,
                     feature_tab_labels=FEATURE_TAB_LABELS)
@@ -3726,7 +3753,11 @@ def create_app(test_config=None):
             if store is None:
                 abort(HTTPStatus.NOT_FOUND)
             try:
-                edition, rows, offers, review = flyers.parse_import(request.form, quick=quick and not approval)
+                paper = bool(intake_state and not quick and not request.form.get('source', '').strip()
+                             and db.execute("""SELECT 1 FROM vault_documents WHERE id=?
+                                               AND media_type LIKE 'image/%'""", (intake_state[0],)).fetchone())
+                edition, rows, offers, review = flyers.parse_import(
+                    request.form, quick=quick and not approval, paper=paper)
             except ValueError:
                 abort(HTTPStatus.BAD_REQUEST, description='Check the source, dates, and import size.')
             if edition[2] < cutoff:
@@ -3765,10 +3796,17 @@ def create_app(test_config=None):
             'flyers_review.html', store=store, edition=edition, rows=rows, offers=offers,
             excluded=len(review), review=review, token=f'{current}.{signature(current)}',
             edition_status=flyers.edition_status(*edition[1:], household_date.isoformat()),
-            quick=quick, comparison_price=flyers.comparison_price, intake_draft=intake_token,
+            quick=quick, comparison_price=flyers.comparison_price, intake_draft=intake_token, paper=paper,
         ))
         response.headers['Cache-Control'] = 'no-store'
         return response
+
+    @app.get('/wizard')
+    @login_required
+    def wizard():
+        if g.user['account_kind'] != 'person':
+            abort(HTTPStatus.NOT_FOUND)
+        return documents_page('document')
 
     @app.get('/resources', defaults={'collection': 'resource'})
     @app.get('/documents', defaults={'collection': 'document'})
@@ -3785,7 +3823,8 @@ def create_app(test_config=None):
             tag = document_vault.normalize_tag(tag) if tag else ''
         except document_vault.VaultError as exc:
             abort(HTTPStatus.BAD_REQUEST, description=str(exc))
-        ephemeral = collection == 'document' and request.args.get('temporary') == '1'
+        ephemeral = request.endpoint == 'wizard' or (
+            collection == 'document' and request.args.get('temporary') == '1')
         scope = {'collection': collection, 'category': category, 'tag': tag, 'ephemeral': ephemeral}
         indexing = app.config['DOCUMENT_INDEXING_ENABLED']
         db, user_id = get_db(), g.user['id']
@@ -3825,7 +3864,7 @@ def create_app(test_config=None):
 
     def intake_review_row(db, document_id):
         row = db.execute("""
-            SELECT d.id,d.filename,d.ephemeral,i.*
+            SELECT d.id,d.filename,d.ephemeral,d.media_type,i.*
             FROM temporary_intake i JOIN vault_documents d
               ON d.id=i.document_id AND d.revision=i.revision
             WHERE d.id=? AND d.owner_id=? AND d.ephemeral=1 AND i.expires_at>CURRENT_TIMESTAMP
@@ -3859,6 +3898,8 @@ def create_app(test_config=None):
                 db.execute('UPDATE temporary_intake SET seen=1 WHERE document_id=? AND revision=?',
                            (document_id, row['revision']))
         proposals = json.loads(row['proposals'])
+        photo_pages = db.execute('SELECT page FROM temporary_intake_photos WHERE document_id=? ORDER BY page',
+                                 (document_id,)).fetchall()
         kind = proposals[0].get('kind', 'calendar') if proposals else 'calendar'
         status = {'status': row['state'], 'result': {'proposals': proposals}}
         if kind in ('recipe', 'flyer'):
@@ -3867,13 +3908,14 @@ def create_app(test_config=None):
             response = make_response(render_template(
                 'intake_routed.html', poster=row, kind=kind, draft=proposals[0]['draft'],
                 stores=stores, token=f'{document_id}:{row["revision"]}:0',
-                saved=bool(json.loads(row['applied'])),
+                saved=bool(json.loads(row['applied'])), photo_pages=photo_pages,
+                intake_available=poster_enabled(db),
             ))
             response.headers['Cache-Control'] = 'no-store'
             return response
         response = make_response(render_template('poster_events.html', poster=row, status=status,
                                                  intake=True, applied=json.loads(row['applied']),
-                                                 intake_available=poster_enabled(db)))
+                                                 intake_available=poster_enabled(db), photo_pages=photo_pages))
         response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -3886,7 +3928,7 @@ def create_app(test_config=None):
                 db.execute('DELETE FROM temporary_intake_notice_mutes WHERE user_id=?', (g.user['id'],))
             else:
                 db.execute('INSERT OR IGNORE INTO temporary_intake_notice_mutes VALUES(?)', (g.user['id'],))
-        return redirect(url_for('documents_page', temporary=1))
+        return redirect(url_for('wizard'))
 
     @app.post('/documents/intake/<int:document_id>/retry')
     @login_required
@@ -3902,6 +3944,40 @@ def create_app(test_config=None):
         with maintenance:
             enqueue_intake(db, request_state['restore_epoch'])
         return redirect(url_for('review_intake', document_id=document_id))
+
+    @app.post('/documents/intake/<int:document_id>/route')
+    @login_required
+    def reroute_intake(document_id):
+        hint = request.form.get('route_hint', '')
+        if hint not in ('auto', 'recipe', 'flyer', 'calendar'):
+            abort(HTTPStatus.BAD_REQUEST)
+        db = get_db()
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            row = intake_review_row(db, document_id)
+            if not poster_enabled(db) or row['state'] == 'queued' or json.loads(row['applied']) or row['attempts'] >= 3:
+                abort(HTTPStatus.CONFLICT)
+            revision = secrets.token_urlsafe(18)
+            db.execute('UPDATE vault_documents SET revision=? WHERE id=?', (revision, document_id))
+            db.execute("""UPDATE temporary_intake SET revision=?,route_hint=?,state='queued',proposals='[]',seen=0
+                          WHERE document_id=?""", (revision, hint, document_id))
+        with maintenance:
+            enqueue_intake(db, request_state['restore_epoch'])
+        return redirect(url_for('review_intake', document_id=document_id))
+
+    @app.get('/documents/intake/<int:document_id>/photos/<int:page>')
+    @login_required
+    def download_intake_photo(document_id, page):
+        db = get_db()
+        intake_review_row(db, document_id)
+        photo = db.execute('SELECT * FROM temporary_intake_photos WHERE document_id=? AND page=?',
+                           (document_id, page)).fetchone()
+        if not photo:
+            abort(HTTPStatus.NOT_FOUND)
+        response = send_file(BytesIO(photo['content']), mimetype=photo['media_type'],
+                             download_name=photo['filename'], as_attachment=True)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
 
     @app.post('/documents/<int:document_id>/poster-events')
     @login_required
@@ -3947,7 +4023,14 @@ def create_app(test_config=None):
         if not app.config['DOCUMENT_INDEXING_ENABLED'] and (request.form.get('index') == '1'
                                                            or request.form.get('chat') == '1'):
             abort(HTTPStatus.BAD_REQUEST, description='Document indexing is disabled.')
-        uploaded = request.files.get('file') or (request.files.get('camera') if ephemeral else None)
+        files = [item for item in request.files.getlist('file') if item]
+        camera = request.files.get('camera') if ephemeral else None
+        if camera:
+            files.insert(0, camera)
+        uploaded = files[0] if files else None
+        hint = request.form.get('route_hint', 'auto')
+        if hint not in ('auto', 'recipe', 'flyer', 'calendar') or len(files) > (4 if ephemeral else 1):
+            abort(HTTPStatus.BAD_REQUEST, description='Choose a route and submit up to four photos together.')
         pasted = request.form.get('pasted_text', '').strip() if ephemeral else ''
         if uploaded is None and not pasted:
             abort(HTTPStatus.BAD_REQUEST, description='Choose a document to upload.')
@@ -3956,11 +4039,19 @@ def create_app(test_config=None):
         db = get_db()
         automatic = ephemeral and poster_enabled(db) and bool(
             setting_text(db, 'chat_poster_model') or setting_text(db, 'chat_model'))
+        wizard_source = ephemeral and bool(request.form.get('wizard'))
         try:
             if pasted:
                 filename, media_type, content = 'pasted-note.txt', 'text/plain', pasted.encode('utf-8')
             else:
                 filename, media_type, content = document_vault.validate_upload(uploaded)
+            photos = [document_vault.validate_upload(item) for item in files[1:]]
+            total_size = len(content) + sum(len(photo[2]) for photo in photos)
+            if total_size > document_vault.FILE_LIMIT:
+                raise document_vault.VaultError('A grouped submission must fit within 8 MiB total.')
+            if photos and (not media_type.startswith('image/') or any(
+                    not photo[1].startswith('image/') for photo in photos)):
+                raise document_vault.VaultError('Only photos can be grouped in one submission.')
             collection, category, tags = document_vault.classification(request.form, media_type)
             visibility, index, chat_enabled, queue_index = document_vault.options(
                 request.form, media_type, content, allow_image_ocr=app.config['IMAGE_OCR_ENABLED'])
@@ -3968,20 +4059,24 @@ def create_app(test_config=None):
                 raise document_vault.VaultError('Temporary intake is private and cannot be moved to Resources or Chat.')
             with db:
                 db.execute('BEGIN IMMEDIATE')
-                document_vault.ensure_quota(db, g.user['id'], len(content))
+                document_vault.ensure_quota(db, g.user['id'], total_size)
                 inserted = db.execute(
                     'INSERT INTO vault_documents(revision,owner_id,filename,visibility,media_type,'
                     'size,content,indexed_text,chat_enabled,index_state,collection,category,tags,ephemeral) '
                     'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                     (secrets.token_urlsafe(18), g.user['id'], filename, visibility, media_type,
-                     len(content), content, index, chat_enabled, 'queued' if queue_index else None,
+                     total_size, content, index, chat_enabled, 'queued' if queue_index else None,
                      collection, category, tags, int(ephemeral)),
                 )
                 if ephemeral:
                     db.execute("INSERT OR IGNORE INTO app_settings VALUES('ephemeral_vault_used','1')")
-                if automatic:
-                    db.execute("""INSERT INTO temporary_intake(document_id,revision)
-                                 SELECT id,revision FROM vault_documents WHERE id=?""", (inserted.lastrowid,))
+                if automatic or wizard_source or photos:
+                    db.execute("""INSERT INTO temporary_intake(document_id,revision,expires_at,route_hint,state)
+                                 SELECT id,revision,datetime('now','+2 days'),?,?
+                                 FROM vault_documents WHERE id=?""",
+                               (hint, 'queued' if automatic else 'manual', inserted.lastrowid))
+                    db.executemany('INSERT INTO temporary_intake_photos VALUES(?,?,?,?,?)',
+                                   [(inserted.lastrowid, page, *photo) for page, photo in enumerate(photos, 2)])
                 if index:
                     document_vault.add_passages(db, inserted.lastrowid, [(None, index)])
         except document_vault.VaultFull as exc:
@@ -3991,8 +4086,21 @@ def create_app(test_config=None):
         if automatic:
             with maintenance:
                 enqueue_intake(db, request_state['restore_epoch'])
-            return redirect(url_for('review_intake', document_id=inserted.lastrowid))
+            if request.form.get('wizard') != 'home':
+                return redirect(url_for('review_intake', document_id=inserted.lastrowid))
+        if request.form.get('wizard') == 'home' and ephemeral:
+            flash('Sent to Wizard.' if automatic else 'Saved to Wizard for manual review.')
+            return redirect(url_for('index', _anchor='wizard-quick-upload'))
+        if request.form.get('wizard') and ephemeral:
+            return redirect(url_for('wizard'))
         return redirect(url_for('documents_page', collection=collection, temporary=1 if ephemeral else None))
+
+    @app.post('/wizard/upload')
+    @login_required
+    def wizard_upload():
+        if request.form.get('temporary') != '1':
+            abort(HTTPStatus.BAD_REQUEST, description='Wizard accepts temporary sources only.')
+        return upload_document()
 
     @app.get('/documents/<int:document_id>/download')
     @login_required
@@ -5850,10 +5958,7 @@ def main():
                     app.logger.warning('Could not run background check: %s.', check)
             stop.wait(60)
 
-    if app.config['INFERENCE_ENABLED'] or app.config['POSTER_EVENTS_ENABLED'] or (
-                                           app.config['DOCUMENT_INDEXING_ENABLED']
-                                           and app.config['DOCUMENT_INDEX_SCHEDULED']):
-        threading.Thread(target=run_background_checks, name='homehub-background-checks', daemon=True).start()
+    threading.Thread(target=run_background_checks, name='homehub-background-checks', daemon=True).start()
     try:
         serve(app,host=host,port=int(os.environ.get('HOMEHUB_PORT', str(limits.APP_DEFAULT_PORT))),threads=2)
     finally:

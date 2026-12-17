@@ -97,8 +97,11 @@ def quick_rows(form):
                      for row in zip(*columns) if any(value.strip() for value in row))
 
 
-def parse_import(form, *, quick=False):
-    source = source_url(form.get('source', ''))
+PAPER_SOURCE = 'Paper flyer'
+
+
+def parse_import(form, *, quick=False, paper=False):
+    source = PAPER_SOURCE if paper else source_url(form.get('source', ''))
     rows = quick_rows(form) if quick else '\n'.join(form.get('rows', '').splitlines()).strip('\n')
     start = date.fromisoformat(form.get('valid_from', ''))
     end = date.fromisoformat(form.get('valid_to', ''))
