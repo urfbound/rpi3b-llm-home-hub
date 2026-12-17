@@ -47,17 +47,15 @@ initial model-only Raspberry Pi 3B benchmarks support an optional feature.
   manual entry always remains available. Import name, phone, email,
   organization, and home address when the device and browser support it;
   duplicate phone/email matches warn but do not block save.
-- Add a Sticky Notes tab with up to 32 active notes authored per user. Notes
-  are limited to 128 characters, use one of eight fixed named colors, and are
-  sent at creation to individually selected users or everyone. Each author's
-  tab shows their notes; recipients' tabs show notes addressed to them. Everyone
-  includes the author. Notes can optionally expire 1 to 365 days after
-  creation. Expired notes disappear from all walls and no longer count toward
-  the active limit. Notes cannot be edited after creation and can only be
-  deleted by their author. Render notes as responsive
-  bento cards with author and creation date. Deleting a note frees its active
-  slot. Home remains first and Admin last; Sticky Notes is reorderable with the
-  other feature tabs.
+- Add a Sticky Notes tab with up to 64 active notes or replies per author.
+  Notes use one of eight colors and are limited to 128 characters. Authors
+  can keep a note private or share it with selected users or everyone.
+  Recipients can append replies without changing the original audience.
+  A stack has at most 32 replies and shows one note at a time, with arrows to
+  move through it. Notes optionally expire in 1 to 365 days, but replies
+  cannot outlast the note they follow. Authors can edit their own notes;
+  authors and admins can delete notes visible to them. Deleting or expiring
+  a note removes it and later replies, freeing their active slots.
 - An admin can set one household-wide order of feature tabs from the Admin tab
   only. Keep Home fixed at the start and Admin fixed at the end; the feature
   tabs between them can be reordered. The control's visual design is approved.
@@ -66,13 +64,6 @@ initial model-only Raspberry Pi 3B benchmarks support an optional feature.
   Contacts are private by default or shared read-only with everyone. Owners can
   create, edit, change visibility, and delete. Phone import is one contact at a
   time when the browser supports it, with a review step and manual fallback.
-- Add a Sticky Notes feature tab. Users can create up to 32 active notes, each
-  up to 128 characters, select one of eight colors, and address a note to
-  selected users or everyone. Notes can optionally expire in 1 to 365 days;
-  expired notes leave recipients' walls and free quota. Notes cannot be edited
-  after posting and only authors can delete them. Show notes as responsive
-  bento cards with author, date, and audience. Admins control feature tab order;
-  Home and Admin stay at the ends.
 - Stack all Admin cards vertically, with Accounts first. Provide jump links
   to each feature's household configuration section; keep Admin's own settings
   in the Admin tab. Show Calendar limits before Calendar retention.

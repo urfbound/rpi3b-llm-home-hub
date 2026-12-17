@@ -1,9 +1,12 @@
-from datetime import datetime, timezone
+import sqlite3
+from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from homehub.app import PH, create_app
+from homehub.app import PH, create_app, initialize_database
 
 
 @pytest.fixture
@@ -232,7 +235,7 @@ def test_expired_notes_do_not_consume_active_note_limit(app):
         db.executemany(
             "INSERT INTO sticky_notes(author_user_id,text,color,everyone,created_at) "
             "VALUES(1,?,'yellow',1,'2020-01-01T00:00:00+00:00')",
-            [(f'Active {number}',) for number in range(31)],
+            [(f'Active {number}',) for number in range(63)],
         )
         db.commit()
     response = alex.post('/sticky-notes', data={
@@ -251,10 +254,107 @@ def test_sticky_note_limit_counts_only_active_notes(app):
         db.executemany(
             "INSERT INTO sticky_notes(author_user_id,text,color,everyone,created_at) "
             "VALUES(1,?,'yellow',1,'2020-01-01T00:00:00+00:00')",
-            [(f'Active {number}',) for number in range(32)],
+            [(f'Active {number}',) for number in range(64)],
         )
         db.commit()
     response = alex.post('/sticky-notes', data={
         '_csrf': csrf(alex), 'text': 'Too many', 'color': 'yellow', 'everyone': '1',
     })
     assert response.status_code == HTTPStatus.CONFLICT
+
+
+def post_note(client, text, parent=None, **options):
+    url = '/sticky-notes' if parent is None else f'/sticky-notes/{parent}/reply'
+    return client.post(url, data={
+        '_csrf': csrf(client), 'text': text, 'color': 'yellow', **options,
+    })
+
+
+def test_reply_inherits_audience_and_stale_reply_appends(app):
+    alex, bob, carol = (sign_in(app, user) for user in ('alex', 'bob', 'carol'))
+    assert post_note(alex, 'Original note', recipient_ids='2').status_code == HTTPStatus.FOUND
+    assert post_note(carol, 'Not allowed', 1).status_code == HTTPStatus.NOT_FOUND
+    assert bob.post('/sticky-notes/1/reply', data={'text': 'No CSRF'}).status_code == HTTPStatus.BAD_REQUEST
+    assert post_note(bob, 'First reply', 1, everyone='1', recipient_ids='3').status_code == HTTPStatus.FOUND
+    response = post_note(alex, 'Second reply', 1)
+    assert response.status_code == HTTPStatus.FOUND
+    original = bob.get('/sticky-notes').data
+    assert b'Original note' in original and b'First reply' not in original
+    assert b'Next note' in original and b'1 of 3' in original
+    assert b'class="sticky-card sticky-yellow sticky-stack-newer"' in original
+    middle = bob.get('/sticky-notes?note=2').data
+    assert b'First reply' in middle and b'2 of 3' in middle
+    assert b'Previous note' in middle and b'Next note' in middle
+    assert b'class="sticky-card sticky-yellow sticky-stack-older sticky-stack-newer"' in middle
+    last = bob.get(response.location).data
+    assert b'Second reply' in last and b'3 of 3' in last
+    assert b'class="sticky-card sticky-yellow sticky-stack-older"' in last
+    assert b'First reply' not in carol.get('/sticky-notes?note=2').data
+    assert b'Second reply' not in carol.get('/sticky-notes?note=3').data
+
+
+def test_deleting_note_removes_only_that_note_and_later_replies(app):
+    alex, bob, carol = (sign_in(app, user) for user in ('alex', 'bob', 'carol'))
+    assert post_note(alex, 'Original note', everyone='1').status_code == HTTPStatus.FOUND
+    assert post_note(bob, 'Middle note', 1).status_code == HTTPStatus.FOUND
+    assert post_note(carol, 'Last note', 2).status_code == HTTPStatus.FOUND
+    assert carol.post('/sticky-notes/2/delete', data={'_csrf': csrf(carol)}).status_code == HTTPStatus.FORBIDDEN
+    assert bob.post('/sticky-notes/2/delete', data={'_csrf': csrf(bob)}).status_code == HTTPStatus.FOUND
+    assert b'Original note' in carol.get('/sticky-notes?note=3').data
+    assert b'Last note' not in carol.get('/sticky-notes?note=3').data
+    assert b'0 / 64' in bob.get('/sticky-notes').data
+    assert b'0 / 64' in carol.get('/sticky-notes').data
+    response = post_note(bob, 'Replacement reply', 1)
+    assert response.status_code == HTTPStatus.FOUND
+    assert post_note(carol, 'Another last note', 1).status_code == HTTPStatus.FOUND
+    replacement_id = parse_qs(urlsplit(response.location).query)['note'][0]
+    assert alex.post(f'/sticky-notes/{replacement_id}/delete',
+                     data={'_csrf': csrf(alex)}).status_code == HTTPStatus.FOUND
+    assert b'0 / 64' in carol.get('/sticky-notes').data
+
+
+def test_reply_expiry_cannot_outlast_tail_and_expiry_keeps_earlier_notes(app):
+    alex, bob = (sign_in(app, user) for user in ('alex', 'bob'))
+    assert post_note(alex, 'Original note', expires_in_days='10', everyone='1').status_code == HTTPStatus.FOUND
+    assert post_note(bob, 'Too late', 1, expires_in_days='11').status_code == HTTPStatus.BAD_REQUEST
+    assert post_note(bob, 'Shorter reply', 1, expires_in_days='2').status_code == HTTPStatus.FOUND
+    assert post_note(alex, 'Too late from stale form', 1, expires_in_days='3').status_code == HTTPStatus.BAD_REQUEST
+    assert post_note(alex, 'Inherited expiry', 1).status_code == HTTPStatus.FOUND
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        first, second = db.execute('SELECT expires_at FROM sticky_notes WHERE id IN (2,3) ORDER BY id')
+        assert first == second and first[0] is not None
+        past = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        db.execute('UPDATE sticky_notes SET expires_at=? WHERE id=2', (past,))
+    assert b'Original note' in alex.get('/sticky-notes?note=3').data
+    assert b'Inherited expiry' not in alex.get('/sticky-notes?note=3').data
+    assert b'0 / 64' in bob.get('/sticky-notes').data
+    assert b'1 / 64' in alex.get('/sticky-notes').data
+    assert post_note(bob, 'Fresh reply', 1).status_code == HTTPStatus.FOUND
+
+
+def test_reply_limit_and_author_quota(app):
+    alex = sign_in(app, 'alex')
+    assert post_note(alex, 'Original').status_code == HTTPStatus.FOUND
+    for index in range(32):
+        assert post_note(alex, f'Reply {index}', 1).status_code == HTTPStatus.FOUND
+    assert post_note(alex, 'Too deep', 1).status_code == HTTPStatus.CONFLICT
+    assert b'33 / 64' in alex.get('/sticky-notes').data
+    for index in range(31):
+        assert post_note(alex, f'Other note {index}').status_code == HTTPStatus.FOUND
+    assert post_note(alex, 'Over quota', 34).status_code == HTTPStatus.CONFLICT
+
+
+def test_upgraded_sticky_note_keeps_its_audience_and_can_receive_replies(app):
+    alex, bob, carol = (sign_in(app, user) for user in ('alex', 'bob', 'carol'))
+    assert post_note(alex, 'Original legacy note', recipient_ids='2').status_code == HTTPStatus.FOUND
+    path = Path(app.config['DATABASE'])
+    with sqlite3.connect(path) as db:
+        columns = {row[1] for row in db.execute('PRAGMA table_info(sticky_notes)')}
+        if 'parent_note_id' in columns:
+            db.execute('DROP INDEX sticky_notes_one_reply')
+            db.execute('ALTER TABLE sticky_notes DROP COLUMN parent_note_id')
+        db.execute('PRAGMA user_version=33')
+    initialize_database(path)
+    assert b'Original legacy note' in bob.get('/sticky-notes').data
+    assert b'Original legacy note' not in carol.get('/sticky-notes').data
+    assert post_note(bob, 'New reply to legacy note', 1).status_code == HTTPStatus.FOUND
