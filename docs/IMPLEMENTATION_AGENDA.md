@@ -787,6 +787,8 @@ with the Chat suite:
   Flyer drafts preserve complete printed offer lines; the owner selects a
   tracked store and enters the URL and dates, then uses the normal import
   review. Unknown, mixed, and unsupported layouts stay in manual review.
+  Review distinguishes uploads not analyzed, unreadable sources, extraction
+  failures, and model replies that produced no supported suggestions.
   **Target flow:** Saving a temporary source should
   immediately queue analysis and show its status; it should not require the
   user to enable indexing, run a worker manually, or choose a proposal tool.
@@ -826,13 +828,13 @@ with the Chat suite:
   validates the returned evidence and event fields. No event or Chat history
   entry is created automatically. Live small-model extraction quality remains
   to be checked.
-- **Decide how Wizard handles event dates without years:** Keep requiring
-  explicit years until reviewed. Compare asking for a year, suggesting a
-  year from an explicit publication/issue date, and suggesting the next
-  occurrence from the household date. Evaluate December-to-January
-  rollover, old uploads, and printed weekday/date conflicts. If suggestions
-  are approved, show which years were inferred and require confirmation
-  before saving.
+- **Decide when Wizard should suggest a year:** Wizard now puts events with
+  a quoted month and day but no verified year into review. The Calendar
+  editor shows the quote and leaves the date blank; the owner must enter a
+  full date and save. Compare this with suggesting a year from a printed
+  issue date or the next occurrence from the household date. Evaluate
+  December-to-January rollover, old uploads, and weekday/date conflicts.
+  Any inferred year must be identified and confirmed before saving.
 - **Next candidates:** Compare keyword retrieval with embeddings
   only on misses from the evaluation set. Profile on the CPU-only inference
   node (8 GB RAM, four i5-8500T cores); keep keyword search independent of it,
