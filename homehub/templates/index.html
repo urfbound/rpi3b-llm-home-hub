@@ -1,5 +1,12 @@
 {% extends 'base.html' %}
 {% from 'form_controls.html' import confirm_delete, field_error, form_error_notice, people_choices %}
+{% macro agenda_events(entries) %}
+  <ul class="calendar-agenda-events">
+    {% for event in entries %}
+    <li><span>{{ 'All day' if event['all_day'] else event['display_start_time'] }}</span><a href="{{ url_for('event_detail', event_id=event['id']) }}">{{ event['title'] }}</a></li>
+    {% endfor %}
+  </ul>
+{% endmacro %}
 {% block page_title %}{{ selected_date|friendly_date if page_mode == 'calendar' and selected_date else
   {'home': 'Today at home', 'calendar': 'Calendar', 'recipes': 'Recipes', 'lists': 'Lists'}[page_mode] }} · {% endblock %}
 {% block content %}
@@ -121,58 +128,25 @@
   </section>
   {% endif %}
 
-  <section class="panel home-contacts" id="contacts">
-    <div class="card-heading"><div><h2>Contacts</h2><p class="muted">Your address book</p></div>
-      {% set own_contact_count = contacts|selectattr('owner_user_id', 'equalto', current_user['id'])|list|length %}
-      <span class="muted">{{ own_contact_count }} / {{ contact_limit }}</span>
-    </div>
-    {% if current_user['account_kind'] != 'house' %}<details class="contact-create"><summary id="new-contact" class="button">New contact</summary>
-    <form method="post" action="{{ url_for('create_contact') }}" class="contact-form" id="contact-form">
-      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-      <div class="contact-fields">
-        <label>Name <input name="name" maxlength="128" required></label>
-        <label>Phone <input name="phone" maxlength="256" type="tel"></label>
-        <label>Email <input name="email" maxlength="256" type="email"></label>
-        <label>Organization <input name="organization" maxlength="256"></label>
-        <label class="contact-address">Home address <input name="home_address" maxlength="256" autocomplete="street-address"></label>
-      </div>
-      <div class="contact-actions"><label>Visibility <select name="visibility"><option value="private">Private</option><option value="shared">Shared with everyone</option></select></label>
-        <button type="button" id="phone-contact-import" hidden>Choose from phone</button>
-        <button class="primary" {% if own_contact_count >= contact_limit %}disabled{% endif %}>Add contact</button>
-      </div>
-    </form></details>{% endif %}
-    <label class="contacts-search-label">Search contacts <input id="contacts-search" type="search" autocomplete="off"></label>
-    <ul class="contact-list">
-      {% for contact in contacts %}
-      <li data-own="{{ 'true' if contact['owner_user_id'] == current_user['id'] else 'false' }}" data-phone="{{ contact['phone'] }}" data-email="{{ contact['email'] }}"><div><strong>{{ contact['name'] }}</strong> <span class="muted">{{ 'Shared' if contact['visibility'] == 'shared' else 'Private' if contact['owner_user_id'] == current_user['id'] else '' }}</span>
-        {% if contact['owner_user_id'] != current_user['id'] %}<small class="muted">Added by {{ contact['owner_name'] }}</small>{% endif %}
-        {% if contact['phone'] %}<span>{{ contact['phone'] }}</span>{% endif %}{% if contact['email'] %}<span>{{ contact['email'] }}</span>{% endif %}
-        {% if contact['organization'] %}<span>{{ contact['organization'] }}</span>{% endif %}{% if contact['home_address'] %}<span>{{ contact['home_address'] }}</span>{% endif %}
-      </div>{% if contact['owner_user_id'] == current_user['id'] %}<details class="contact-edit"><summary>Edit</summary>
-        <form method="post" action="{{ url_for('update_contact', contact_id=contact['id']) }}" class="contact-fields">
-          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-          <label>Name <input name="name" maxlength="128" required value="{{ contact['name'] }}"></label>
-          <label>Phone <input name="phone" maxlength="256" value="{{ contact['phone'] }}"></label>
-          <label>Email <input name="email" maxlength="256" type="email" value="{{ contact['email'] }}"></label>
-          <label>Organization <input name="organization" maxlength="256" value="{{ contact['organization'] }}"></label>
-          <label>Home address <input name="home_address" maxlength="256" value="{{ contact['home_address'] }}"></label>
-          <label>Visibility <select name="visibility"><option value="private" {% if contact['visibility']=='private' %}selected{% endif %}>Private</option><option value="shared" {% if contact['visibility']=='shared' %}selected{% endif %}>Shared with everyone</option></select></label>
-          <button class="primary">Save changes</button>
-        </form>
-      </details>{{ confirm_delete('delete-contact-' ~ contact['id'], url_for('delete_contact', contact_id=contact['id']), csrf_token,
-        'Delete ' ~ contact['name'] ~ '?',
-        'This contact will be permanently removed from the household address book.' if contact['visibility'] == 'shared' else 'This contact will be permanently removed from your address book.',
-        'Delete contact', 'Delete ' ~ contact['name']) }}{% endif %}</li>
-      {% else %}<li class="muted">No contacts yet.{% if current_user['account_kind'] != 'house' %} Choose <a href="#new-contact">New contact</a> to add someone.{% endif %}</li>{% endfor %}
-    </ul>
+  <section class="panel" id="contacts">
+    <h2>Contacts</h2>
+    <p>Find household and personal contacts in your address book.</p>
+    <a href="{{ url_for('contacts_page') }}">Open contacts</a>
   </section>
-  <dialog id="duplicate-contact-dialog" class="rss-dialog"><form method="dialog" class="dialog-form">
-    <h2>This contact may be a duplicate</h2><p>A contact already uses this phone number or email. Do you still want to save it?</p>
-    <div class="dialog-actions"><button value="cancel">Cancel</button><button type="button" id="save-duplicate-contact" class="primary">Save duplicate</button></div>
-  </form></dialog>
-
   {% endif %}
 
+  {% if page_mode == 'calendar' %}
+  <section class="panel calendar-agenda" id="calendar-agenda" tabindex="-1" aria-labelledby="calendar-agenda-title">
+    <div class="calendar-agenda-heading">
+      <div>
+        <h2 id="calendar-agenda-title">{{ "Today's events" if agenda_date == today else 'Events for this day' }}</h2>
+        <p class="muted"><time datetime="{{ agenda_date }}">{{ agenda_date|friendly_date }}</time></p>
+      </div>
+      {% if current_user['account_kind'] != 'house' %}<a class="button primary" href="{{ url_for('new_event', date=agenda_date) }}">Add event</a>{% endif %}
+    </div>
+    {% if day_events %}{{ agenda_events(day_events) }}{% else %}<p class="muted">No events on this day.</p>{% endif %}
+  </section>
+  {% endif %}
   {% if page_mode in ('home', 'calendar') %}
   <section class="panel calendar-panel" id="calendar">
     <div class="calendar-heading"><h2>{{ calendar_month_name }} {{ calendar_year }}</h2></div>
@@ -197,7 +171,8 @@
       </form>
       <a class="calendar-today" href="{{ calendar_today_url }}">Today</a>
     </nav>
-    <a class="button calendar-agenda-jump{{ ' calendar-agenda-jump-month' if not selected_date }}" href="#calendar-agenda">{{ 'Jump to day agenda' if selected_date else 'Jump to month agenda' }}</a>
+    {% if page_mode == 'calendar' %}<a class="button calendar-agenda-jump" href="#calendar-agenda">Jump to day agenda</a>{% endif %}
+    {% if not selected_date %}<a class="button calendar-agenda-jump calendar-agenda-jump-month" href="#calendar-month-agenda">Jump to month agenda</a>{% endif %}
     <div class="calendar-month-container"><table class="calendar-month-grid">
       <thead><tr>{% for day_name in calendar_days %}<th scope="col" aria-label="{{ day_name }}"><span class="weekday-full">{{ day_name }}</span><span class="weekday-short">{{ day_name[:3] }}</span><span class="weekday-narrow">{{ day_name[:2] }}</span></th>{% endfor %}</tr></thead>
       <tbody>
@@ -212,21 +187,18 @@
         </tr>{% endfor %}
       </tbody>
     </table></div>
-    <section class="calendar-agenda{{ ' calendar-agenda-month' if not selected_date }}" id="calendar-agenda" tabindex="-1" aria-labelledby="calendar-agenda-title">
+    {% if not selected_date %}
+    <section class="calendar-agenda calendar-agenda-month" id="calendar-month-agenda" tabindex="-1" aria-labelledby="calendar-month-agenda-title">
       <div class="calendar-agenda-heading">
-        <h3 id="calendar-agenda-title">{{ selected_date|friendly_date if selected_date else 'Events this month' }}</h3>
-        {% if current_user['account_kind'] != 'house' %}<a class="button primary" href="{{ new_event_url }}">Add event</a>{% endif %}
+        <h3 id="calendar-month-agenda-title">Events this month</h3>
+        {% if page_mode == 'home' and current_user['account_kind'] != 'house' %}<a class="button primary" href="{{ new_event_url }}">Add event</a>{% endif %}
       </div>
-      {% set agenda_days = events|selectattr('event_date', 'equalto', selected_date)|list if selected_date else events %}
-      {% for group in agenda_days|groupby('event_date') %}
-      {% if not selected_date %}<h4><time datetime="{{ group.grouper }}">{{ group.grouper|friendly_date }}</time></h4>{% endif %}
-      <ul class="calendar-agenda-events">
-        {% for event in group.list %}
-        <li><span>{{ 'All day' if event['all_day'] else event['display_start_time'] }}</span><a href="{{ url_for('event_detail', event_id=event['id']) }}">{{ event['title'] }}</a></li>
-        {% endfor %}
-      </ul>
-      {% else %}<p class="muted">No events {{ 'on this day' if selected_date else 'this month' }}.</p>{% endfor %}
+      {% for group in events|groupby('event_date') %}
+      <h4><time datetime="{{ group.grouper }}">{{ group.grouper|friendly_date }}</time></h4>
+      {{ agenda_events(group.list) }}
+      {% else %}<p class="muted">No events this month.</p>{% endfor %}
     </section>
+    {% endif %}
     {% if page_mode == 'home' and not selected_date and current_user['account_kind'] != 'house' %}
     <p class="calendar-wide-create"><a class="button primary" href="{{ new_event_url }}">Add event</a></p>
     {% endif %}
@@ -524,59 +496,5 @@ document.querySelectorAll('[data-copy-url]').forEach((button) => {
     }
   });
 });
-</script>
-<script>
-(() => {
-  const search = document.getElementById('contacts-search');
-  search?.addEventListener('input', () => {
-    const query = search.value.trim().toLocaleLowerCase();
-    document.querySelectorAll('.contact-list > li').forEach(row => {
-      row.hidden = !row.textContent.toLocaleLowerCase().includes(query);
-    });
-  });
-  document.getElementById('contact-form')?.addEventListener('submit', event => {
-    const form = event.currentTarget;
-    const phone = value => (value || '').replace(/\D/g, '');
-    const email = value => (value || '').trim().toLocaleLowerCase();
-    const candidatePhone = phone(form.elements.phone.value);
-    const candidateEmail = email(form.elements.email.value);
-    const duplicate = [...document.querySelectorAll('.contact-list > li[data-own="true"]')].some(row =>
-      (candidatePhone && phone(row.dataset.phone) === candidatePhone) ||
-      (candidateEmail && email(row.dataset.email) === candidateEmail));
-    if (duplicate && form.dataset.duplicateConfirmed !== '1') {
-      event.preventDefault();
-      document.getElementById('duplicate-contact-dialog')?.showModal();
-    }
-  });
-  document.getElementById('save-duplicate-contact')?.addEventListener('click', () => {
-    const form = document.getElementById('contact-form');
-    if (!form) return;
-    form.dataset.duplicateConfirmed = '1';
-    document.getElementById('duplicate-contact-dialog')?.close();
-    form.requestSubmit();
-  });
-  const button = document.getElementById('phone-contact-import');
-  if (!button || !('contacts' in navigator)) return;
-  navigator.contacts.getProperties().then(properties => {
-    const fields = ['name', 'tel', 'email', 'address'].filter(field => properties.includes(field));
-    if (!fields.includes('name')) return;
-    button.hidden = false;
-    button.addEventListener('click', async () => {
-      try {
-        const selected = await navigator.contacts.select(fields, {multiple: false});
-        const contact = selected[0];
-        if (!contact) return;
-        const form = document.getElementById('contact-form');
-        form.elements.name.value = (contact.name || [''])[0];
-        form.elements.phone.value = (contact.tel || [''])[0];
-        form.elements.email.value = (contact.email || [''])[0];
-        const address = (contact.address || [])[0];
-        if (address) form.elements.home_address.value = [address.addressLine, address.city, address.region, address.postalCode, address.country].filter(Boolean).join(', ');
-      } catch (error) {
-        // Cancellation leaves the manual form ready for entry.
-      }
-    });
-  }).catch(() => {});
-})();
 </script>
 {% endblock %}

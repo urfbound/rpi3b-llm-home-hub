@@ -38,14 +38,21 @@ def test_poster_proposals_use_only_ocr_then_open_a_private_unsaved_event(app, mo
     poster = indexed_poster(app, alice, monkeypatch)
     sent = []
 
-    def complete(model, messages):
+    def complete(provider, model, messages):
+        assert provider.think is False
+        assert provider.options == {'temperature': 0}
+        assert provider.format_schema['type'] == 'array'
+        assert 'evidence' in provider.format_schema['items']['required']
         sent.append((model, messages))
         return json.dumps([candidate(), candidate(title='Invented event', evidence='Not on the poster'),
                            candidate(title='Wrong date', date='2027-03-16')])
 
-    app.config['CHAT_COMPLETION'] = complete
+    monkeypatch.setattr('homehub.chat.OllamaProvider.complete', complete)
+    app.config.pop('CHAT_COMPLETION')
     with sqlite3.connect(app.config['DATABASE']) as db:
         db.execute("INSERT INTO app_settings VALUES('chat_poster_model','poster-specialist')")
+        db.execute("INSERT INTO app_settings VALUES('chat_poster_think','0')")
+        db.execute("INSERT INTO app_settings VALUES('chat_poster_temperature','0')")
     endpoint = f'/documents/{poster}/poster-events'
     assert endpoint.encode() in alice.get('/documents').data
     assert alice.post(endpoint).status_code == HTTPStatus.BAD_REQUEST

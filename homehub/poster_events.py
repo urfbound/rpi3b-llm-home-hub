@@ -8,6 +8,17 @@ from .chat import ChatProviderError
 
 
 MAX_EVENTS = 5
+EVENT_FIELDS = ('title', 'date', 'start_time', 'end_time', 'description', 'evidence')
+EVENT_SCHEMA = {
+    'type': 'array',
+    'maxItems': MAX_EVENTS,
+    'items': {
+        'type': 'object',
+        'properties': {field: {'type': 'string'} for field in EVENT_FIELDS},
+        'required': list(EVENT_FIELDS),
+        'additionalProperties': False,
+    },
+}
 MAX_SOURCE_BYTES = 2400
 REVIEW_SECONDS = 600
 MONTHS = 'January February March April May June July August September October November December'.split()
@@ -56,7 +67,7 @@ def candidates(response, source):
     if not isinstance(rows, list):
         raise ChatProviderError('The model did not return valid calendar proposals.')
 
-    fields = {'title', 'date', 'start_time', 'end_time', 'description', 'evidence'}
+    fields = set(EVENT_FIELDS)
     for row in rows[:MAX_EVENTS]:
         if not isinstance(row, dict) or row.keys() != fields or not all(isinstance(value, str) for value in row.values()):
             continue

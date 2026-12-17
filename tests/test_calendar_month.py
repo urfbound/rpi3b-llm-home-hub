@@ -97,14 +97,35 @@ def test_calendar_agenda_lists_month_or_selected_day_without_exposing_private_de
     url = '/calendar?year=2026&month=10'
     month = client.get(url).data
     assert b'>Th</span>' in month
-    agenda = month.split(b'id="calendar-agenda"', 1)[1].split(b'</section>', 1)[0]
-    assert b'href="#calendar-agenda">Jump to month agenda</a>' in month
+    agenda = month.split(b'id="calendar-month-agenda"', 1)[1].split(b'</section>', 1)[0]
+    assert b'href="#calendar-month-agenda">Jump to month agenda</a>' in month
     assert b'Morning walk' in agenda and b'Household dinner' in agenda
     selected = client.get(url + '&day=9').data
     assert b'href="#calendar-agenda">Jump to day agenda</a>' in selected
     agenda = selected.split(b'id="calendar-agenda"', 1)[1].split(b'</section>', 1)[0]
     assert b'Morning walk' in agenda and b'Household dinner' not in agenda
     assert b'Busy' in agenda and b'Private appointment' not in selected
+
+
+def test_calendar_day_card_defaults_to_household_today_even_in_another_month(client, monkeypatch):
+    monkeypatch.setattr('homehub.app.household_today', lambda: date(2026, 10, 9))
+    add_event(client, 'Today only', '2026-10-09')
+    add_event(client, 'Saturday plans', '2026-10-10')
+    add_event(client, 'November plans', '2026-11-02')
+
+    for url in ('/calendar', '/calendar?year=2026&month=11'):
+        page = client.get(url).data
+        card = page.split(b'id="calendar-agenda"', 1)[1].split(b'</section>', 1)[0]
+        assert b'October 9, 2026' in card
+        assert b'Today only' in card
+        assert b'Saturday plans' not in card and b'November plans' not in card
+        assert b'href="/events/new?date=2026-10-09"' in card
+        assert b'<table' not in card
+
+    selected = client.get('/calendar?year=2026&month=10&day=10').data
+    card = selected.split(b'id="calendar-agenda"', 1)[1].split(b'</section>', 1)[0]
+    assert b'Saturday plans' in card and b'Today only' not in card
+    assert b'/events/new?date=2026-10-10' in card
 
 
 @pytest.mark.parametrize('day', ['0', '32', 'abc'])

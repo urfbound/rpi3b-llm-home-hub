@@ -56,6 +56,13 @@ CHAT_TASK_MODELS = {
     'document_model': 'Document answers',
     'poster_model': 'Poster event proposals',
 }
+CHAT_THINK_FIELDS = ('default_think', *(field.replace('_model', '_think') for field in CHAT_TASK_MODELS))
+OLLAMA_TASK_OPTIONS = {
+    'num_predict': ('Generation token limit', 1, 8192, 1),
+    'temperature': ('Temperature', 0, 2, 'any'),
+    'num_ctx': ('Context window (tokens)', 512, 32768, 1),
+    'keep_alive': ('Keep warm (seconds; 0 unloads)', 0, 3600, 1),
+}
 CHAT_MODEL_LIMIT_DEFAULT = 1
 LOGIN_WINDOW_SECONDS = 15 * 60
 LOGIN_USERNAME_LIMIT = 5
@@ -70,7 +77,7 @@ FEATURE_TAB_LABELS = {
     'lists': 'Lists', 'flyers': 'Flyers', 'recipes': 'Recipes',
     'calendar': 'Calendar', 'documents': 'Documents',
     'weather': 'Weather', 'rss': 'RSS', 'games': 'Games',
-    'chat': 'Chat', 'sticky_notes': 'Sticky Notes',
+    'chat': 'Chat', 'sticky_notes': 'Sticky Notes', 'contacts': 'Contacts',
 }
 FEATURE_TAB_DEFAULT_ORDER = tuple(FEATURE_TAB_LABELS)
 VULGAR_FRACTIONS = {
@@ -564,6 +571,39 @@ def setting(db, key, default):
 def setting_text(db, key, default=''):
     row = db.execute('SELECT value FROM app_settings WHERE key=?', (key,)).fetchone()
     return row['value'] if row else default
+
+def ollama_task_settings(db, task):
+    think = {'1': True, '0': False}.get(setting_text(db, f'chat_{task}_think'))
+    options = {}
+    for option in OLLAMA_TASK_OPTIONS:
+        value = setting_text(db, f'chat_{task}_{option}')
+        if value:
+            options[option] = float(value) if option == 'temperature' else int(value)
+    return {'think': think, 'keep_alive': options.pop('keep_alive', None), 'options': options}
+
+
+def ollama_option_updates(form):
+    updates = []
+    for field in CHAT_THINK_FIELDS:
+        updates.append((f'chat_{field}', '1' if form.get(field) == '1' else '0'))
+        task = field.removesuffix('_think')
+        for option, (label, minimum, maximum, _) in OLLAMA_TASK_OPTIONS.items():
+            field_name = f'{task}_{option}'
+            if field_name not in form:
+                continue
+            raw = form[field_name].strip()
+            value = ''
+            if raw:
+                try:
+                    number = float(raw) if option == 'temperature' else int(raw)
+                    if not minimum <= number <= maximum:
+                        raise ValueError
+                except ValueError:
+                    abort(HTTPStatus.BAD_REQUEST,
+                          description=f'{label} must be between {minimum} and {maximum}.')
+                value = str(number)
+            updates.append((f'chat_{field_name}', value))
+    return updates
 
 def feature_tab_order(db):
     try:
@@ -1450,12 +1490,13 @@ def create_app(test_config=None):
     maintenance = threading.Condition()
     request_state = {'active': 0, 'restoring': False, 'restore_epoch': 0}
 
-    def chat_provider(kind, endpoint):
+    def chat_provider(kind, endpoint, *, ollama=None, format_schema=None):
+        settings = ollama or {}
         if kind == 'remote_ollama':
-            return OllamaProvider(endpoint, allow_remote=True)
+            return OllamaProvider(endpoint, allow_remote=True, format_schema=format_schema, **settings)
         if kind == 'openai_compatible':
             return OpenAICompatibleProvider(endpoint, api_key=app.config['CHAT_API_KEY'])
-        return OllamaProvider(app.config['OLLAMA_BASE_URL'])
+        return OllamaProvider(app.config['OLLAMA_BASE_URL'], format_schema=format_schema, **settings)
 
     def chat_models_for(kind, endpoint):
         if kind == 'remote_ollama':
@@ -1495,7 +1536,8 @@ def create_app(test_config=None):
         g.pop('db', None)
         if not source:
             raise ChatProviderError('No recognized text is available for this poster.')
-        provider = chat_provider(job['provider'], job['endpoint'])
+        provider = chat_provider(job['provider'], job['endpoint'], ollama=job['ollama_settings'],
+                                 format_schema=poster_events.EVENT_SCHEMA)
         completion = app.config.get('CHAT_COMPLETION') or provider.complete
         response = completion(job['model'], poster_events.messages(source))
         proposals = []
@@ -1547,7 +1589,9 @@ def create_app(test_config=None):
             rss_sources = None
             response_model = job['model']
             shopping_proposal = None
-            provider = chat_provider(job.get('provider', 'local_ollama'), job.get('endpoint', ''))
+            provider_kind = job.get('provider', 'local_ollama')
+            endpoint = job.get('endpoint', '')
+            provider = chat_provider(provider_kind, endpoint, ollama=job.get('default_ollama'))
             queue = app.extensions['homehub_chat_queue']
 
             def on_chunk(text):
@@ -1634,8 +1678,12 @@ def create_app(test_config=None):
                                 }, ensure_ascii=False)},
                             ]
                             document_model = job.get('document_model') or job['model']
-                            answer = (completion(document_model, isolated) if completion is not None
-                                      else provider.complete(document_model, isolated))
+                            if completion is not None:
+                                answer = completion(document_model, isolated)
+                            else:
+                                document_provider = chat_provider(
+                                    provider_kind, endpoint, ollama=job.get('document_ollama'))
+                                answer = document_provider.complete(document_model, isolated)
                             if not isinstance(answer, str) or not answer.strip():
                                 raise ChatProviderError('The model returned an empty document answer.')
                         else:
@@ -1692,7 +1740,9 @@ def create_app(test_config=None):
                             if completion is not None:
                                 response = completion(response_model, summary_messages)
                             else:
-                                response = provider.complete(
+                                rss_provider = chat_provider(
+                                    provider_kind, endpoint, ollama=job.get('rss_ollama'))
+                                response = rss_provider.complete(
                                     response_model, summary_messages, on_chunk=on_chunk, on_phase=on_phase,
                                 )
                         break
@@ -1816,11 +1866,12 @@ def create_app(test_config=None):
             lower, lower_id = rss_digest.digest_window(db, schedule)
             articles = rss_digest.private_articles(db, user_id, lower, lower_id, cutoff)
             model = setting_text(db, 'chat_rss_model') or setting_text(db, 'chat_model')
+            ollama = ollama_task_settings(db, 'rss')
             provider_kind = setting_text(db, 'chat_provider', 'local_ollama')
             endpoint = setting_text(db, 'chat_endpoint')
         sections = []
         if articles:
-            provider = chat_provider(provider_kind, endpoint)
+            provider = chat_provider(provider_kind, endpoint, ollama=ollama)
             completion = app.config.get('CHAT_COMPLETION')
 
             def complete(messages):
@@ -2000,6 +2051,7 @@ def create_app(test_config=None):
                 'weather': url_for('weather_page'), 'rss': url_for('rss_page'),
                 'games': url_for('games.page'), 'chat': url_for('chat_page'),
                 'sticky_notes': url_for('sticky_notes_page'),
+                'contacts': url_for('contacts_page'),
             }
             active = {
                 'lists': request.path.startswith('/lists'),
@@ -2014,6 +2066,7 @@ def create_app(test_config=None):
                                              'toggle_chat_pin', 'delete_own_chat'),
                 'sticky_notes': request.endpoint in ('sticky_notes_page', 'create_sticky_note', 'reply_sticky_note',
                                                      'delete_sticky_note'),
+                'contacts': request.path.startswith('/contacts'),
             }
             feature_tabs = [
                 {'id': tab_id, 'label': FEATURE_TAB_LABELS[tab_id],
@@ -2036,6 +2089,18 @@ def create_app(test_config=None):
             with maintenance:
                 request_state['active'] -= 1
                 maintenance.notify_all()
+
+    @app.get('/contacts')
+    @login_required
+    def contacts_page():
+        contacts = get_db().execute(
+            'SELECT contacts.*,users.display_name AS owner_name FROM contacts '
+            'JOIN users ON users.id=contacts.owner_user_id '
+            "WHERE contacts.owner_user_id=? OR contacts.visibility='shared' "
+            'ORDER BY contacts.name COLLATE NOCASE,contacts.id', (g.user['id'],)
+        ).fetchall()
+        return render_template('contacts.html', contacts=contacts,
+                               contact_limit=limits.CONTACTS_PER_USER_MAXIMUM)
 
     @app.post('/contacts')
     @login_required
@@ -2063,7 +2128,7 @@ def create_app(test_config=None):
         )
         db.commit()
         flash('Contact saved.')
-        return redirect(url_for('index') + '#contacts')
+        return redirect(url_for('contacts_page', _anchor='contacts'))
 
     @app.post('/contacts/<int:contact_id>')
     @login_required
@@ -2090,7 +2155,7 @@ def create_app(test_config=None):
              fields['home_address'], visibility, contact_id, g.user['id']),
         )
         db.commit()
-        return redirect(url_for('index') + '#contacts')
+        return redirect(url_for('contacts_page', _anchor='contacts'))
 
     @app.post('/contacts/<int:contact_id>/delete')
     @login_required
@@ -2105,7 +2170,7 @@ def create_app(test_config=None):
         db.execute('DELETE FROM contacts WHERE id=?', (contact_id,))
         db.commit()
         flash('Contact deleted.')
-        return redirect(url_for('index') + '#contacts')
+        return redirect(url_for('contacts_page', _anchor='contacts'))
 
     @app.get('/sticky-notes')
     @login_required
@@ -2315,16 +2380,19 @@ def create_app(test_config=None):
         calendar_start = date(calendar_year, calendar_month, 1)
         calendar_end = date(calendar_year + (calendar_month == 12),
                             calendar_month % 12 + 1, 1)
-        month_events = [dict(row) for row in db.execute(
+        extra_date = (today.isoformat() if page_mode == 'calendar' and not selected_date
+                      and not calendar_start <= today < calendar_end else None)
+        calendar_events = [dict(row) for row in db.execute(
             'SELECT id,title,event_date,recipe_id,created_by,description,all_day,start_time,end_time,visibility '
             'FROM events '
-            'WHERE event_date>=? AND event_date<? ORDER BY event_date,all_day DESC,start_time,id',
-            (calendar_start.isoformat(), calendar_end.isoformat())
+            'WHERE (event_date>=? AND event_date<?) OR event_date=? '
+            'ORDER BY event_date,all_day DESC,start_time,id',
+            (calendar_start.isoformat(), calendar_end.isoformat(), extra_date)
         ).fetchall()]
         viewer_participant_ids = {row['event_id'] for row in db.execute(
             'SELECT event_id FROM event_participants WHERE user_id=?', (g.user['id'],)
         ).fetchall()}
-        for event in month_events:
+        for event in calendar_events:
             event['can_view_details'] = (
                 event['visibility'] == 'shared' or g.user['role'] == 'admin'
                 or event['created_by'] == g.user['id']
@@ -2385,7 +2453,7 @@ def create_app(test_config=None):
                                       'label': event['day_label'], 'events': []})
             weekend_groups[-1]['events'].append(event)
         events_by_date = {}
-        for event in month_events:
+        for event in calendar_events:
             events_by_date.setdefault(event['event_date'], []).append(event)
         calendar_weeks = []
         for week in pycalendar.Calendar(firstweekday=6).monthdayscalendar(
@@ -2467,18 +2535,15 @@ def create_app(test_config=None):
             db, home_users, home_weekday,
             week_start_for(today).isoformat()
         )
-        contacts = db.execute(
-            'SELECT contacts.*,users.display_name AS owner_name FROM contacts '
-            'JOIN users ON users.id=contacts.owner_user_id '
-            "WHERE contacts.owner_user_id=? OR contacts.visibility='shared' "
-            'ORDER BY contacts.name COLLATE NOCASE,contacts.id', (g.user['id'],)
-        ).fetchall()
+        agenda_date = (selected_date or today).isoformat()
         return render_template('index.html',
           **(recipe_draft or {}),
           recipes=visible_recipes(db, g.user, query=recipe_query, scope=recipe_scope)
           if page_mode == 'recipes' else [],
           recipe_query=recipe_query, recipe_scope=recipe_scope,
-          events=month_events, calendar_weeks=calendar_weeks,
+          events=[event for event in calendar_events if event['event_date'] != extra_date],
+          calendar_weeks=calendar_weeks,
+          agenda_date=agenda_date, day_events=events_by_date.get(agenda_date, []),
           selected_date=selected_date.isoformat() if selected_date else None,
           calendar_month=calendar_month, calendar_year=calendar_year,
           calendar_month_name=pycalendar.month_name[calendar_month],
@@ -2505,8 +2570,7 @@ def create_app(test_config=None):
           system_status=system_status_for_dashboard(
               db, g.user, app, system_monitor
           ),
-          weekend_groups=weekend_groups, just_my_events=just_my_events,
-          contacts=contacts, contact_limit=limits.CONTACTS_PER_USER_MAXIMUM)
+          weekend_groups=weekend_groups, just_my_events=just_my_events)
 
     @app.get('/rss')
     @login_required
@@ -2910,6 +2974,8 @@ def create_app(test_config=None):
         if chat_model and chat_model not in chat_models:
             chat_models.insert(0, chat_model)
         task_models = {task: setting_text(db, f'chat_{task}') for task in CHAT_TASK_MODELS}
+        task_ollama = {task: ollama_task_settings(db, task)
+                       for task in ('default', 'rss', 'document', 'poster')}
         return render_template('accounts.html', users=users, counts=counts,
                                ownership=ownership,
                                idle_hours=setting(db, 'session_idle_hours', limits.SESSION_IDLE_HOURS_DEFAULT),
@@ -2948,6 +3014,7 @@ def create_app(test_config=None):
                                inference_enabled=app.config['INFERENCE_ENABLED'],
                                chat_model=chat_model,
                                task_model_labels=CHAT_TASK_MODELS, task_models=task_models,
+                               task_ollama=task_ollama, ollama_option_fields=OLLAMA_TASK_OPTIONS,
                                chat_model_limit=setting(db, 'chat_model_limit', CHAT_MODEL_LIMIT_DEFAULT),
                                chat_provider=chat_provider_kind,
                                chat_endpoint=chat_endpoint,
@@ -3070,6 +3137,8 @@ def create_app(test_config=None):
             settings.extend((f'chat_{task}', name) for task, name in task_models.items() if task in request.form)
             if 'model_limit' in request.form:
                 settings.append(('chat_model_limit', str(model_limit)))
+            if provider_kind != 'openai_compatible' and request.form.get('thinking_settings') == '1':
+                settings.extend(ollama_option_updates(request.form))
             db.executemany(
                 'INSERT INTO app_settings(key,value) VALUES(?,?) '
                 'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
@@ -3266,6 +3335,9 @@ def create_app(test_config=None):
             'model': model,
             'rss_model': setting_text(db, 'chat_rss_model'),
             'document_model': setting_text(db, 'chat_document_model'),
+            'default_ollama': ollama_task_settings(db, 'default'),
+            'rss_ollama': ollama_task_settings(db, 'rss'),
+            'document_ollama': ollama_task_settings(db, 'document'),
             'provider': setting_text(db, 'chat_provider', 'local_ollama'),
             'endpoint': setting_text(db, 'chat_endpoint'),
             'prompt': prompt,
@@ -3613,6 +3685,7 @@ def create_app(test_config=None):
             'id': job_id, 'owner_id': owner_id,
             'chat_key': ('poster', owner_id, document_id, poster['revision']),
             'model': model, 'provider': setting_text(db, 'chat_provider', 'local_ollama'),
+            'ollama_settings': ollama_task_settings(db, 'poster'),
             'endpoint': setting_text(db, 'chat_endpoint'), 'is_admin': False,
         }
         try:

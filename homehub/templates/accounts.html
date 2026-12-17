@@ -162,6 +162,25 @@
       {% for model_name in chat_models %}<option value="{{ model_name }}" {% if model_name == chat_model or (not chat_model and loop.first) %}selected{% endif %}>{{ model_name }}</option>{% endfor %}
     </select></label>
     <p id="chat-model-discovery-status" class="muted" role="status">{% if chat_models_error %}{{ chat_models_error }}{% endif %}</p>
+    {% macro ollama_advanced(task, label) %}
+    {% set config = task_ollama[task] %}
+    <details data-ollama-advanced{% if chat_provider == 'openai_compatible' %} hidden{% endif %}>
+      <summary>Advanced · {{ label }}</summary>
+      <fieldset{% if chat_provider == 'openai_compatible' %} disabled{% endif %}>
+        <legend>Ollama options</legend>
+        <label class="radio-line"><input type="checkbox" name="{{ task }}_think" value="1"{% if config.think != false %} checked{% endif %}> Thinking</label>
+        {% for option, (caption, minimum, maximum, step) in ollama_option_fields.items() %}
+        {% set value = config.keep_alive if option == 'keep_alive' else config.options.get(option) %}
+        <label>{{ caption }}<input type="number" name="{{ task }}_{{ option }}"
+          min="{{ minimum }}" max="{{ maximum }}" step="{{ step }}"
+          value="{{ value if value is not none else '' }}" placeholder="Default"></label>
+        {% endfor %}
+        <p class="muted">Leave number fields blank to use defaults. Some models cannot switch thinking off.</p>
+      </fieldset>
+    </details>
+    {% endmacro %}
+    <input type="hidden" name="thinking_settings" value="1">
+    {{ ollama_advanced('default', 'Chat and tool calls') }}
     {% for field, label in task_model_labels.items() %}
     <label>{{ label }}<select name="{{ field }}" data-task-model>
       <option value="">Use default Chat model</option>
@@ -172,6 +191,7 @@
       <option value="{{ model_name }}"{% if model_name == task_models[field] %} selected{% endif %}>{{ model_name }}</option>
       {% endfor %}
     </select></label>
+    {{ ollama_advanced(field.replace('_model', ''), label) }}
     {% endfor %}
     <label>Maximum distinct models<input type="number" name="model_limit" min="1" max="4" value="{{ chat_model_limit }}" required></label>
     <p class="muted">The limit counts the default model plus task overrides. It does not control how many models your inference server keeps in memory.</p>
@@ -187,12 +207,19 @@
     const endpoint = document.getElementById('chat-endpoint');
     const model = document.getElementById('chat-model');
     const taskModels = document.querySelectorAll('[data-task-model]');
+    const advancedPanels = document.querySelectorAll('[data-ollama-advanced]');
+    for (const panel of advancedPanels) {
+      panel.addEventListener('invalid', () => { panel.open = true; }, true);
+    }
     const status = document.getElementById('chat-model-discovery-status');
     let pending;
     const discover = () => {
       const remote = provider.value !== 'local_ollama';
       endpoint.disabled = !remote;
       endpoint.required = remote;
+      for (const panel of advancedPanels) {
+        panel.hidden = panel.querySelector('fieldset').disabled = provider.value === 'openai_compatible';
+      }
       if (remote && !endpoint.value.trim()) {
         model.replaceChildren(new Option('Enter an API address first', ''));
         status.textContent = '';

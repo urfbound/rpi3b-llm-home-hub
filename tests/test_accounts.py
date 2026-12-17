@@ -80,6 +80,7 @@ def test_admin_can_reorder_feature_tabs_without_moving_home_or_admin(app):
     order = re.findall(rb'name="feature_order" value="([^"]+)"', order_form)
     assert [tab.decode() for tab in order] == [
         'lists', 'flyers', 'recipes', 'calendar', 'documents', 'weather', 'rss', 'games', 'chat', 'sticky_notes',
+        'contacts',
     ]
     changed = post(admin, '/admin/tab-order', feature_order=order, move='documents:up')
     assert changed.status_code == HTTPStatus.FOUND
@@ -99,7 +100,7 @@ def test_tab_order_preserves_previously_saved_relative_order(app):
     tabs = re.findall(rb'data-order-tab="([^"]+)"', page)
     assert tabs == [
         b'lists', b'flyers', b'recipes', b'calendar', b'documents',
-        b'games', b'sticky_notes', b'chat', b'rss', b'weather',
+        b'games', b'sticky_notes', b'chat', b'rss', b'weather', b'contacts',
     ]
 
 
@@ -130,7 +131,7 @@ def test_quick_navigation_prefers_first_visible_tabs_in_configured_order(
                    "VALUES('display','Display',?,'user','house')", (PH.hash('correct horse battery'),))
         db.executemany('INSERT OR REPLACE INTO app_settings(key,value) VALUES(?,?)', [
             ('feature_tab_order', '["chat","games","calendar","lists","flyers","recipes",'
-                                  '"documents","weather","rss","sticky_notes"]'),
+                                  '"documents","weather","rss","sticky_notes","contacts"]'),
             ('chat_enabled', '1'),
         ])
     client = app.test_client()
