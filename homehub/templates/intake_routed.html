@@ -4,6 +4,7 @@
 <section class="panel">
   <h1>{{ 'Review recipe' if kind == 'recipe' else 'Review flyer' }}</h1>
   <p><a href="{{ url_for('download_document', document_id=poster.id) }}">Open source: {{ poster.filename }}</a></p>
+  {% include 'wizard_source.html' %}
   {% if saved %}
   <p>This draft was saved.</p>
   {% elif kind == 'recipe' %}
@@ -32,7 +33,7 @@
     <button class="primary">Save private recipe</button>
   </form>
   {% else %}
-  <p>Choose the tracked store and enter the source URL and dates from the edition. Only offers that matched a complete source line were copied; check for missing rows and restrictions.</p>
+  <p>Choose the tracked store and enter the printed edition dates. Only offers that matched a complete source line were copied; check for missing rows and restrictions.</p>
   {% if not stores %}<p><a href="{{ url_for('flyers_page') }}">Add a tracked store in Flyers</a> before continuing.</p>{% endif %}
   <form method="post" action="{{ url_for('flyer_import') }}" data-unsaved-form>
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
@@ -41,14 +42,15 @@
       <option value="">Choose a tracked store</option>
       {% for store in stores %}<option value="{{ store.id }}">{{ store.name }}</option>{% endfor %}
     </select></label>
-    <label>Source URL<input type="url" name="source" required></label>
+    {% set is_photo = poster.media_type.startswith('image/') %}
+    <label>Source URL{% if is_photo %} (optional for a paper flyer){% endif %}<input type="url" name="source"{% if not is_photo %} required{% endif %}></label>
     <label>Starts<input type="date" name="valid_from" required></label>
     <label>Ends<input type="date" name="valid_to" required></label>
     <label>Offers (product, tab, price, optional tab and conditions)<textarea name="rows" rows="8" required>{{ draft }}</textarea></label>
     <button class="primary"{% if not stores %} disabled{% endif %}>Review flyer import</button>
   </form>
   {% endif %}
-  <p><a href="{{ url_for('documents_page', temporary=1) }}">Back to review inbox</a></p>
+  <p><a href="{{ url_for('wizard') }}">Back to Wizard</a></p>
   <form method="post" action="{{ url_for('delete_document', document_id=poster.id) }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <label><input type="checkbox" name="confirm" value="1" required> Discard source and draft</label>

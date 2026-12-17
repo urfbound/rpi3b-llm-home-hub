@@ -14,12 +14,13 @@
   </form>
   {% endif %}
   <h2>{{ store.name }}</h2>
-  {% if store.flyer_url or edition %}<p><a href="{{ store.flyer_url or edition.source }}" target="_blank" rel="noreferrer">Open official flyer (new tab)</a></p>{% endif %}
+  {% set source_url = edition.source if edition and edition.source != 'Paper flyer' else store.flyer_url %}
+  {% if source_url %}<p><a href="{{ source_url }}" target="_blank" rel="noreferrer">Open official flyer (new tab)</a></p>{% endif %}
   <form method="post" action="{{ url_for('flyer_import') }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <input type="hidden" name="store_id" value="{{ store.id }}">
     <input type="hidden" name="mode" value="quick">
-    <label>Source URL <input type="url" name="source" maxlength="500" value="{{ edition.source if edition else store.flyer_url }}" required></label>
+    <label>Source URL <input type="url" name="source" maxlength="500" value="{{ source_url }}" required></label>
     <label>From <input type="date" name="valid_from" value="{{ edition.valid_from if edition else '' }}" required></label>
     <label>Through <input type="date" name="valid_to" value="{{ edition.valid_to if edition else '' }}" required></label>
     <p class="muted">Check the dates against the edition you’re viewing.{% if edition and edition.valid_from > today %} These dates are for an upcoming edition.{% endif %}</p>

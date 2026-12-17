@@ -79,7 +79,7 @@ def test_admin_can_reorder_feature_tabs_without_moving_home_or_admin(app):
     order_form = response.data.split(b'id="tab-order-section"', 1)[1].split(b'</form>', 1)[0]
     order = re.findall(rb'name="feature_order" value="([^"]+)"', order_form)
     assert [tab.decode() for tab in order] == [
-        'lists', 'flyers', 'recipes', 'calendar', 'documents', 'weather', 'rss', 'games', 'chat', 'sticky_notes',
+        'lists', 'flyers', 'recipes', 'calendar', 'documents', 'wizard', 'weather', 'rss', 'games', 'chat', 'sticky_notes',
         'contacts',
     ]
     changed = post(admin, '/admin/tab-order', feature_order=order, move='documents:up')
@@ -99,7 +99,7 @@ def test_tab_order_preserves_previously_saved_relative_order(app):
     page = admin.get('/admin/accounts').data
     tabs = re.findall(rb'data-order-tab="([^"]+)"', page)
     assert tabs == [
-        b'lists', b'flyers', b'recipes', b'calendar', b'documents',
+        b'lists', b'flyers', b'recipes', b'calendar', b'documents', b'wizard',
         b'games', b'sticky_notes', b'chat', b'rss', b'weather', b'contacts',
     ]
 

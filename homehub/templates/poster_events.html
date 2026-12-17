@@ -4,6 +4,7 @@
 <section class="panel">
   <h1>{{ 'Document review' if intake else 'Event proposals' if poster.ephemeral else 'Poster event proposals' }}</h1>
   <p>Source: <a href="{{ url_for('download_document', document_id=poster.id) }}">{{ poster.filename }}</a></p>
+  {% if intake %}{% include 'wizard_source.html' %}{% endif %}
   {% if intake and status.status == 'queued' %}
   <p role="status">{{ 'Waiting for analysis. You can leave and return from the review inbox.' if intake_available else 'Automatic analysis is unavailable. You can add an event manually.' }}</p>
   {% if intake_available %}<script>setTimeout(() => location.reload(), 5000);</script>{% endif %}
@@ -48,6 +49,6 @@
     <button>Discard source</button>
   </form>
   {% endif %}
-  <p><a href="{{ url_for('documents_page', temporary=1 if poster.ephemeral else None) }}">Back to Documents</a></p>
+  <p><a href="{{ url_for('wizard') if poster.ephemeral else url_for('documents_page') }}">Back to {{ 'Wizard' if poster.ephemeral else 'Documents' }}</a></p>
 </section>
 {% endblock %}

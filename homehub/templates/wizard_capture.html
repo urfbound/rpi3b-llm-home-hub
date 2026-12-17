@@ -1,0 +1,12 @@
+<form method="post" action="{{ url_for('wizard_upload') }}" enctype="multipart/form-data">
+  <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+  <input type="hidden" name="temporary" value="1">
+  <input type="hidden" name="wizard" value="{{ wizard_origin|default('wizard') }}">
+  <label>Take a photo<input type="file" name="camera" accept="image/jpeg,image/png" capture="environment"></label>
+  <label>Choose a file or group up to four photos<input type="file" name="file" accept=".pdf,.txt,.png,.jpg,.jpeg" multiple></label>
+  <label>Route<select name="route_hint"><option value="auto">Auto</option><option value="recipe">Recipe</option><option value="flyer">Flyer</option><option value="calendar">Event</option></select></label>
+  <details><summary>Paste text</summary><label>Text<textarea name="pasted_text" rows="5" maxlength="16384"></textarea></label></details>
+  {% if wizard_analysis %}<p>Extracted text goes to the configured model. Sources are private and expire after 48 hours.</p>
+  {% else %}<p>Automatic analysis is off. You can still save a source for manual review.</p>{% endif %}
+  <button class="primary">Submit to Wizard</button>
+</form>
