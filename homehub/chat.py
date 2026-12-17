@@ -4,7 +4,7 @@ import json
 import logging
 import time
 from threading import Condition, Thread
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import (HTTPRedirectHandler, ProxyHandler, Request,
                             build_opener, urlopen)
@@ -208,11 +208,12 @@ class ChatProvider:
 class OllamaProvider(ChatProvider):
     """Native Ollama chat completion against a configured node."""
 
-    def __init__(self, base_url=OLLAMA_DEFAULT_URL, *, allow_remote=False):
+    def __init__(self, base_url=OLLAMA_DEFAULT_URL, *, allow_remote=False, think=None):
         self.base_url = validate_chat_endpoint(base_url, local_only=not allow_remote)
         self.allow_remote = allow_remote
+        self.think = think
 
-    def _request(self, model, messages, tools=None, *, on_chunk=None, on_phase=None):
+    def _request(self, model, messages, tools=None, *, on_chunk=None, on_phase=None, think=None):
         if not isinstance(model, str) or not model.strip() or len(model) > 128:
             raise ChatProviderError('Choose a valid installed model.')
         payload = {
@@ -223,6 +224,8 @@ class OllamaProvider(ChatProvider):
         if not self.allow_remote:
             payload['keep_alive'] = 0
             payload['options'] = {'num_ctx': CHAT_CONTEXT_TOKENS_DEFAULT}
+        if think is not None:
+            payload['think'] = think
         if tools is not None:
             payload['tools'] = tools
         request = Request(
@@ -236,6 +239,21 @@ class OllamaProvider(ChatProvider):
                     return _stream_response(response, kind='ollama',
                                             on_chunk=on_chunk, on_phase=on_phase)
                 result = json.loads(response.read(CHAT_RESPONSE_BYTES_MAXIMUM))
+        except HTTPError as exc:
+            unsupported = False
+            with exc:
+                if think is True and exc.code == 400:
+                    try:
+                        error = json.loads(exc.read(1024))
+                    except (OSError, ValueError):
+                        error = None
+                    model_name = json.dumps(model, ensure_ascii=False)
+                    unsupported = (isinstance(error, dict)
+                                   and error.get('error') == f'{model_name} does not support thinking')
+            if unsupported:
+                # Ollama rejected the option before running inference.
+                return self._request(model, messages, tools, on_chunk=on_chunk, on_phase=on_phase)
+            raise ChatProviderError('Ollama could not complete the request.') from exc
         except (OSError, URLError, TimeoutError, ValueError) as exc:
             raise ChatProviderError('Ollama could not complete the request.') from exc
         message = result.get('message') if isinstance(result, dict) else None
@@ -247,11 +265,11 @@ class OllamaProvider(ChatProvider):
         return message
 
     def complete(self, model, messages, *, on_chunk=None, on_phase=None):
-        return self._request(model, messages, on_chunk=on_chunk, on_phase=on_phase)['content'].strip()
+        return self.complete_message(model, messages, on_chunk=on_chunk, on_phase=on_phase)['content'].strip()
 
     def complete_message(self, model, messages, tools=None, *, on_chunk=None, on_phase=None):
         """Return a validated assistant message, optionally with tool calls."""
-        return self._request(model, messages, tools, on_chunk=on_chunk, on_phase=on_phase)
+        return self._request(model, messages, tools, on_chunk=on_chunk, on_phase=on_phase, think=self.think)
 
 
 class OpenAICompatibleProvider(ChatProvider):

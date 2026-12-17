@@ -173,6 +173,16 @@
       {% endfor %}
     </select></label>
     {% endfor %}
+    <fieldset id="ollama-thinking"{% if chat_provider == 'openai_compatible' %} hidden disabled{% endif %}>
+      <legend>Ollama thinking</legend>
+      <input type="hidden" name="thinking_settings" value="1">
+      <label class="radio-line"><input type="checkbox" name="default_think" value="1"{% if task_thinking.default_think %} checked{% endif %}> Chat and tool calls</label>
+      {% for field, label in task_model_labels.items() %}
+      {% set think_field = field.replace('_model', '_think') %}
+      <label class="radio-line"><input type="checkbox" name="{{ think_field }}" value="1"{% if task_thinking[think_field] %} checked{% endif %}> {{ label }}</label>
+      {% endfor %}
+      <p class="muted">Uncheck to request no thinking. Some models cannot switch thinking off.</p>
+    </fieldset>
     <label>Maximum distinct models<input type="number" name="model_limit" min="1" max="4" value="{{ chat_model_limit }}" required></label>
     <p class="muted">The limit counts the default model plus task overrides. It does not control how many models your inference server keeps in memory.</p>
     <label>Maximum waiting requests<input type="number" name="max_queue_depth" min="{{ limits.CHAT_MAX_QUEUE_DEPTH_MINIMUM }}" max="{{ limits.CHAT_MAX_QUEUE_DEPTH_MAXIMUM }}" value="{{ chat_max_queue_depth }}" required></label>
@@ -187,12 +197,14 @@
     const endpoint = document.getElementById('chat-endpoint');
     const model = document.getElementById('chat-model');
     const taskModels = document.querySelectorAll('[data-task-model]');
+    const thinking = document.getElementById('ollama-thinking');
     const status = document.getElementById('chat-model-discovery-status');
     let pending;
     const discover = () => {
       const remote = provider.value !== 'local_ollama';
       endpoint.disabled = !remote;
       endpoint.required = remote;
+      thinking.hidden = thinking.disabled = provider.value === 'openai_compatible';
       if (remote && !endpoint.value.trim()) {
         model.replaceChildren(new Option('Enter an API address first', ''));
         status.textContent = '';

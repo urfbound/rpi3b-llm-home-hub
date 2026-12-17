@@ -427,13 +427,20 @@ def test_chat_reports_stream_phases_without_exposing_reasoning(
             yield b'data: [DONE]' if openai else b'{"done":true}'
 
     opener = '_open_remote' if openai else 'urlopen'
-    monkeypatch.setattr(f'homehub.chat.{opener}', lambda *args, **kwargs: Stream())
+    payloads = []
+
+    def open_chat(request, timeout):
+        payloads.append(json.loads(request.data))
+        return Stream()
+
+    monkeypatch.setattr(f'homehub.chat.{opener}', open_chat)
     app.config.pop('CHAT_COMPLETION')
     with sqlite3.connect(app.config['DATABASE']) as db:
         db.executemany('INSERT INTO app_settings(key,value) VALUES(?,?)', [
             ('chat_provider', provider),
             ('chat_endpoint', 'https://agent.example.com:8443' if openai else ''),
             ('chat_data_tools_enabled', str(int(use_tools))),
+            ('chat_default_think', '0'),
         ])
     alice = sign_in(app, 'alice', 'alice chat password')
     bob = sign_in(app, 'bob', 'bob chat password')
@@ -465,6 +472,10 @@ def test_chat_reports_stream_phases_without_exposing_reasoning(
     history = alice.get('/chat/1').data
     assert b'Public reply' in history
     assert b'Private trace' not in history
+    if openai:
+        assert 'think' not in payloads[0]
+    else:
+        assert payloads[0]['think'] is False
 
 
 def test_chat_requires_enabled_feature_and_a_selected_model(app):
@@ -514,7 +525,8 @@ def test_rss_summary_is_local_scoped_and_never_enters_tool_enabled_context(app, 
             ]}
         return 'Ordinary reply'
 
-    def summary_completion(model, messages):
+    def summary_completion(provider, model, messages, **_kwargs):
+        assert provider.think is False
         isolated.append((model, messages))
         return '<script>model output</script> [1]'
 
@@ -523,12 +535,14 @@ def test_rss_summary_is_local_scoped_and_never_enters_tool_enabled_context(app, 
 
     monkeypatch.setattr(app_module, 'refresh_feed_now', no_fetch)
     monkeypatch.setattr(ChatDataTools, 'call', track_tool)
-    app.config.update(CHAT_COMPLETION_WITH_TOOLS=tool_completion,
-                      CHAT_COMPLETION=summary_completion)
+    monkeypatch.setattr('homehub.chat.OllamaProvider.complete', summary_completion)
+    app.config.pop('CHAT_COMPLETION')
+    app.config['CHAT_COMPLETION_WITH_TOOLS'] = tool_completion
     with sqlite3.connect(app.config['DATABASE']) as db:
         db.executemany('INSERT INTO app_settings(key,value) VALUES(?,?)', [
             ('chat_data_tools_enabled', '1'), ('rss_outbound_enabled', '0'),
             ('chat_rss_model', 'rss-specialist'),
+            ('chat_default_think', '1'), ('chat_rss_think', '0'),
         ])
         for index, (scope, owner, title, url, excerpt) in enumerate([
             ('personal', 2, 'Alice article', 'https://example.com/alice',

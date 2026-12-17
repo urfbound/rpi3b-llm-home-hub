@@ -1,4 +1,6 @@
 import json
+from io import BytesIO
+from urllib.error import HTTPError
 
 import pytest
 
@@ -87,6 +89,46 @@ def test_ollama_provider_rejects_non_loopback_before_sending(monkeypatch):
     with pytest.raises(ChatProviderError):
         OllamaProvider('http://192.168.1.9:11434').complete(
             'model', [{'role': 'user', 'content': 'Hi'}])
+
+
+@pytest.mark.parametrize('remote', [False, True])
+def test_ollama_sends_explicit_thinking_values(monkeypatch, remote):
+    calls = []
+
+    def open_chat(request, timeout):
+        calls.append(json.loads(request.data))
+        return FakeResponse({'message': {'content': 'Answer'}})
+
+    monkeypatch.setattr('homehub.chat._open_remote' if remote else 'homehub.chat.urlopen',
+                        open_chat)
+    for think in (True, False):
+        OllamaProvider(allow_remote=remote, think=think).complete_message('model', [])
+    assert calls[0]['think'] is True
+    assert calls[1]['think'] is False
+
+
+@pytest.mark.parametrize('unsupported', [False, True])
+def test_ollama_retries_only_explicit_thinking_unsupported_error(monkeypatch, unsupported):
+    calls = []
+
+    def open_chat(request, timeout):
+        calls.append(json.loads(request.data))
+        if len(calls) == 1:
+            error = '"model" does not support thinking' if unsupported else 'invalid request'
+            raise HTTPError(request.full_url, 400, 'Bad Request', {},
+                            BytesIO(json.dumps({'error': error}).encode()))
+        return FakeResponse({'message': {'content': 'Answer'}})
+
+    monkeypatch.setattr('homehub.chat.urlopen', open_chat)
+    provider = OllamaProvider(think=True)
+    if unsupported:
+        assert provider.complete('model', []) == 'Answer'
+        assert len(calls) == 2
+        assert 'think' not in calls[1]
+    else:
+        with pytest.raises(ChatProviderError):
+            provider.complete('model', [])
+        assert len(calls) == 1
 
 
 def test_ollama_provider_sends_only_supplied_tool_schemas(monkeypatch):

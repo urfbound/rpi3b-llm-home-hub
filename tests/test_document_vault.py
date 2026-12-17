@@ -241,10 +241,11 @@ def test_vault_quota_and_verified_backup(app, monkeypatch, tmp_path):
         ]
 
 
-def test_vault_chat_is_opt_in_isolated_and_revocable(app):
+def test_vault_chat_is_opt_in_isolated_and_revocable(app, monkeypatch):
     with sqlite3.connect(app.config['DATABASE']) as db:
         db.execute("INSERT INTO app_settings VALUES('chat_data_tools_enabled','1')")
         db.execute("INSERT INTO app_settings VALUES('chat_document_model','document-specialist')")
+        db.execute("INSERT INTO app_settings VALUES('chat_document_think','1')")
     alice = sign_in(app, 'alice', 'alice chat password')
     bob = sign_in(app, 'bob', 'bob chat password')
     admin = sign_in(app, 'admin', 'admin chat password')
@@ -261,12 +262,15 @@ def test_vault_chat_is_opt_in_isolated_and_revocable(app):
             {'function': {'name': 'search_document_vault', 'arguments': {'query': 'Boiler'}}},
         ]}
 
-    def summarize(model, messages):
+    def summarize(provider, model, messages):
         assert model == 'document-specialist'
+        assert provider.think is True
         isolated.append(messages)
         return '<b>Plain private reply</b>'
 
-    app.config.update(CHAT_COMPLETION_WITH_TOOLS=route_tool, CHAT_COMPLETION=summarize)
+    monkeypatch.setattr('homehub.chat.OllamaProvider.complete', summarize)
+    app.config.pop('CHAT_COMPLETION')
+    app.config['CHAT_COMPLETION_WITH_TOOLS'] = route_tool
     request = submit(alice, 'Tell me about the boiler')
     job = request.get_json()['request_id']
     status = wait_for_request(alice, job)

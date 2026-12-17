@@ -603,6 +603,10 @@ with the Chat suite:
   extraction, all on the configured provider. The distinct-model limit
   defaults to one and permits up to four; reuse of a model across tasks
   counts only once. This setting does not manage server-side model residency.
+  Native Ollama has separate thinking checkboxes for Chat/tool calls, RSS
+  summaries/digests, document answers, and poster event proposals. Unsaved
+  settings leave model defaults alone; saved choices request on/off even when
+  a task uses the default Chat model. OpenAI-compatible APIs are unchanged.
 - **F4 — Working-state bubbles (implemented locally):** Keep queue position
   separate. Show Working… until a stream reports reasoning (`🧠...`) or starts
   sending a reply (`🗣️...`). Do not expose or save structured reasoning text.

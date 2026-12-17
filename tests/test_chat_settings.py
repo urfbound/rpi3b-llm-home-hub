@@ -106,6 +106,22 @@ def test_chat_cannot_be_enabled_without_an_installed_model(app, model):
     assert setting_values(app) == {}
 
 
+def test_ollama_thinking_checkboxes_save_independent_task_values(app):
+    admin = sign_in(app, 'admin', 'admin chat password')
+    page = admin.get('/admin/accounts').data
+    for field in ('default_think', 'rss_think', 'document_think', 'poster_think'):
+        assert f'name="{field}"'.encode() in page
+
+    fields = dict(model='gemma3:270m', max_queue_depth='2', pairs_per_chat='12')
+    assert post(admin, **fields, thinking_settings='1',
+                default_think='1', poster_think='1').status_code == HTTPStatus.FOUND
+    expected = {'chat_default_think': '1', 'chat_rss_think': '0',
+                'chat_document_think': '0', 'chat_poster_think': '1'}
+    assert {key: setting_values(app).get(key) for key in expected} == expected
+    assert post(admin, **fields).status_code == HTTPStatus.FOUND
+    assert {key: setting_values(app).get(key) for key in expected} == expected
+
+
 def test_distinct_task_models_are_limited_and_verified(app):
     admin = sign_in(app, 'admin', 'admin chat password')
     fields = dict(chat_enabled='1', model='gemma3:270m', max_queue_depth='8',
