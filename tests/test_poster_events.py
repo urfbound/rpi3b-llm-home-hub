@@ -28,6 +28,56 @@ def test_wizard_capture_is_available_from_home_and_has_its_own_tab(app):
     assert b'Capture or upload' not in alice.get('/documents').data
 
 
+def test_admin_can_enable_and_pause_wizard_analysis_without_a_restart(app, monkeypatch):
+    app.config.update(POSTER_EVENTS_ENABLED=False, IMAGE_OCR_ENABLED=False)
+    monkeypatch.setattr('homehub.app.list_ollama_models', lambda *_: ['gemma3:270m'])
+    admin = sign_in(app, 'admin', 'admin chat password')
+    alice = sign_in(app, 'alice', 'alice chat password')
+    settings = '/admin/wizard/settings'
+    assert b'Enable automatic Wizard analysis' in admin.get('/admin/accounts').data
+    assert b'Automatic analysis is off' in alice.get('/wizard').data
+    assert alice.post(settings, data={
+        '_csrf': csrf(alice), 'poster_events_enabled': '1',
+    }).status_code == HTTPStatus.FORBIDDEN
+    assert admin.post(settings, data={'poster_events_enabled': '1'}).status_code == HTTPStatus.BAD_REQUEST
+
+    def save(**choices):
+        response = admin.post(settings, data={'_csrf': csrf(admin), **choices})
+        assert response.location == '/admin/accounts#wizard-settings-section'
+
+    save(poster_events_enabled='1', image_ocr_enabled='1')
+    assert b'Automatic analysis is off' not in alice.get('/wizard').data
+    app.config['CHAT_COMPLETION'] = lambda *_: json.dumps([candidate()])
+    monkeypatch.setattr(document_vault, 'extract_document', lambda *args, **kwargs:
+                        ([(None, POSTER)], 'ready'))
+
+    def upload_photo():
+        response = alice.post('/wizard/upload', data={
+            '_csrf': csrf(alice), 'temporary': '1', 'wizard': 'wizard',
+            'file': (BytesIO(png()), 'poster.png'),
+        })
+        assert app.extensions['homehub_chat_queue'].wait_idle(5)
+        return alice.get(response.location).data
+
+    assert b'Science Fair' in upload_photo()
+    save(poster_events_enabled='1')
+    assert b'Image text recognition is off. The model was not called.' in upload_photo()
+    save()
+    assert b'Automatic analysis is off' in alice.get('/wizard').data
+    restarted = create_app({**app.config, 'POSTER_EVENTS_ENABLED': True})
+    assert b'Automatic analysis is off' in sign_in(
+        restarted, 'alice', 'alice chat password').get('/wizard').data
+
+
+@pytest.mark.parametrize('switch', ['DOCUMENT_INDEXING_ENABLED', 'INFERENCE_ENABLED'])
+def test_installation_disable_still_blocks_wizard_analysis(app, switch):
+    app.config.update(POSTER_EVENTS_ENABLED=True, IMAGE_OCR_ENABLED=True)
+    alice = sign_in(app, 'alice', 'alice chat password')
+    assert b'Automatic analysis is off' not in alice.get('/wizard').data
+    app.config[switch] = False
+    assert b'Automatic analysis is off' in alice.get('/wizard').data
+
+
 def test_grouped_wizard_photos_are_one_private_submission_with_48_hour_expiry(app, monkeypatch):
     app.config.update(POSTER_EVENTS_ENABLED=True, IMAGE_OCR_ENABLED=True)
     first, second = png(), png((128, 128))

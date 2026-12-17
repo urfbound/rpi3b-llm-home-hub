@@ -7,6 +7,6 @@
   <label>Route<select name="route_hint"><option value="auto">Auto</option><option value="recipe">Recipe</option><option value="flyer">Flyer</option><option value="calendar">Event</option></select></label>
   <details><summary>Paste text</summary><label>Text<textarea name="pasted_text" rows="5" maxlength="16384"></textarea></label></details>
   {% if wizard_analysis %}<p>Extracted text goes to the configured model. Sources are private and expire after 48 hours.</p>
-  {% else %}<p>Automatic analysis is off. You can still save a source for manual review.</p>{% endif %}
+  {% else %}<p>Automatic analysis is off. You can still save a source for manual review.{% if g.user.role == 'admin' %} <a href="{{ url_for('accounts') }}#wizard-settings-section">Check Wizard settings</a>.{% endif %}</p>{% endif %}
   <button class="primary">Submit to Wizard</button>
 </form>

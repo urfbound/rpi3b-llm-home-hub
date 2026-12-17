@@ -81,23 +81,31 @@ search, install `tesseract-ocr` and `tesseract-ocr-eng` plus the optional
 Python `image-ocr` extra (Pillow) in the service virtual environment.
 For an existing standard install, add Pillow with
 `sudo /opt/homehub/.venv/bin/python -m pip install 'Pillow>=12,<13'`.
-Set `HOMEHUB_IMAGE_OCR=1` and restart. The same scheduled check or manual
-`index-documents` command processes opted-in images. This does not require
+In **Admin → Wizard & OCR**, check **Enable local image OCR** and save.
+The same scheduled check or manual `index-documents` command processes
+opted-in images. This does not require
 Poppler or a model server. The worker accepts up to 16 megapixels for OCR
 and reduces the longest side to at most 1600 pixels. Turning the switch off
 pauses those jobs and hides OCR hits while keeping originals and indexes.
 
 To verify the feature on the LXC, opt a private PNG or JPEG with a distinctive
 printed phrase into indexing, then search for it as the owner and a second
-account. Disable image OCR, restart, and confirm the hit disappears and the
+account. Disable image OCR in Admin and confirm the hit disappears and the
 original still downloads. Measure peak memory and elapsed time on a
 representative receipt or poster.
 
 ### Optional poster event proposals
 
-Set `HOMEHUB_POSTER_EVENTS=1` and restart to enable the feature on an
-installation with document indexing, image OCR, and Chat enabled. On an
-indexed image you own, choose **Suggest calendar events** to send limited
+In **Admin → Wizard & OCR**, check **Enable automatic Wizard analysis** and
+save. This needs document indexing and Chat with a model selected. For
+photos, also enable local image OCR. Admin changes take effect without
+restarting the service. Unsaved settings use the existing
+`HOMEHUB_POSTER_EVENTS` and `HOMEHUB_IMAGE_OCR` defaults; once saved, the
+Admin choices take precedence. Inference and document indexing deployment
+switches still apply. Uploads saved for manual review while analysis was
+off can be rerun using **Analyze again** before they expire.
+
+On an indexed image you own, choose **Suggest calendar events** to send limited
 recognized text to the configured Chat model; Home Hub never sends the
 image. Use a poster with a spelled-out English date and year (or an ISO
 date). Compare the proposed dates and times to the poster, then use
