@@ -314,7 +314,8 @@ def test_wizard_review_reports_when_analysis_never_ran(app):
     assert b'Automatic analysis did not run for this upload.' in alice.get(review_url).data
 
 
-def test_temporary_text_opens_a_durable_owner_only_review(app):
+@pytest.mark.parametrize('legacy', [False, True], ids=['current-schema', 'v35-calendar-draft'])
+def test_temporary_text_opens_a_durable_owner_only_review(app, legacy):
     app.config['POSTER_EVENTS_ENABLED'] = True
     app.config['CHAT_COMPLETION'] = lambda model, messages: json.dumps([candidate()])
     alice = sign_in(app, 'alice', 'alice chat password')
@@ -325,6 +326,23 @@ def test_temporary_text_opens_a_durable_owner_only_review(app):
     assert response.status_code == HTTPStatus.FOUND
     assert app.extensions['homehub_chat_queue'].wait_idle(5)
     assert '/intake/' in response.location
+    if legacy:
+        with sqlite3.connect(app.config['DATABASE']) as db:
+            proposals = json.loads(db.execute('SELECT proposals FROM temporary_intake').fetchone()[0])
+            for proposal in proposals:
+                proposal.pop('kind', None)  # The original Wizard stored only calendar drafts.
+            db.execute("UPDATE temporary_intake SET proposals=?,expires_at=datetime('now','+1 day')",
+                       (json.dumps(proposals),))
+            db.executescript('''
+                DROP TABLE temporary_intake_photos;
+                ALTER TABLE temporary_intake DROP COLUMN route_hint;
+                ALTER TABLE temporary_intake DROP COLUMN analysis_metrics;
+                ALTER TABLE temporary_intake DROP COLUMN extraction_review;
+                PRAGMA user_version=35;
+            ''')
+        app = create_app(app.config)
+        alice = sign_in(app, 'alice', 'alice chat password')
+        bob = sign_in(app, 'bob', 'bob chat password')
     assert bob.get(response.location).status_code == HTTPStatus.NOT_FOUND
     assert b'Document review ready' in alice.get('/documents').data
     assert b'Document review ready' not in bob.get('/documents').data
@@ -353,13 +371,31 @@ def test_temporary_text_opens_a_durable_owner_only_review(app):
         assert db.execute('SELECT COUNT(*) FROM temporary_intake').fetchone() == (0,)
 
 
-def test_queued_camera_intake_recovers_after_restart_without_sending_the_image(app, monkeypatch):
+@pytest.mark.parametrize(('missing_columns', 'attempts'), [
+    pytest.param((), 0, id='current-schema'),
+    pytest.param(('analysis_metrics', 'extraction_review'), 0, id='v36-before-metrics'),
+    pytest.param(('analysis_metrics', 'extraction_review'), 3, id='v36-stranded-before-metrics'),
+    pytest.param(('extraction_review',), 3, id='v36-stranded-before-preview'),
+])
+def test_queued_camera_intake_recovers_after_restart_without_sending_the_image(
+        app, monkeypatch, missing_columns, attempts):
     app.config.update(POSTER_EVENTS_ENABLED=True, IMAGE_OCR_ENABLED=True)
     alice = sign_in(app, 'alice', 'alice chat password')
     monkeypatch.setattr(app.extensions['homehub_chat_queue'], 'enqueue', lambda *args, **kwargs: None)
-    upload_response = upload(alice, 'photo.png', png(), temporary='1', route_hint='calendar')
+    upload_response = alice.post('/wizard/upload', data={
+        '_csrf': csrf(alice), 'temporary': '1', 'wizard': 'wizard', 'route_hint': 'calendar',
+        'camera': (BytesIO(png()), 'photo.png'),
+    })
     assert upload_response.status_code == HTTPStatus.FOUND
     assert b'Waiting for analysis' in alice.get(upload_response.location).data
+    if missing_columns:
+        # These Wizard changes shipped without changing v36's version marker.
+        with sqlite3.connect(app.config['DATABASE']) as db:
+            for column in missing_columns:
+                db.execute(f'ALTER TABLE temporary_intake DROP COLUMN {column}')
+            # Analysis could use up its attempts without saving any result.
+            db.execute('UPDATE temporary_intake SET attempts=?', (attempts,))
+            db.execute('PRAGMA user_version=36')
     monkeypatch.setattr(document_vault, 'extract_document', lambda *args, **kwargs:
                         ([(None, POSTER)], 'ready'))
     calls = []
@@ -369,10 +405,16 @@ def test_queued_camera_intake_recovers_after_restart_without_sending_the_image(a
         return json.dumps([candidate()])
 
     restarted = create_app({**app.config, 'CHAT_COMPLETION': complete})
+    alice = sign_in(restarted, 'alice', 'alice chat password')
+    bob = sign_in(restarted, 'bob', 'bob chat password')
+    assert b'Waiting for analysis' in alice.get(upload_response.location).data
+    assert bob.get(upload_response.location).status_code == HTTPStatus.NOT_FOUND
     restarted.extensions['homehub_intake_tick']()
     assert restarted.extensions['homehub_chat_queue'].wait_idle(5)
-    alice = sign_in(restarted, 'alice', 'alice chat password')
-    assert b'Science Fair' in alice.get(upload_response.location).data
+    review = alice.get(upload_response.location)
+    assert b'Review in Calendar' in review.data
+    assert b'Analysis time:' in review.data
+    assert b'Text extracted from the document' in review.data
     assert calls == [{'poster_text': POSTER}]
 
 

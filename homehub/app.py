@@ -978,6 +978,11 @@ def initialize_database(db_path):
                 db.execute("ALTER TABLE temporary_intake ADD COLUMN analysis_metrics TEXT NOT NULL DEFAULT '{}'")
             if 'extraction_review' not in intake_columns:
                 db.execute("ALTER TABLE temporary_intake ADD COLUMN extraction_review TEXT NOT NULL DEFAULT '{}'")
+            if version == 36 and not {'analysis_metrics', 'extraction_review'} <= intake_columns:
+                # The broken v36 upgrade let analysis run but not save its result.
+                # Give jobs stranded at the three-attempt cap one last run.
+                db.execute("""UPDATE temporary_intake SET attempts=2
+                              WHERE state='queued' AND attempts>=3 AND expires_at>CURRENT_TIMESTAMP""")
             db.execute("""CREATE TABLE IF NOT EXISTS temporary_intake_photos (
                 document_id INTEGER NOT NULL REFERENCES vault_documents(id) ON DELETE CASCADE,
                 page INTEGER NOT NULL,

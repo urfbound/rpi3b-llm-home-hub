@@ -47,6 +47,16 @@ tables and indexes.
 Schema version 34 adds reply links for sticky-note stacks. Existing notes
 remain standalone notes with their original authors, audience, and expiry.
 
+Schema version 37 adds missing Wizard analysis and text-preview columns when
+upgrading from v36. It keeps existing drafts and unexpired uploads, and gives
+queued uploads that exhausted their attempts on the incomplete schema one
+more run. Check the Wizard queue before re-uploading.
+
+When changing SQLite tables, indexes, or required columns, bump
+`LATEST_SCHEMA_VERSION` in the same change. Test startup against a populated
+prior schema and exercise the affected feature after upgrading. Fresh installs
+alone won't catch a migration skipped because the version number didn't change.
+
 ## If an upgrade fails
 
 Leave the service stopped. The transactional migration should have left the
