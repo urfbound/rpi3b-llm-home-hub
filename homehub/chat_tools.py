@@ -70,8 +70,19 @@ _TOOL_DEFINITIONS = [
         'function': {
             'name': RSS_SUMMARY_TOOL,
             'description': ('Answer a request for an RSS digest from up to five recent cached '
-                            'articles visible to the user, with source links. This ends the turn.'),
-            'parameters': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+                            'articles with source links. Use personal feeds by default. Choose '
+                            'household or balanced only if the user asks for household feeds or '
+                            'both scopes, respectively. Pass the feed title if the user names one. '
+                            'This ends the turn.'),
+            'parameters': {
+                'type': 'object',
+                'properties': {
+                    'scope': {'type': 'string', 'enum': ['personal', 'household', 'balanced']},
+                    'feed': {'type': 'string', 'minLength': 1,
+                             'maxLength': limits.RSS_FEED_TITLE_MAXIMUM},
+                },
+                'additionalProperties': False,
+            },
         },
     },
     {
@@ -166,7 +177,7 @@ class ChatDataTools:
             ).fetchone()
             if requester is None or requester['account_kind'] == 'house':
                 raise ChatToolError('This account cannot use Chat data tools.')
-            if name != 'get_calendar_events' and arguments:
+            if name not in ('get_calendar_events', RSS_SUMMARY_TOOL) and arguments:
                 raise ChatToolError('This tool does not accept arguments.')
             if name == 'get_household_lists':
                 return self._lists(db, requester)
@@ -179,7 +190,7 @@ class ChatDataTools:
             if name == 'get_my_chat_history':
                 return self._chat_history(db, requester)
             if name == RSS_SUMMARY_TOOL:
-                return articles_for_user(db, requester['id'], recent_limit=RSS_SUMMARY_ARTICLE_LIMIT)
+                return self._rss_articles(db, requester, arguments)
             if name == 'get_home_hub_datetime':
                 local_now = datetime.now().astimezone()
                 return {
@@ -187,6 +198,28 @@ class ChatDataTools:
                     'timezone': local_now.tzname() or 'local',
                 }
             raise ChatToolError('That read-only tool is not available.')
+
+    def _rss_articles(self, db, requester, arguments):
+        scope = arguments.get('scope', 'personal')
+        if arguments.keys() - {'scope', 'feed'} or scope not in ('personal', 'household', 'balanced'):
+            raise ChatToolError('Choose personal, household, or balanced RSS scope.')
+        feed = arguments.get('feed')
+        if 'feed' in arguments and (not isinstance(feed, str)
+                                    or not 1 <= len(feed.strip()) <= limits.RSS_FEED_TITLE_MAXIMUM):
+            raise ChatToolError('Provide a valid RSS feed title.')
+        limit = RSS_SUMMARY_ARTICLE_LIMIT
+        filters = {'recent_limit': limit, 'feed_title': feed.strip() if feed else None}
+        if scope != 'balanced':
+            return articles_for_user(db, requester['id'], scope=scope, **filters)
+
+        personal = articles_for_user(db, requester['id'], scope='personal', **filters)
+        household = articles_for_user(db, requester['id'], scope='household', **filters)
+        # Reserve three places for personal articles and two for household,
+        # then use the other scope for any unfilled places.
+        personal_count = min(len(personal), max((limit + 1) // 2, limit - len(household)))
+        selected = personal[:personal_count] + household[:limit - personal_count]
+        return sorted(selected, key=lambda article: (article['first_seen_at'], article['id']),
+                      reverse=True)
 
     def _lists(self, db, requester):
         if requester['role'] == 'admin':
