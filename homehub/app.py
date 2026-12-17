@@ -27,7 +27,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError
 from . import constants as limits
-from . import document_vault, poster_events, sticky_notes
+from . import document_vault, intake_routing, poster_events, sticky_notes
 from . import flyers
 from .chat import (ChatAlreadyPending, ChatProviderError, ChatQueueFull, ChatRequestQueue,
                    OllamaProvider, OpenAICompatibleProvider, list_ollama_models,
@@ -1552,11 +1552,15 @@ def create_app(test_config=None):
         return {'proposals': calendar_drafts(job, source),
                 'expires_at': time.monotonic() + poster_events.REVIEW_SECONDS}
 
-    def calendar_drafts(job, source):
+    def intake_completion(job, messages, schema):
         provider = chat_provider(job['provider'], job['endpoint'], ollama=job['ollama_settings'],
-                                 format_schema=poster_events.EVENT_SCHEMA)
+                                 format_schema=schema)
         completion = app.config.get('CHAT_COMPLETION') or provider.complete
-        response = completion(job['model'], poster_events.messages(source))
+        return completion(job['model'], messages)
+
+    def calendar_drafts(job, source, response=None):
+        if response is None:
+            response = intake_completion(job, poster_events.messages(source), poster_events.EVENT_SCHEMA)
         proposals = []
         for candidate, evidence in poster_events.candidates(response, source):
             if candidate['end_time'] and not candidate['start_time']:
@@ -1599,11 +1603,11 @@ def create_app(test_config=None):
                         row['content'], media_type, allow_ocr=app.config['DOCUMENT_OCR_ENABLED'])
                     if extraction == 'failed':
                         raise ChatProviderError('Text extraction failed.')
-                    source = ' '.join(page[1] for page in pages)
+                    source = '\n'.join(page[1] for page in pages)
                 else:
                     source = ''
-                source = ' '.join(source.encode('utf-8')[:poster_events.MAX_SOURCE_BYTES]
-                                  .decode('utf-8', errors='ignore').split())
+                encoded = source.encode('utf-8')
+                source = encoded[:poster_events.MAX_SOURCE_BYTES].decode('utf-8', errors='ignore')
                 with background_database(epoch) as db:
                     allowed = db.execute("""
                         SELECT 1 FROM vault_documents d JOIN users u ON u.id=d.owner_id
@@ -1613,8 +1617,14 @@ def create_app(test_config=None):
                     """, (document_id, owner, revision)).fetchone()
                     if not allowed or not poster_enabled(db):
                         return
-                if source:
-                    proposals = calendar_drafts(job, source)
+                if source.strip():
+                    response = intake_completion(job, intake_routing.messages(source), intake_routing.SCHEMA)
+                    kind, data = intake_routing.decode(
+                        response, source, truncated=len(encoded) > poster_events.MAX_SOURCE_BYTES)
+                    if kind == 'calendar' and isinstance(data, list):
+                        proposals = calendar_drafts(job, intake_routing.normalized(source), json.dumps(data))
+                    elif kind in ('recipe', 'flyer'):
+                        proposals = [{'kind': kind, 'draft': data}]
                 state = 'ready' if proposals else 'manual'
         except ChatProviderError:
             pass
@@ -3699,6 +3709,7 @@ def create_app(test_config=None):
         db = get_db()
         owner = g.user['id']
         approval = request.form.get('review')
+        intake_token = request.form.get('intake_draft')
         quick = request.form.get('mode') == 'quick'
         retain_history = int(request.form.get('retain_history') == '1')
         household_date = household_today(db)
@@ -3708,6 +3719,8 @@ def create_app(test_config=None):
         with db:
             if approval:
                 db.execute('BEGIN IMMEDIATE')
+            intake_state = (validate_intake_draft(db, intake_token, 'flyer')
+                            if intake_token is not None else None)
             store = db.execute('SELECT * FROM flyer_stores WHERE id=? AND owner_id=?',
                                (request.form.get('store_id', ''), owner)).fetchone()
             if store is None:
@@ -3722,7 +3735,7 @@ def create_app(test_config=None):
 
             def signature(revision):
                 return login_key(app.config['SECRET_KEY'], 'flyer-import',
-                                 json.dumps([owner, store['id'], edition, rows, revision, quick]))
+                                 json.dumps([owner, store['id'], edition, rows, revision, quick, intake_token]))
 
             if approval:
                 revision, _, key = approval.partition('.')
@@ -3739,6 +3752,10 @@ def create_app(test_config=None):
                     flyers.replace_edition(db, store['id'], edition, offers, retain_history)
                 if db.execute('SELECT COUNT(*) FROM flyer_offers').fetchone()[0] > flyers.OFFER_LIMIT:
                     abort(HTTPStatus.CONFLICT, description='The flyer pilot cache has reached 5,000 offers.')
+                if intake_state:
+                    document_id, applied = intake_state
+                    db.execute('UPDATE temporary_intake SET applied=? WHERE document_id=?',
+                               (json.dumps(applied), document_id))
                 if quick:
                     flash(f'Prices saved for {store["name"]}.')
                     return redirect(url_for('flyer_quick', store_id=store['id']))
@@ -3748,7 +3765,7 @@ def create_app(test_config=None):
             'flyers_review.html', store=store, edition=edition, rows=rows, offers=offers,
             excluded=len(review), review=review, token=f'{current}.{signature(current)}',
             edition_status=flyers.edition_status(*edition[1:], household_date.isoformat()),
-            quick=quick, comparison_price=flyers.comparison_price,
+            quick=quick, comparison_price=flyers.comparison_price, intake_draft=intake_token,
         ))
         response.headers['Cache-Control'] = 'no-store'
         return response
@@ -3817,6 +3834,21 @@ def create_app(test_config=None):
             abort(HTTPStatus.NOT_FOUND)
         return row
 
+    def validate_intake_draft(db, token, kind):
+        try:
+            document_id, revision, index = token.split(':')
+            document_id, index = int(document_id), int(index)
+        except ValueError:
+            abort(HTTPStatus.BAD_REQUEST)
+        row = intake_review_row(db, document_id)
+        applied = json.loads(row['applied'])
+        proposals = json.loads(row['proposals'])
+        if (row['revision'] != revision or row['state'] != 'ready'
+                or not 0 <= index < len(proposals) or index in applied
+                or proposals[index].get('kind', 'calendar') != kind):
+            abort(HTTPStatus.CONFLICT, description='This draft is no longer available to save.')
+        return document_id, applied + [index]
+
     @app.get('/documents/intake/<int:document_id>')
     @login_required
     def review_intake(document_id):
@@ -3826,7 +3858,19 @@ def create_app(test_config=None):
             with db:
                 db.execute('UPDATE temporary_intake SET seen=1 WHERE document_id=? AND revision=?',
                            (document_id, row['revision']))
-        status = {'status': row['state'], 'result': {'proposals': json.loads(row['proposals'])}}
+        proposals = json.loads(row['proposals'])
+        kind = proposals[0].get('kind', 'calendar') if proposals else 'calendar'
+        status = {'status': row['state'], 'result': {'proposals': proposals}}
+        if kind in ('recipe', 'flyer'):
+            stores = db.execute('SELECT id,name FROM flyer_stores WHERE owner_id=? ORDER BY name',
+                                (g.user['id'],)).fetchall() if kind == 'flyer' else ()
+            response = make_response(render_template(
+                'intake_routed.html', poster=row, kind=kind, draft=proposals[0]['draft'],
+                stores=stores, token=f'{document_id}:{row["revision"]}:0',
+                saved=bool(json.loads(row['applied'])),
+            ))
+            response.headers['Cache-Control'] = 'no-store'
+            return response
         response = make_response(render_template('poster_events.html', poster=row, status=status,
                                                  intake=True, applied=json.loads(row['applied']),
                                                  intake_available=poster_enabled(db)))
@@ -5203,6 +5247,11 @@ def create_app(test_config=None):
             error = FormError(None, f'Your recipe book is full ({limits.RECIPE_MAXIMUM} recipes).')
             return index(recipe_draft_values(request.form, error)), HTTPStatus.CONFLICT
         with db:
+            if 'intake_draft' in request.form:
+                db.execute('BEGIN IMMEDIATE')
+                document_id, applied = validate_intake_draft(db, request.form['intake_draft'], 'recipe')
+                db.execute('UPDATE temporary_intake SET applied=? WHERE document_id=?',
+                           (json.dumps(applied), document_id))
             cursor = db.execute(
                 'INSERT INTO recipes(title,description,default_servings,created_by,visibility) '
                 'VALUES(?,?,?,?,?)', (title, description, servings, g.user['id'], visibility)
@@ -5445,7 +5494,8 @@ def create_app(test_config=None):
             candidate = request.args.get('candidate', type=int)
             row = intake_review_row(db, document_id)
             proposals = json.loads(row['proposals'])
-            if candidate is None or not 0 <= candidate < len(proposals):
+            if (candidate is None or not 0 <= candidate < len(proposals)
+                    or proposals[candidate].get('kind', 'calendar') != 'calendar'):
                 abort(HTTPStatus.NOT_FOUND)
             if candidate in json.loads(row['applied']):
                 abort(HTTPStatus.CONFLICT)
@@ -5532,23 +5582,14 @@ def create_app(test_config=None):
         with db:
             db.execute('BEGIN IMMEDIATE')
             if 'intake_draft' in request.form:
-                try:
-                    document_id, revision, index = request.form['intake_draft'].split(':')
-                    document_id, index = int(document_id), int(index)
-                except ValueError:
-                    abort(HTTPStatus.BAD_REQUEST)
-                row = intake_review_row(db, document_id)
-                applied = json.loads(row['applied'])
-                if (row['revision'] != revision or row['state'] != 'ready'
-                        or not 0 <= index < len(json.loads(row['proposals'])) or index in applied):
-                    abort(HTTPStatus.CONFLICT, description='This draft is no longer available to save.')
+                document_id, applied = validate_intake_draft(db, request.form['intake_draft'], 'calendar')
             try:
                 enforce_event_budget(db, g.user['id'], occurrence_dates)
             except BadRequest as error:
                 return rejected_event(db, error)
             if 'intake_draft' in request.form:
                 db.execute('UPDATE temporary_intake SET applied=? WHERE document_id=?',
-                           (json.dumps(applied + [index]), document_id))
+                           (json.dumps(applied), document_id))
             first_id = None
             occurrence_ids = []
             for occurrence_date in occurrence_dates:

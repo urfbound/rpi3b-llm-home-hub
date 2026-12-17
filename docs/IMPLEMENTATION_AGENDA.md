@@ -771,13 +771,17 @@ with the Chat suite:
   raster or text to an inference node. Disabling image OCR pauses queued
   image jobs and hides their text results without deleting originals;
   the PDF OCR setting is independent. Native LXC smoke testing is pending.
-- **Automatic ephemeral intake (calendar pilot implemented locally):** When
+- **Automatic ephemeral intake (pilot implemented locally):** When
   poster proposals and Chat are enabled, saving a new private temporary
-  source schedules calendar analysis without requiring the search index.
+  source schedules analysis without requiring the search index.
   Drafts and unread notices survive restarts and expire with the source
   after 24 hours. The owner can mute notices, reopen the inbox, or review
-  and save a draft once in the Calendar editor. Verify the camera/OCR and
-  notification paths on the LXC. Recipe and flyer routing remain planned.
+  and save a draft once in its destination. Verify the camera/OCR and
+  notification paths on the LXC. Recipe drafts copy ingredients and method
+  from the source and require the owner to enter servings before saving.
+  Flyer drafts preserve complete printed offer lines; the owner selects a
+  tracked store and enters the URL and dates, then uses the normal import
+  review. Unknown, mixed, and unsupported layouts stay in manual review.
   **Target flow:** Saving a temporary source should
   immediately queue analysis and show its status; it should not require the
   user to enable indexing, run a worker manually, or choose a proposal tool.
