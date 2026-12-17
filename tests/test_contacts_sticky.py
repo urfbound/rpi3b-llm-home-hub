@@ -48,6 +48,18 @@ def csrf(client):
         return session['csrf_token']
 
 
+def test_contacts_have_a_dedicated_signed_in_tab(app):
+    assert app.test_client().get('/contacts').status_code == HTTPStatus.FOUND
+    alex = sign_in(app, 'alex')
+    home = alex.get('/').data
+    assert b'href="/contacts"' in home
+    assert b'id="contact-form"' not in home
+    page = alex.get('/contacts')
+    assert page.status_code == HTTPStatus.OK
+    assert b'href="/contacts" aria-current="page">Contacts</a>' in page.data
+    assert b'<h1>Contacts</h1>' in page.data
+
+
 def test_contacts_are_owner_managed_and_shared_contacts_are_read_only(app):
     alex = sign_in(app, 'alex')
     created = alex.post('/contacts', data={
@@ -56,9 +68,10 @@ def test_contacts_are_owner_managed_and_shared_contacts_are_read_only(app):
         'home_address': '12 Maple Street', 'visibility': 'shared',
     })
     assert created.status_code == HTTPStatus.FOUND
+    assert created.location == '/contacts#contacts'
 
     bob = sign_in(app, 'bob')
-    page = bob.get('/')
+    page = bob.get('/contacts')
     assert b'Grandma' in page.data
     assert b'12 Maple Street' in page.data
     assert bob.post('/contacts/1/delete', data={'_csrf': csrf(bob)}).status_code == HTTPStatus.FORBIDDEN
@@ -67,8 +80,8 @@ def test_contacts_are_owner_managed_and_shared_contacts_are_read_only(app):
         '_csrf': csrf(bob), 'name': 'Private contact', 'visibility': 'private',
     })
     assert own_private.status_code == HTTPStatus.FOUND
-    assert b'Private contact' in bob.get('/').data
-    assert b'Private contact' not in alex.get('/').data
+    assert b'Private contact' in bob.get('/contacts').data
+    assert b'Private contact' not in alex.get('/contacts').data
 
 
 def test_contact_delete_requires_a_deliberate_confirmation_step_in_ui(app):
@@ -76,7 +89,7 @@ def test_contact_delete_requires_a_deliberate_confirmation_step_in_ui(app):
     alex.post('/contacts', data={
         '_csrf': csrf(alex), 'name': 'Grandma', 'visibility': 'shared',
     })
-    page = alex.get('/').data
+    page = alex.get('/contacts').data
     assert b'type="button" aria-haspopup="dialog" aria-controls="delete-contact-1"' in page
     dialog = page.split(b'<dialog id="delete-contact-1"', 1)[1].split(b'</dialog>', 1)[0]
     assert b'Delete Grandma?' in dialog
@@ -103,13 +116,15 @@ def test_contact_owner_can_edit_contact_and_visibility(app):
         'visibility': 'shared',
     })
     assert updated.status_code == HTTPStatus.FOUND
-    assert b'New name' in sign_in(app, 'bob').get('/').data
-    assert b'8 Cedar Lane' in sign_in(app, 'bob').get('/').data
+    assert updated.location == '/contacts#contacts'
+    page = sign_in(app, 'bob').get('/contacts').data
+    assert b'New name' in page
+    assert b'8 Cedar Lane' in page
 
 
-def test_home_contact_duplicate_confirmation_uses_a_styled_dialog(app):
+def test_contact_duplicate_confirmation_uses_a_styled_dialog(app):
     alex = sign_in(app, 'alex')
-    page = alex.get('/').data
+    page = alex.get('/contacts').data
     assert b'id="duplicate-contact-dialog"' in page
     assert b'window.confirm' not in page
 

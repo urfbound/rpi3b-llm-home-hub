@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>{% block page_title %}{% endblock %}Home Hub</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v=5) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v=6) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='contacts-sticky.css') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='form-ux.css', v=3) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='form-ux.css', v=4) }}">
   <script src="{{ url_for('static', filename='app-shell.js', v=7) }}" defer></script>
   <script src="{{ url_for('static', filename='theme.js') }}"></script>
   {% if current_user %}
@@ -60,7 +60,7 @@
       {% endfor %}
       {% if current_user['role'] == 'admin' %}<a href="{{ url_for('accounts') }}" {% if request.endpoint == 'accounts' %}aria-current="page"{% endif %}>Admin</a>{% endif %}
     </nav>
-    {% set top_level = request.path in ('/', '/lists', '/recipes', '/calendar', '/weather', '/rss', '/games', '/chat', '/sticky-notes', '/admin/accounts') or request.endpoint == 'documents_page' %}
+    {% set top_level = request.path in ('/', '/lists', '/recipes', '/calendar', '/weather', '/rss', '/games', '/chat', '/sticky-notes', '/contacts', '/admin/accounts') or request.endpoint == 'documents_page' %}
     {% if (page_mode == 'calendar' and selected_date) or event_calendar_date %}
     <nav class="breadcrumb-nav" aria-label="Breadcrumb">
       <a href="{{ url_for('index') }}">Home Hub</a><span aria-hidden="true">&gt;</span>

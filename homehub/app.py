@@ -70,7 +70,7 @@ FEATURE_TAB_LABELS = {
     'lists': 'Lists', 'flyers': 'Flyers', 'recipes': 'Recipes',
     'calendar': 'Calendar', 'documents': 'Documents',
     'weather': 'Weather', 'rss': 'RSS', 'games': 'Games',
-    'chat': 'Chat', 'sticky_notes': 'Sticky Notes',
+    'chat': 'Chat', 'sticky_notes': 'Sticky Notes', 'contacts': 'Contacts',
 }
 FEATURE_TAB_DEFAULT_ORDER = tuple(FEATURE_TAB_LABELS)
 VULGAR_FRACTIONS = {
@@ -2000,6 +2000,7 @@ def create_app(test_config=None):
                 'weather': url_for('weather_page'), 'rss': url_for('rss_page'),
                 'games': url_for('games.page'), 'chat': url_for('chat_page'),
                 'sticky_notes': url_for('sticky_notes_page'),
+                'contacts': url_for('contacts_page'),
             }
             active = {
                 'lists': request.path.startswith('/lists'),
@@ -2014,6 +2015,7 @@ def create_app(test_config=None):
                                              'toggle_chat_pin', 'delete_own_chat'),
                 'sticky_notes': request.endpoint in ('sticky_notes_page', 'create_sticky_note', 'reply_sticky_note',
                                                      'delete_sticky_note'),
+                'contacts': request.path.startswith('/contacts'),
             }
             feature_tabs = [
                 {'id': tab_id, 'label': FEATURE_TAB_LABELS[tab_id],
@@ -2036,6 +2038,18 @@ def create_app(test_config=None):
             with maintenance:
                 request_state['active'] -= 1
                 maintenance.notify_all()
+
+    @app.get('/contacts')
+    @login_required
+    def contacts_page():
+        contacts = get_db().execute(
+            'SELECT contacts.*,users.display_name AS owner_name FROM contacts '
+            'JOIN users ON users.id=contacts.owner_user_id '
+            "WHERE contacts.owner_user_id=? OR contacts.visibility='shared' "
+            'ORDER BY contacts.name COLLATE NOCASE,contacts.id', (g.user['id'],)
+        ).fetchall()
+        return render_template('contacts.html', contacts=contacts,
+                               contact_limit=limits.CONTACTS_PER_USER_MAXIMUM)
 
     @app.post('/contacts')
     @login_required
@@ -2063,7 +2077,7 @@ def create_app(test_config=None):
         )
         db.commit()
         flash('Contact saved.')
-        return redirect(url_for('index') + '#contacts')
+        return redirect(url_for('contacts_page', _anchor='contacts'))
 
     @app.post('/contacts/<int:contact_id>')
     @login_required
@@ -2090,7 +2104,7 @@ def create_app(test_config=None):
              fields['home_address'], visibility, contact_id, g.user['id']),
         )
         db.commit()
-        return redirect(url_for('index') + '#contacts')
+        return redirect(url_for('contacts_page', _anchor='contacts'))
 
     @app.post('/contacts/<int:contact_id>/delete')
     @login_required
@@ -2105,7 +2119,7 @@ def create_app(test_config=None):
         db.execute('DELETE FROM contacts WHERE id=?', (contact_id,))
         db.commit()
         flash('Contact deleted.')
-        return redirect(url_for('index') + '#contacts')
+        return redirect(url_for('contacts_page', _anchor='contacts'))
 
     @app.get('/sticky-notes')
     @login_required
@@ -2315,16 +2329,19 @@ def create_app(test_config=None):
         calendar_start = date(calendar_year, calendar_month, 1)
         calendar_end = date(calendar_year + (calendar_month == 12),
                             calendar_month % 12 + 1, 1)
-        month_events = [dict(row) for row in db.execute(
+        extra_date = (today.isoformat() if page_mode == 'calendar' and not selected_date
+                      and not calendar_start <= today < calendar_end else None)
+        calendar_events = [dict(row) for row in db.execute(
             'SELECT id,title,event_date,recipe_id,created_by,description,all_day,start_time,end_time,visibility '
             'FROM events '
-            'WHERE event_date>=? AND event_date<? ORDER BY event_date,all_day DESC,start_time,id',
-            (calendar_start.isoformat(), calendar_end.isoformat())
+            'WHERE (event_date>=? AND event_date<?) OR event_date=? '
+            'ORDER BY event_date,all_day DESC,start_time,id',
+            (calendar_start.isoformat(), calendar_end.isoformat(), extra_date)
         ).fetchall()]
         viewer_participant_ids = {row['event_id'] for row in db.execute(
             'SELECT event_id FROM event_participants WHERE user_id=?', (g.user['id'],)
         ).fetchall()}
-        for event in month_events:
+        for event in calendar_events:
             event['can_view_details'] = (
                 event['visibility'] == 'shared' or g.user['role'] == 'admin'
                 or event['created_by'] == g.user['id']
@@ -2385,7 +2402,7 @@ def create_app(test_config=None):
                                       'label': event['day_label'], 'events': []})
             weekend_groups[-1]['events'].append(event)
         events_by_date = {}
-        for event in month_events:
+        for event in calendar_events:
             events_by_date.setdefault(event['event_date'], []).append(event)
         calendar_weeks = []
         for week in pycalendar.Calendar(firstweekday=6).monthdayscalendar(
@@ -2467,18 +2484,15 @@ def create_app(test_config=None):
             db, home_users, home_weekday,
             week_start_for(today).isoformat()
         )
-        contacts = db.execute(
-            'SELECT contacts.*,users.display_name AS owner_name FROM contacts '
-            'JOIN users ON users.id=contacts.owner_user_id '
-            "WHERE contacts.owner_user_id=? OR contacts.visibility='shared' "
-            'ORDER BY contacts.name COLLATE NOCASE,contacts.id', (g.user['id'],)
-        ).fetchall()
+        agenda_date = (selected_date or today).isoformat()
         return render_template('index.html',
           **(recipe_draft or {}),
           recipes=visible_recipes(db, g.user, query=recipe_query, scope=recipe_scope)
           if page_mode == 'recipes' else [],
           recipe_query=recipe_query, recipe_scope=recipe_scope,
-          events=month_events, calendar_weeks=calendar_weeks,
+          events=[event for event in calendar_events if event['event_date'] != extra_date],
+          calendar_weeks=calendar_weeks,
+          agenda_date=agenda_date, day_events=events_by_date.get(agenda_date, []),
           selected_date=selected_date.isoformat() if selected_date else None,
           calendar_month=calendar_month, calendar_year=calendar_year,
           calendar_month_name=pycalendar.month_name[calendar_month],
@@ -2505,8 +2519,7 @@ def create_app(test_config=None):
           system_status=system_status_for_dashboard(
               db, g.user, app, system_monitor
           ),
-          weekend_groups=weekend_groups, just_my_events=just_my_events,
-          contacts=contacts, contact_limit=limits.CONTACTS_PER_USER_MAXIMUM)
+          weekend_groups=weekend_groups, just_my_events=just_my_events)
 
     @app.get('/rss')
     @login_required

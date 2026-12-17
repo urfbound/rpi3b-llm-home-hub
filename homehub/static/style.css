@@ -36,7 +36,7 @@ select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(-
 .chat-prompt-form button:disabled{opacity:.58;cursor:wait}.chat-working-ellipsis{display:inline-block;width:1.3em;overflow:hidden;vertical-align:bottom;white-space:nowrap;animation:chat-ellipsis 1.2s steps(4,end) infinite}@keyframes chat-ellipsis{from{width:0}to{width:1.3em}}@media(prefers-reduced-motion:reduce){.chat-working-ellipsis{animation:none;width:1.3em}}
 
 /* Keep dashboard cards independent and fit the approved 1440px / 32px layout. */
-.grid{align-items:start}.grid>.panel{min-width:0}
+.grid>.panel{min-width:0}
 .calendar-month-container{container-type:inline-size;min-width:0}.weekday-short,.weekday-narrow{display:none}
 @container (max-width:560px){.weekday-full{display:none}.weekday-short{display:inline}}
 @container (max-width:390px){.weekday-short{display:none}.weekday-narrow{display:inline}}

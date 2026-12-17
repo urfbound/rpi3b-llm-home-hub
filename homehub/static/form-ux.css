@@ -85,8 +85,10 @@
 }
 
 .calendar-panel { container-type: inline-size; }
-.calendar-agenda { border-top: 1px solid var(--line); margin-top: .8rem; padding-top: .8rem; scroll-margin-block-start: 1rem; }
+.calendar-agenda { scroll-margin-block-start: 1rem; }
+.calendar-agenda-month { border-top: 1px solid var(--line); margin-top: .8rem; padding-top: .8rem; }
 .calendar-agenda-heading { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; justify-content: space-between; }
+.calendar-agenda-heading h2, .calendar-agenda-heading p { margin: 0; }
 .calendar-agenda h3, .calendar-agenda h4 { margin: .45rem 0; }
 .calendar-agenda ul { padding: 0; list-style: none; margin: .4rem 0 .8rem; }
 .calendar-agenda li { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); align-items: center; gap: .5rem; }
