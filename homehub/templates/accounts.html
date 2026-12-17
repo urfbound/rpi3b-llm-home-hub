@@ -22,6 +22,7 @@
       <li><a href="#weather-settings-section">Weather</a></li>
       <li><a href="#rss-settings-section">RSS</a></li>
       <li><a href="#chat-settings-section">Chat</a></li>
+      <li><a href="#wizard-settings-section">Wizard &amp; OCR</a></li>
     </ul>
   </div>
   <div>
@@ -264,6 +265,24 @@
   <p>Inference is disabled on this installation. Chat settings are preserved.</p>
   <p><a href="{{ url_for('admin_chat_history') }}">View and manage all chat histories</a></p>
   {% endif %}
+</section>
+<section class="panel" id="wizard-settings-section">
+  <h2>Wizard &amp; OCR</h2>
+  <form method="post" action="{{ url_for('update_wizard_settings') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <label class="system-status-check"><input type="checkbox" name="poster_events_enabled" value="1"{% if poster_analysis_requested %} checked{% endif %}> Enable automatic Wizard analysis</label>
+    <p class="muted">Wizard sends a short excerpt of extracted text to the configured Chat model. It never sends the original image. This also enables event suggestions on indexed posters.</p>
+    <label class="system-status-check"><input type="checkbox" name="image_ocr_enabled" value="1"{% if image_ocr_enabled %} checked{% endif %}> Enable local image OCR</label>
+    <p class="muted">Reads text from Wizard photos and images opted into document indexing. Requires Pillow and Tesseract with English language data on the Home Hub server.</p>
+    {% if not document_indexing_enabled %}
+    <p>Wizard analysis and image OCR are unavailable because document indexing is disabled on this installation.</p>
+    {% elif not inference_enabled %}
+    <p>Wizard analysis is unavailable because inference is disabled on this installation. Local image OCR can still run.</p>
+    {% elif not chat_enabled or not (task_models.poster_model or chat_model) %}
+    <p>Wizard analysis requires an enabled <a href="#chat-settings-section">Chat configuration</a> with a model selected.</p>
+    {% endif %}
+    <button class="primary">Save Wizard settings</button>
+  </form>
 </section>
 <section class="panel" id="system-status-settings-section"><p class="eyebrow">Dashboard visibility</p><h2>System status</h2>
   <form method="post" action="{{ url_for('update_system_status_settings') }}" class="system-status-settings">

@@ -1531,9 +1531,20 @@ def create_app(test_config=None):
             return list_openai_models(endpoint, api_key=app.config['CHAT_API_KEY'])
         return list_ollama_models(app.config['OLLAMA_BASE_URL'])
 
+    def poster_analysis_requested(db):
+        return setting(db, 'poster_events_enabled', app.config['POSTER_EVENTS_ENABLED'])
+
+    def image_ocr_enabled(db):
+        return setting(db, 'image_ocr_enabled', app.config['IMAGE_OCR_ENABLED'])
+
     def poster_enabled(db):
-        return (app.config['POSTER_EVENTS_ENABLED']
+        return (poster_analysis_requested(db)
                 and app.config['DOCUMENT_INDEXING_ENABLED'] and chat_is_enabled(db))
+
+    def wizard_model(db):
+        if poster_enabled(db):
+            return setting_text(db, 'chat_poster_model') or setting_text(db, 'chat_model')
+        return ''
 
     def poster_source(db, owner_id, document_id):
         return db.execute('''
@@ -1542,7 +1553,7 @@ def create_app(test_config=None):
               AND ((? AND d.media_type IN ('image/png','image/jpeg') AND d.index_state='ready')
                    OR (d.ephemeral=1 AND ((d.media_type='text/plain' AND d.indexed_text IS NOT NULL)
                                         OR (d.media_type='application/pdf' AND d.index_state='ready'))))
-        ''', (document_id, owner_id, app.config['IMAGE_OCR_ENABLED'])).fetchone()
+        ''', (document_id, owner_id, image_ocr_enabled(db))).fetchone()
 
     def process_poster_job(db, job):
         _, owner_id, document_id, revision = job['chat_key']
@@ -1602,6 +1613,7 @@ def create_app(test_config=None):
             """, (document_id, owner, revision)).fetchone()
             if not row or not poster_enabled(db):
                 return
+            image_ocr = image_ocr_enabled(db)
             extra = db.execute("""SELECT media_type,content FROM temporary_intake_photos
                                   WHERE document_id=? ORDER BY page""", (document_id,)).fetchall()
             db.execute('UPDATE temporary_intake SET attempts=attempts+1 WHERE document_id=?', (document_id,))
@@ -1613,7 +1625,7 @@ def create_app(test_config=None):
                 if media_type == 'text/plain':
                     source = bytes(row['content']).decode('utf-8-sig')
                 elif media_type == 'application/pdf' or (
-                        media_type.startswith('image/') and app.config['IMAGE_OCR_ENABLED']):
+                        media_type.startswith('image/') and image_ocr):
                     state = 'read_failed'
                     fragments = []
                     for photo in (row, *extra):
@@ -1654,7 +1666,7 @@ def create_app(test_config=None):
                         proposals = [{'kind': kind, 'draft': data}]
                     state = 'ready' if proposals else 'no_draft'
                 else:
-                    state = ('ocr_off' if media_type.startswith('image/') and not app.config['IMAGE_OCR_ENABLED']
+                    state = ('ocr_off' if media_type.startswith('image/') and not image_ocr
                              else 'no_text')
         except ChatProviderError:
             pass
@@ -2046,7 +2058,7 @@ def create_app(test_config=None):
             epoch = request_state['restore_epoch']
         try:
             with background_database(epoch) as db:
-                document = document_vault.next_document(db, allow_image_ocr=app.config['IMAGE_OCR_ENABLED'])
+                document = document_vault.next_document(db, allow_image_ocr=image_ocr_enabled(db))
             if document is None:
                 return None
             pages, state = document_vault.extract_document(
@@ -2063,9 +2075,7 @@ def create_app(test_config=None):
     app.extensions['homehub_document_index_tick'] = document_index_tick
 
     def enqueue_intake(db, epoch):
-        if not poster_enabled(db):
-            return
-        model = setting_text(db, 'chat_poster_model') or setting_text(db, 'chat_model')
+        model = wizard_model(db)
         if not model:
             return
         for row in db.execute("""
@@ -2204,7 +2214,7 @@ def create_app(test_config=None):
         feature_order = list(FEATURE_TAB_DEFAULT_ORDER)
         if user:
             db = get_db()
-            if user['account_kind'] == 'person' and app.config['POSTER_EVENTS_ENABLED']:
+            if user['account_kind'] == 'person' and poster_analysis_requested(db):
                 intake_unread = bool(db.execute("""
                     SELECT 1 FROM temporary_intake i JOIN vault_documents d
                       ON d.id=i.document_id AND d.revision=i.revision
@@ -2249,7 +2259,7 @@ def create_app(test_config=None):
                 for tab_id in feature_order
             ]
         return dict(current_user=user, csrf_token=session['csrf_token'], limits=limits,
-                    intake_unread=intake_unread, wizard_analysis=bool(user and poster_enabled(get_db())),
+                    intake_unread=intake_unread, wizard_analysis=bool(user and wizard_model(get_db())),
                     chat_nav_enabled=chat_nav_enabled, feature_tabs=feature_tabs,
                     feature_tab_order=feature_order,
                     feature_tab_labels=FEATURE_TAB_LABELS)
@@ -3186,6 +3196,9 @@ def create_app(test_config=None):
                                chat_enabled=setting(
                                    db, 'chat_enabled', limits.CHAT_ENABLED_DEFAULT),
                                inference_enabled=app.config['INFERENCE_ENABLED'],
+                               document_indexing_enabled=app.config['DOCUMENT_INDEXING_ENABLED'],
+                               poster_analysis_requested=poster_analysis_requested(db),
+                               image_ocr_enabled=image_ocr_enabled(db),
                                chat_model=chat_model,
                                task_model_labels=CHAT_TASK_MODELS, task_models=task_models,
                                task_ollama=task_ollama, ollama_option_fields=OLLAMA_TASK_OPTIONS,
@@ -3839,7 +3852,7 @@ def create_app(test_config=None):
         scope = {'collection': collection, 'category': category, 'tag': tag, 'ephemeral': ephemeral}
         indexing = app.config['DOCUMENT_INDEXING_ENABLED']
         db, user_id = get_db(), g.user['id']
-        image_ocr = app.config['IMAGE_OCR_ENABLED']
+        image_ocr = image_ocr_enabled(db)
         documents = (document_vault.search_documents(db, user_id, query, include_images=image_ocr, **scope)
                      if indexing else document_vault.visible_documents(db, user_id, query,
                                                                       search_contents=False, **scope))
@@ -3920,13 +3933,13 @@ def create_app(test_config=None):
                 'intake_routed.html', poster=row, kind=kind, draft=proposals[0]['draft'],
                 stores=stores, token=f'{document_id}:{row["revision"]}:0',
                 saved=bool(json.loads(row['applied'])), photo_pages=photo_pages,
-                intake_available=poster_enabled(db),
+                intake_available=bool(wizard_model(db)),
             ))
             response.headers['Cache-Control'] = 'no-store'
             return response
         response = make_response(render_template('poster_events.html', poster=row, status=status,
                                                  intake=True, applied=json.loads(row['applied']),
-                                                 intake_available=poster_enabled(db), photo_pages=photo_pages))
+                                                 intake_available=bool(wizard_model(db)), photo_pages=photo_pages))
         response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -3946,7 +3959,7 @@ def create_app(test_config=None):
     def retry_intake(document_id):
         db = get_db()
         row = intake_review_row(db, document_id)
-        if not poster_enabled(db) or row['state'] not in ('failed', 'read_failed') or row['attempts'] >= 3:
+        if not wizard_model(db) or row['state'] not in ('failed', 'read_failed') or row['attempts'] >= 3:
             abort(HTTPStatus.CONFLICT)
         with db:
             db.execute("""UPDATE temporary_intake SET state='queued'
@@ -3966,7 +3979,7 @@ def create_app(test_config=None):
         with db:
             db.execute('BEGIN IMMEDIATE')
             row = intake_review_row(db, document_id)
-            if not poster_enabled(db) or row['state'] == 'queued' or json.loads(row['applied']) or row['attempts'] >= 3:
+            if not wizard_model(db) or row['state'] == 'queued' or json.loads(row['applied']) or row['attempts'] >= 3:
                 abort(HTTPStatus.CONFLICT)
             revision = secrets.token_urlsafe(18)
             db.execute('UPDATE vault_documents SET revision=? WHERE id=?', (revision, document_id))
@@ -4048,8 +4061,7 @@ def create_app(test_config=None):
         if pasted and (uploaded is not None or len(pasted.encode('utf-8')) > 16 * 1024 or '\x00' in pasted):
             abort(HTTPStatus.BAD_REQUEST, description='Paste up to 16 KiB of text, or upload one file.')
         db = get_db()
-        automatic = ephemeral and poster_enabled(db) and bool(
-            setting_text(db, 'chat_poster_model') or setting_text(db, 'chat_model'))
+        automatic = ephemeral and bool(wizard_model(db))
         wizard_source = ephemeral and bool(request.form.get('wizard'))
         try:
             if pasted:
@@ -4065,7 +4077,7 @@ def create_app(test_config=None):
                 raise document_vault.VaultError('Only photos can be grouped in one submission.')
             collection, category, tags = document_vault.classification(request.form, media_type)
             visibility, index, chat_enabled, queue_index = document_vault.options(
-                request.form, media_type, content, allow_image_ocr=app.config['IMAGE_OCR_ENABLED'])
+                request.form, media_type, content, allow_image_ocr=image_ocr_enabled(db))
             if ephemeral and (collection != 'document' or visibility != 'private' or chat_enabled):
                 raise document_vault.VaultError('Temporary intake is private and cannot be moved to Resources or Chat.')
             with db:
@@ -4140,7 +4152,7 @@ def create_app(test_config=None):
                 db.execute('BEGIN IMMEDIATE')
                 row = owned_document(db, document_id)
                 collection, category, tags = document_vault.classification(request.form, row['media_type'], row)
-                image_ocr = app.config['IMAGE_OCR_ENABLED']
+                image_ocr = image_ocr_enabled(db)
                 visibility, index, chat_enabled, queue_index = document_vault.options(
                     request.form, row['media_type'], row['content'], allow_image_ocr=image_ocr)
                 if row['ephemeral'] and (collection != 'document' or visibility != 'private' or chat_enabled):
@@ -4333,6 +4345,19 @@ def create_app(test_config=None):
             )
             db.execute('DELETE FROM weather_cache')
         return redirect(url_for('accounts') + '#weather-settings-section')
+
+    @app.post('/admin/wizard/settings')
+    @admin_required
+    def update_wizard_settings():
+        choices = [(key, '1' if request.form.get(key) == '1' else '0')
+                   for key in ('poster_events_enabled', 'image_ocr_enabled')]
+        db = get_db()
+        with db:
+            db.executemany(
+                'INSERT INTO app_settings(key,value) VALUES(?,?) '
+                'ON CONFLICT(key) DO UPDATE SET value=excluded.value', choices,
+            )
+        return redirect(url_for('accounts') + '#wizard-settings-section')
 
     @app.post('/admin/rss/settings')
     @admin_required

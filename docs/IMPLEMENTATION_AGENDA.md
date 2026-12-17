@@ -823,9 +823,9 @@ with the Chat suite:
     auto-apply opt-in only after pilot results establish reliable evidence,
     validation, and duplicate detection. A model confidence score alone
     is not enough; ambiguous, shared, or replacement writes require review.
-- **Poster calendar proposals:** Enable with `HOMEHUB_POSTER_EVENTS=1` on
-  an installation with local image OCR and Chat enabled. The image owner
-  may send a bounded OCR excerpt (not the image) to the configured model
+- **Poster calendar proposals:** Enable automatic analysis and local image
+  OCR in Admin → Wizard & OCR on an installation with Chat enabled. The image
+  owner may send a bounded OCR excerpt (not the image) to the configured model
   through the shared Chat queue. Proposals use quoted ISO or English
   month-name dates with an explicit year, expire after ten minutes, and
   open the normal Calendar editor with private visibility preselected.

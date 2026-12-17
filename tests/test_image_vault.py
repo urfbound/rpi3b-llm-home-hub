@@ -21,13 +21,22 @@ def png(size=(40, 24)):
 
 
 def test_image_ocr_pauses_and_keeps_results_private(app, monkeypatch):
+    app.config.update(IMAGE_OCR_ENABLED=False, INFERENCE_ENABLED=False)
+    admin = sign_in(app, 'admin', 'admin chat password')
     alice = sign_in(app, 'alice', 'alice chat password')
     bob = sign_in(app, 'bob', 'bob chat password')
+
+    def set_image_ocr(enabled):
+        response = admin.post('/admin/wizard/settings', data={
+            '_csrf': csrf(admin), 'image_ocr_enabled': '1' if enabled else '0',
+        })
+        assert response.status_code == HTTPStatus.FOUND
+
     image = png()
     assert upload(alice, 'poster.png', image, index='1').status_code == HTTPStatus.BAD_REQUEST
     assert upload(alice, 'poster.png', image).status_code == HTTPStatus.FOUND
     identity = doc_id(alice)
-    app.config.update(IMAGE_OCR_ENABLED=True, INFERENCE_ENABLED=False)
+    set_image_ocr(True)
     assert alice.post(f'/documents/{identity}/settings', data={
         '_csrf': csrf(alice), 'index': '1',
     }).status_code == HTTPStatus.FOUND
@@ -43,24 +52,24 @@ def test_image_ocr_pauses_and_keeps_results_private(app, monkeypatch):
         return subprocess.CompletedProcess(command, 0, output)
 
     monkeypatch.setattr(document_vault.subprocess, 'run', recognize)
-    app.config['IMAGE_OCR_ENABLED'] = False
+    set_image_ocr(False)
     assert upload(alice, 'manual.pdf', text_pdf('Check furnace filter'), index='1').status_code == HTTPStatus.FOUND
     index_next_pdf(app)
     assert b'manual.pdf' in alice.get('/documents?q=furnace').data
     assert not extracts
-    app.config['IMAGE_OCR_ENABLED'] = True
+    set_image_ocr(True)
     index_next_pdf(app)
     assert extracts == [image]
     query = '/documents?q=science+fair'
     assert b'Science fair on Tuesday' in alice.get(query).data
     assert b'poster.png' not in bob.get(query).data
-    app.config['IMAGE_OCR_ENABLED'] = False
+    set_image_ocr(False)
     assert b'poster.png' not in alice.get(query).data
     assert alice.get(f'/documents/{identity}/download').data == image
     assert alice.post(f'/documents/{identity}/settings', data={
         '_csrf': csrf(alice), 'visibility': 'shared',
     }).status_code == HTTPStatus.FOUND
-    app.config['IMAGE_OCR_ENABLED'] = True
+    set_image_ocr(True)
     assert b'Science fair on Tuesday' in bob.get(query).data
 
 
