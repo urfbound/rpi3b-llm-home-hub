@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
+import json
 import sqlite3
 from threading import Event
 
@@ -213,6 +214,102 @@ def test_disabling_a_digest_during_generation_discards_the_result(app):
     assert b'Discarded digest' not in alice.get('/chat').data
     with sqlite3.connect(app.config['DATABASE']) as db:
         assert db.execute('SELECT COUNT(*) FROM rss_digests').fetchone() == (0,)
+
+
+def test_digest_retention_uses_calendar_days_even_without_a_due_digest(app):
+    app.config['RSS_DIGEST_CLOCK'] = lambda: instant(19, 10)
+    article(app, 1, instant(19, 9))
+    alice = sign_in(app, 'alice', 'alice chat password')
+    assert preferences(alice, enabled='0').status_code == HTTPStatus.FOUND
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.execute("INSERT INTO app_settings VALUES('weather_timezone','UTC')")
+        db.executemany(
+            "INSERT INTO rss_digests VALUES(2,?,?,0,'model',?,0)",
+            [(instant(day, 10).date().isoformat(), instant(day, 10).isoformat(),
+              json.dumps([{'text': label, 'sources': []}]))
+             for day, label in ((5, 'Outside fourteen'), (6, 'Fourteen-day boundary'),
+                                (14, 'Outside five'), (15, 'Five-day boundary'), (19, 'Newest'))],
+        )
+    default_page = alice.get('/chat').data
+    assert b'value="5" selected' in default_page
+    assert b'Five-day boundary' in default_page and b'Outside five' not in default_page
+    assert preferences(alice, enabled='0', retention_days='14').status_code == HTTPStatus.FOUND
+    page = alice.get('/chat').data
+    assert b'value="14" selected' in page
+    assert b'Fourteen-day boundary' in page and b'Outside fourteen' not in page
+    app.config['INFERENCE_ENABLED'] = False
+    tick(app, instant(20, 10))
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        dates = db.execute('SELECT local_date FROM rss_digests ORDER BY local_date').fetchall()
+        assert dates == [('2026-12-14',), ('2026-12-15',), ('2026-12-19',)]
+
+
+def test_latest_only_is_private_and_keeps_the_latest_summary_through_empty_runs(app):
+    app.config['RSS_DIGEST_CLOCK'] = lambda: instant(13, 15)
+    calls = []
+
+    def complete(_model, messages):
+        calls.append(messages[-1]['content'])
+        return f'Summary {len(calls)}'
+
+    app.config['CHAT_COMPLETION'] = complete
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.execute("INSERT INTO app_settings VALUES('weather_timezone','UTC')")
+    for key in (14, 15, 17):
+        article(app, key, instant(key, 9))
+    article(app, 1, instant(14, 9), owner=3)
+    alice = sign_in(app, 'alice', 'alice chat password')
+    bob = sign_in(app, 'bob', 'bob chat password')
+    assert preferences(alice).status_code == HTTPStatus.FOUND
+    assert preferences(bob).status_code == HTTPStatus.FOUND
+    tick(app, instant(14, 10))
+    tick(app, instant(15, 10))
+    assert len(calls) == 3
+    app.config['RSS_DIGEST_CLOCK'] = lambda: instant(15, 10)
+
+    for invalid in ('-1', '15', '1.5', '', '9' * 5000):
+        assert preferences(alice, retention_days=invalid).status_code == HTTPStatus.BAD_REQUEST
+    assert preferences(alice, retention_days='0', _csrf='bad').status_code == HTTPStatus.BAD_REQUEST
+    assert preferences(alice, retention_days='0', user_id='3').status_code == HTTPStatus.FOUND
+    page = alice.get('/chat').data
+    assert b'value="0" selected' in page
+    assert b'Summary 3' in page and b'Summary 1' not in page
+    assert b'Summary 2' in bob.get('/chat').data and b'Summary 3' not in bob.get('/chat').data
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT local_date FROM rss_digests WHERE user_id=2').fetchall() == [('2026-12-15',)]
+
+    tick(app, instant(16, 10))
+    assert len(calls) == 3 and b'Summary 3' in alice.get('/chat').data
+    tick(app, instant(17, 10))
+    assert len(calls) == 4
+    assert 'Cached excerpt 17' in calls[-1] and 'Cached excerpt 15' not in calls[-1]
+    page = alice.get('/chat').data
+    assert b'Summary 4' in page and b'Summary 3' not in page
+
+
+def test_expired_digest_does_not_reset_the_article_window(app):
+    app.config['RSS_DIGEST_CLOCK'] = lambda: instant(13, 15)
+    calls = []
+
+    def complete(_model, messages):
+        calls.append(messages[-1]['content'])
+        return 'Summary'
+
+    app.config['CHAT_COMPLETION'] = complete
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.execute("INSERT INTO app_settings VALUES('weather_timezone','UTC')")
+    article(app, 14, instant(14, 9))
+    article(app, 20, instant(20, 9))
+    alice = sign_in(app, 'alice', 'alice chat password')
+    assert preferences(alice).status_code == HTTPStatus.FOUND
+    tick(app, instant(14, 10))
+    tick(app, instant(20, 9))
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT COUNT(*) FROM rss_digests').fetchone() == (0,)
+    tick(app, instant(20, 10))
+    tick(app, instant(20, 11))
+    assert len(calls) == 2
+    assert 'Cached excerpt 20' in calls[-1] and 'Cached excerpt 14' not in calls[-1]
 
 
 def test_first_seen_time_is_when_a_slow_fetch_reaches_storage(app, monkeypatch):

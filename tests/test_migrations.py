@@ -519,6 +519,41 @@ def test_v23_upgrade_adds_private_digest_tables(tmp_path):
     assert len(list(tmp_path.glob('v23.pre-v*-*.sqlite3'))) == 1
 
 
+def test_v38_upgrade_defaults_digest_retention_and_preserves_the_latest_checkpoint(tmp_path):
+    path = tmp_path / 'v38.sqlite3'
+    create_app(config(path))
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            DROP TABLE rss_digest_settings;
+            CREATE TABLE rss_digest_settings (
+                user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                enabled_since TEXT,
+                local_time TEXT NOT NULL,
+                window TEXT NOT NULL CHECK(window IN ('since_last','today')),
+                revision TEXT NOT NULL
+            );
+            INSERT INTO users(username,password_hash,role) VALUES('owner','hash','user');
+            INSERT INTO rss_digest_settings VALUES(1,'2026-12-10T10:00:00+00:00',
+                                                   '08:30','since_last','revision');
+            INSERT INTO rss_digests VALUES
+                (1,'2026-12-16','2026-12-16T10:00:00+00:00',0,'model','[]',0),
+                (1,'2026-12-17','2026-12-16T12:00:00+00:00',23,'model','[]',1);
+            PRAGMA user_version=38;
+        """)
+
+    create_app(config(path))
+
+    with sqlite3.connect(path) as db:
+        assert db.execute('PRAGMA user_version').fetchone()[0] > 38
+        assert db.execute(
+            'SELECT local_time,window,enabled_since,retention_days,last_run_date,last_cutoff,last_cutoff_id '
+            'FROM rss_digest_settings'
+        ).fetchone() == ('08:30', 'since_last', '2026-12-10T10:00:00+00:00',
+                         5, '2026-12-17', '2026-12-16T12:00:00+00:00', 23)
+        assert db.execute('SELECT COUNT(*) FROM rss_digests').fetchone() == (2,)
+        assert db.execute('PRAGMA foreign_key_check').fetchall() == []
+
+
 def test_v22_upgrade_preserves_conversation_pairs(tmp_path):
     path = tmp_path / 'v22.sqlite3'
     create_app(config(path))

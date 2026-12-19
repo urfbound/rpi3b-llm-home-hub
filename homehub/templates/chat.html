@@ -91,6 +91,15 @@
         <option value="today"{% if digest_settings and digest_settings.window == 'today' %} selected{% endif %}>Since local midnight</option>
       </select>
     </label>
+    <label>Digest history
+      <select name="retention_days" aria-describedby="digest-retention-note">
+        <option value="0"{% if digest_retention_days == 0 %} selected{% endif %}>Off (most recent only)</option>
+        {% for days in range(1, digest_max_retention_days + 1) %}
+        <option value="{{ days }}"{% if digest_retention_days == days %} selected{% endif %}>{{ days }} {{ 'day' if days == 1 else 'days' }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <p class="muted" id="digest-retention-note">Shortening retention deletes older digests when you save.</p>
     <p class="muted">Cached excerpts from your private feeds are sent to the configured Chat model. Home Hub does not visit publishers to prepare a digest.</p>
     <button type="submit">Save digest settings</button>
   </form>

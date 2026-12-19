@@ -959,6 +959,7 @@ def initialize_database(db_path):
             if 'allow_lan' not in rss_columns:
                 db.execute('ALTER TABLE rss_feeds ADD COLUMN allow_lan INTEGER NOT NULL DEFAULT 0 '
                            'CHECK(allow_lan IN (0,1))')
+            rss_digest.upgrade(db)
             default_list = db.execute(
                 "SELECT id FROM household_lists WHERE kind='shopping' AND is_default=1"
             ).fetchone()
@@ -2093,20 +2094,23 @@ def create_app(test_config=None):
         clock = app.config.get('RSS_DIGEST_CLOCK')
         return clock() if clock else datetime.now(timezone.utc)
 
-    def current_schedules(db, instant):
+    def digest_local_time(db, instant):
+        return rss_digest.local_datetime(instant, setting_text(db, 'weather_timezone'))
+
+    def current_schedules(db, local):
         model = setting_text(db, 'chat_model')
         if not model or not chat_is_enabled(db):
             return []
-        return rss_digest.due_schedules(db, instant, setting_text(db, 'weather_timezone'))
+        return rss_digest.due_schedules(db, local)
 
     def run_user_digest(epoch, instant, schedule):
         user_id = schedule['user_id']
         cutoff = rss_digest.utc_stamp(instant)
         with background_database(epoch) as db:
             db.execute('BEGIN IMMEDIATE')
-            if schedule not in current_schedules(db, instant):
+            if schedule not in current_schedules(db, digest_local_time(db, instant)):
                 return
-            lower, lower_id = rss_digest.digest_window(db, schedule)
+            lower, lower_id = rss_digest.digest_window(schedule)
             articles = rss_digest.private_articles(db, user_id, lower, lower_id, cutoff)
             model = setting_text(db, 'chat_rss_model') or setting_text(db, 'chat_model')
             ollama = ollama_task_settings(db, 'rss')
@@ -2119,7 +2123,7 @@ def create_app(test_config=None):
 
             def complete(messages):
                 with background_database(epoch) as db:
-                    if (schedule not in current_schedules(db, instant)
+                    if (schedule not in current_schedules(db, digest_local_time(db, instant))
                             or articles != rss_digest.private_articles(db, user_id, lower, lower_id, cutoff)):
                         raise ValueError('The digest snapshot is no longer available.')
                 if completion is not None:
@@ -2129,7 +2133,7 @@ def create_app(test_config=None):
             sections = rss_digest.summarize_articles(articles[:rss_digest.MAX_ARTICLES], complete)
         with background_database(epoch) as db:
             db.execute('BEGIN IMMEDIATE')
-            if schedule not in current_schedules(db, instant):
+            if schedule not in current_schedules(db, digest_local_time(db, instant)):
                 return
             if articles != rss_digest.private_articles(db, user_id, lower, lower_id, cutoff):
                 # Feed membership or the visible snapshot changed during generation.
@@ -2139,16 +2143,14 @@ def create_app(test_config=None):
     digest_retry_after = {}
 
     def digest_tick(instant=None):
-        if not app.config['INFERENCE_ENABLED']:
-            return
         instant = instant if instant is not None else digest_now()
-        if chat_queue.digest_pending():
-            return
         with maintenance:
             epoch = request_state['restore_epoch']
         try:
             with background_database(epoch) as db:
-                due = current_schedules(db, instant)
+                local = digest_local_time(db, instant)
+                rss_digest.prune_history(db, local.date().isoformat())
+                due = [] if chat_queue.digest_pending() else current_schedules(db, local)
         except BackgroundInterrupted:
             return
         for user_id in list(digest_retry_after):
@@ -3513,16 +3515,18 @@ def create_app(test_config=None):
         if conversation and owner_id == g.user['id']:
             latest_request = app.extensions['homehub_chat_queue'].latest_for_chat(chat_key(conversation))
         digest_settings = None
+        digest_retention_days = rss_digest.DEFAULT_RETENTION_DAYS
         digests = []
         can_schedule_digest = False
         if show_digests:
             can_schedule_digest = rss_digest.has_private_feeds(db, owner_id)
             digest_settings = db.execute('SELECT * FROM rss_digest_settings WHERE user_id=?',
                                          (owner_id,)).fetchone()
-            digests = [dict(row, sections=json.loads(row['sections'])) for row in db.execute(
-                'SELECT * FROM rss_digests WHERE user_id=? ORDER BY local_date DESC',
-                (owner_id,),
-            )]
+            if digest_settings:
+                digest_retention_days = digest_settings['retention_days']
+            day = digest_local_time(db, digest_now()).date()
+            digests = [dict(row, sections=json.loads(row['sections'])) for row in
+                       rss_digest.history(db, owner_id, day, digest_retention_days)]
         conversations = db.execute(
             'SELECT c.id,c.title,c.is_pinned,c.created_at,c.updated_at,'
             '(SELECT COUNT(*) FROM chat_pairs p WHERE p.conversation_id=c.id) AS pair_count '
@@ -3551,6 +3555,8 @@ def create_app(test_config=None):
             show_digests=show_digests, digest_settings=digest_settings, digests=digests,
             can_schedule_digest=can_schedule_digest, digest_pending=chat_queue.digest_pending(),
             digest_default_time=rss_digest.DEFAULT_TIME,
+            digest_retention_days=digest_retention_days,
+            digest_max_retention_days=rss_digest.MAX_RETENTION_DAYS,
             chat_enabled=chat_is_enabled(db),
             confirm_pair_drop=bool(conversation and len(pairs) >= pair_limit),
             prompt_maximum=limits.CHAT_PROMPT_MAXIMUM,
@@ -3583,23 +3589,32 @@ def create_app(test_config=None):
         enabled = request.form.get('enabled') == '1'
         local_time = request.form.get('time', '')
         window = request.form.get('window', '')
+        retention = request.form.get('retention_days')
         if not re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', local_time) \
                 or window not in ('since_last', 'today'):
             abort(HTTPStatus.BAD_REQUEST, description='Choose a valid digest time and article window.')
+        if retention is not None and (not re.fullmatch(r'[0-9]{1,2}', retention)
+                                      or int(retention) > rss_digest.MAX_RETENTION_DAYS):
+            abort(HTTPStatus.BAD_REQUEST, description='Choose between 0 and 14 days of digest retention.')
+        retention_days = int(retention) if retention is not None else None
         user_id = g.user['id']
+        instant = digest_now()
         with db:
             db.execute('BEGIN IMMEDIATE')
             if enabled and not rss_digest.has_private_feeds(db, user_id):
                 abort(HTTPStatus.BAD_REQUEST, description='Add a private RSS feed before enabling digests.')
             db.execute(
-                'INSERT INTO rss_digest_settings(user_id,enabled_since,local_time,window,revision) '
-                'VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET '
+                'INSERT INTO rss_digest_settings(user_id,enabled_since,local_time,window,revision,retention_days) '
+                'VALUES(?,?,?,?,?,COALESCE(?,?)) ON CONFLICT(user_id) DO UPDATE SET '
                 'enabled_since=CASE WHEN excluded.enabled_since IS NULL THEN NULL '
                 'ELSE COALESCE(rss_digest_settings.enabled_since,excluded.enabled_since) END, '
-                'local_time=excluded.local_time,window=excluded.window,revision=excluded.revision',
-                (user_id, rss_digest.utc_stamp(digest_now()) if enabled else None,
-                 local_time, window, secrets.token_urlsafe(18)),
+                'local_time=excluded.local_time,window=excluded.window,revision=excluded.revision, '
+                'retention_days=COALESCE(?,rss_digest_settings.retention_days)',
+                (user_id, rss_digest.utc_stamp(instant) if enabled else None,
+                 local_time, window, secrets.token_urlsafe(18), retention_days,
+                 rss_digest.DEFAULT_RETENTION_DAYS, retention_days),
             )
+            rss_digest.prune_history(db, digest_local_time(db, instant).date().isoformat(), user_id)
         flash('RSS digest settings saved.')
         return redirect(url_for('chat_page') + '#rss-digests')
 
