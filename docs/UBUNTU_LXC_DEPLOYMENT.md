@@ -107,9 +107,11 @@ Ollama is required for vision; the OpenAI-compatible provider can still be used
 for text-only analysis.
 
 Open **Vision model options** for thinking, temperature, context length,
-generation limit, and keep-warm settings. In **Vision prompts**, admins can edit
+generation limit, and keep-warm settings. In **Vision prompts (advanced)**, admins can edit
 the shared photo-reading instructions and the prompts for each route, then
-save or restore individual defaults or all defaults. These edits do not change
+save or restore individual defaults or all defaults. **Preview saved prompts**
+shows the assembled instructions, including the fixed untrusted-input rules,
+without running inference. These edits do not change
 the Local OCR or text-only upload paths. Home Hub sends only resized,
 metadata-free copies (up to four photos, 1600 pixels on the longest side,
 16 megapixels per input). The vision model reads the photos; classification

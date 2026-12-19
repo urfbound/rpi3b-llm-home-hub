@@ -351,30 +351,50 @@
     </fieldset>
     <button class="primary">Save Wizard settings</button>
   </form>
-  <h3 id="wizard-prompts">Vision prompts</h3>
-  <p>These settings affect Vision LLM submissions only. Wizard still treats source content as untrusted and validates model replies. Restoring a default does not save other edits in this form.</p>
   {% macro vision_prompt_editor(name, rows) %}
-  <label>{{ vision_prompt_labels[name] }}<textarea name="prompt_{{ name }}" rows="{{ rows }}" maxlength="{{ vision_prompt_maximum }}" required>{{ vision_prompts[name] }}</textarea></label>
+  <label>
+    <span>{{ vision_prompt_labels[name] }} <small class="muted">{{ 'Default' if vision_prompts[name] == vision_prompt_defaults[name] else 'Customized' }}</small></span>
+    <textarea id="wizard-prompt-{{ name }}" name="prompt_{{ name }}" data-vision-prompt rows="{{ rows }}" maxlength="{{ vision_prompt_maximum }}" required>{{ vision_prompts[name] }}</textarea>
+  </label>
   <button name="restore_prompt" value="{{ name }}" formnovalidate aria-label="Restore default: {{ vision_prompt_labels[name] }}">Restore default</button>
   {% endmacro %}
-  <form method="post" action="{{ url_for('update_wizard_prompts') }}">
-    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-    <details>
-      <summary>Photo reading instructions</summary>
-      {{ vision_prompt_editor('read', 5) }}
-    </details>
-    {% for route, label in vision_routes.items() %}
-    <details>
-      <summary>{{ label }}</summary>
-      {{ vision_prompt_editor('photo_' ~ route, 3) }}
-      {{ vision_prompt_editor('text_' ~ route, 5) }}
-    </details>
-    {% endfor %}
-    <div class="dialog-actions">
-      <button class="primary">Save vision prompts</button>
-      <button name="restore_prompt" value="all" formnovalidate>Restore all defaults</button>
-    </div>
-  </form>
+  <details id="wizard-prompts" data-vision-prompt-panel>
+    <summary>Vision prompts (advanced)</summary>
+    <p>These prompts affect Vision LLM submissions only. Save them separately from the model settings.</p>
+    <h3>Fixed instructions</h3>
+    <p class="muted">Wizard puts these instructions first in each corresponding system message. They cannot be edited.</p>
+    <ul>
+      <li><strong>Photo:</strong> {{ vision_input_rules[0] }}</li>
+      <li><strong>Text:</strong> {{ vision_input_rules[1] }}</li>
+    </ul>
+    <form method="post" action="{{ url_for('update_wizard_prompts') }}" data-vision-prompt-form>
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <p class="muted">Restoring a default discards unsaved prompt edits. Previews show saved instructions only and do not run the model.</p>
+      <details>
+        <summary>Photo reading instructions</summary>
+        {{ vision_prompt_editor('read', 5) }}
+      </details>
+      {% for route, label in vision_routes.items() %}
+      <details>
+        <summary>{{ label }}</summary>
+        {{ vision_prompt_editor('photo_' ~ route, 3) }}
+        {{ vision_prompt_editor('text_' ~ route, 5) }}
+        {% set photo_system, photo_request, text_system = vision_previews[route] %}
+        <details data-prompt-preview="{{ route }}">
+          <summary>Preview saved prompts</summary>
+          <label>Photo reading · system instructions<textarea readonly rows="5">{{ photo_system.content }}</textarea></label>
+          <label>Photo reading · request<textarea readonly rows="3">{{ photo_request.content }}</textarea></label>
+          <label>{{ 'Classification' if route == 'auto' else 'Drafting' }} · system instructions<textarea readonly rows="5">{{ text_system.content }}</textarea></label>
+          {% if route == 'auto' %}<p class="muted">After classification, Wizard uses the draft prompt for the selected route.</p>{% endif %}
+        </details>
+      </details>
+      {% endfor %}
+      <div class="dialog-actions">
+        <button class="primary">Save vision prompts</button>
+        <button name="restore_prompt" value="all" formnovalidate>Restore all defaults</button>
+      </div>
+    </form>
+  </details>
 </section>
 <section class="panel" id="system-status-settings-section"><p class="eyebrow">Dashboard visibility</p><h2>System status</h2>
   <form method="post" action="{{ url_for('update_system_status_settings') }}" class="system-status-settings">

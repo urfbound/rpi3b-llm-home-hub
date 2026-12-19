@@ -1,7 +1,45 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { guardUnsavedForm, updatePeopleChoices, toggleListItem, setupRecipeRows,
-  setupWizardImageOptions } = require('../homehub/static/form-ux.js');
+  setupWizardImageOptions, setupVisionPromptEditor, revealRestoredVisionPrompt } = require('../homehub/static/form-ux.js');
+
+test('restoring a vision prompt warns before discarding any unsaved prompt edits', () => {
+  const answers = [];
+  const decisions = [false, true];
+  const prompts = [{value: 'saved', defaultValue: 'saved'}, {value: 'changed', defaultValue: 'saved'}];
+  const form = new EventTarget();
+  form.ownerDocument = {defaultView: {confirm(message) {
+    answers.push(message);
+    return decisions.shift();
+  }}};
+  form.querySelectorAll = () => prompts;
+  setupVisionPromptEditor(form);
+  function submit(name) {
+    const event = new Event('submit', {cancelable: true});
+    event.submitter = {name};
+    return form.dispatchEvent(event);
+  }
+  assert.equal(submit(''), true);
+  assert.equal(answers.length, 0);
+  assert.equal(submit('restore_prompt'), false);
+  assert.equal(submit('restore_prompt'), true);
+  assert.equal(answers.length, 2);
+  assert.match(answers[0], /unsaved/i);
+  prompts[1].value = 'saved';
+  assert.equal(submit('restore_prompt'), true);
+  assert.equal(answers.length, 2);
+});
+
+test('restoring a vision prompt reveals its nested disclosure before focus', () => {
+  const outer = {open: false, parentElement: {closest: () => null}};
+  const inner = {open: false, parentElement: {closest: () => outer}};
+  const textarea = {matches: selector => selector === '[data-vision-prompt]',
+    closest: () => inner};
+  assert.equal(revealRestoredVisionPrompt(textarea), textarea);
+  assert.equal(inner.open, true);
+  assert.equal(outer.open, true);
+  assert.equal(revealRestoredVisionPrompt(null), null);
+});
 
 test('Wizard method radios show and submit vision options only in Vision mode', () => {
   const methods = new EventTarget();

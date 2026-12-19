@@ -116,8 +116,30 @@ function setupWizardImageOptions(methods) {
   updateOptions();
 }
 
+function setupVisionPromptEditor(form) {
+  form.addEventListener('submit', event => {
+    if (event.submitter?.name !== 'restore_prompt') return;
+    const edited = [...form.querySelectorAll('[data-vision-prompt]')]
+      .some(prompt => prompt.value !== prompt.defaultValue);
+    if (edited && !form.ownerDocument.defaultView.confirm(
+      'Restoring the default will discard unsaved edits in the vision prompt editor. Continue?'
+    )) {
+      event.preventDefault();
+    }
+  });
+}
+
+function revealRestoredVisionPrompt(target) {
+  if (!target?.matches('[data-vision-prompt]')) return null;
+  for (let section = target.closest('details'); section; section = section.parentElement.closest('details')) {
+    section.open = true;
+  }
+  return target;
+}
+
 if (typeof module !== 'undefined') module.exports = {
   guardUnsavedForm, updatePeopleChoices, toggleListItem, setupRecipeRows, setupWizardImageOptions,
+  setupVisionPromptEditor, revealRestoredVisionPrompt,
 };
 
 if (typeof document !== 'undefined') (() => {
@@ -129,6 +151,7 @@ if (typeof document !== 'undefined') (() => {
   document.querySelectorAll('[data-unsaved-form]').forEach(guardUnsavedForm);
   document.querySelectorAll('[data-recipe-editor]').forEach(setupRecipeRows);
   document.querySelectorAll('[data-wizard-image-method]').forEach(setupWizardImageOptions);
+  document.querySelectorAll('[data-vision-prompt-form]').forEach(setupVisionPromptEditor);
 
   const status = document.querySelector('[data-list-update-status]');
   if (status && typeof fetch === 'function') {
@@ -153,11 +176,15 @@ if (typeof document !== 'undefined') (() => {
     });
   }
   const fragment = document.getElementById(location.hash.slice(1));
+  if (fragment?.matches('[data-vision-prompt-panel]')) fragment.open = true;
+  const restored = revealRestoredVisionPrompt(fragment);
   const feedback = document.querySelector('[data-focus-feedback]') ||
     (fragment?.matches('[data-action-feedback]') ? fragment : fragment?.querySelector('[data-action-feedback]'));
   const invalid = document.querySelector('[data-wizard-settings-error] [aria-invalid="true"]') ||
     feedback?.closest('form')?.querySelector('input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"]');
-  if (invalid || feedback) {
-    (invalid || feedback).focus({preventScroll: !invalid && Boolean(feedback?.closest('[data-notice-stack]'))});
+  if (restored || invalid || feedback) {
+    (restored || invalid || feedback).focus({
+      preventScroll: !restored && !invalid && Boolean(feedback?.closest('[data-notice-stack]')),
+    });
   }
 })();

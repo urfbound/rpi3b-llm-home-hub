@@ -3264,6 +3264,12 @@ def create_app(test_config=None):
         task_models = {task: setting_text(db, f'chat_{task}') for task in CHAT_TASK_MODELS}
         task_ollama = {task: ollama_task_settings(db, task)
                        for task in ('default', 'rss', 'document', 'poster', 'vision')}
+        vision_prompts = wizard_vision_prompts(db)
+        vision_previews = {
+            route: (*intake_routing.vision_messages([], route, vision_prompts),
+                    intake_routing.messages('', route, vision_prompts=vision_prompts)[0])
+            for route in intake_routing.VISION_ROUTES
+        }
         return render_template('accounts.html', users=users, counts=counts,
                                ownership=ownership,
                                idle_hours=setting(db, 'session_idle_hours', limits.SESSION_IDLE_HOURS_DEFAULT),
@@ -3303,7 +3309,10 @@ def create_app(test_config=None):
                                document_indexing_enabled=app.config['DOCUMENT_INDEXING_ENABLED'],
                                poster_analysis_requested=poster_analysis_requested(db),
                                image_ocr_enabled=image_ocr_enabled(db),
-                               vision_model=vision_model, vision_prompts=wizard_vision_prompts(db),
+                               vision_model=vision_model, vision_prompts=vision_prompts,
+                               vision_previews=vision_previews,
+                               vision_prompt_defaults=intake_routing.VISION_PROMPT_DEFAULTS,
+                               vision_input_rules=(intake_routing.PHOTO_INPUT_RULE, intake_routing.TEXT_INPUT_RULE),
                                vision_model_listed=vision_model_listed,
                                wizard_form=wizard_form, wizard_error=wizard_error,
                                vision_routes=intake_routing.VISION_ROUTES,
@@ -4547,9 +4556,11 @@ def create_app(test_config=None):
                                ((f'wizard_vision_prompt_{name}',) for name in names))
             flash('All vision prompts restored.' if restore == 'all'
                   else f'{intake_routing.VISION_PROMPT_LABELS[restore]} restored.')
-            return redirect(destination)
+            focus = 'read' if restore == 'all' else restore
+            return redirect(url_for('accounts', _anchor=f'wizard-prompt-{focus}'))
 
         updates = []
+        use_defaults = []
         maximum = intake_routing.VISION_PROMPT_MAXIMUM
         for name, label in intake_routing.VISION_PROMPT_LABELS.items():
             field = f'prompt_{name}'
@@ -4559,8 +4570,13 @@ def create_app(test_config=None):
             if not 1 <= len(value) <= maximum or '\x00' in value:
                 flash(f'{label} must contain 1 to {maximum} characters of valid text.')
                 return redirect(destination)
-            updates.append((f'wizard_vision_prompt_{name}', value))
+            key = f'wizard_vision_prompt_{name}'
+            if value == defaults[name]:
+                use_defaults.append((key,))
+            else:
+                updates.append((key, value))
         with db:
+            db.executemany('DELETE FROM app_settings WHERE key=?', use_defaults)
             db.executemany('INSERT INTO app_settings(key,value) VALUES(?,?) '
                            'ON CONFLICT(key) DO UPDATE SET value=excluded.value', updates)
         flash('Vision prompts saved.')

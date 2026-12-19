@@ -823,6 +823,10 @@ with the Chat suite:
   out known configuration blockers, and keeps submitted settings available
   for correction after validation errors. The fixed untrusted-input
   instructions precede editable prompts in photo and text requests.
+  The advanced prompt editor shows those instructions read-only, labels
+  default and customized prompts, and previews the saved messages by route
+  without running inference. A restore warns before discarding unsaved prompt
+  edits and returns to the restored field.
   **Target flow:** Saving a temporary source should
   immediately queue analysis and show its status; it should not require the
   user to enable indexing, run a worker manually, or choose a proposal tool.
