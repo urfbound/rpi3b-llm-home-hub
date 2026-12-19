@@ -645,7 +645,8 @@ with the Chat suite:
 #### F6 follow-up — Scheduled private RSS digests (implemented locally)
 
 - In Chat settings, each eligible person with private RSS feeds has a daily
-  digest toggle, a local time defaulting to **10:00**, and a window selector.
+  digest toggle, a local time defaulting to **10:00**, a window selector, and
+  a private digest-history setting.
   Keep automatic processing opt-in because cached excerpts are sent to the
   configured agent. Summarize only that person's private feeds, not household
   feeds or other users' feeds. Save digests for the owner to view in Chat.
@@ -663,10 +664,15 @@ with the Chat suite:
 - The isolated summarizer processes up to 20 articles per digest in calls of
   at most five articles each. Incremental digests carry over articles past
   this limit; calendar-day digests stay within the selected date and disclose
-  when capped. A verified v24 migration adds private settings and digest history
-  (seven runs per account). Digest results and checkpoints commit together;
-  a failed run is retried after ten minutes while it is still due. The server
-  rechecks account, settings, and feed visibility before saving. Live LXC
+  when capped. The v39 migration defaults existing and new schedules to five
+  local calendar days of history, configurable from one to 14 days. Turning
+  history off keeps only the latest nonempty digest. Reductions delete older
+  saved digests immediately; age-based expiry also runs when scheduling is
+  disabled. On-demand summaries remain in Chat history.
+- Digest results and checkpoints commit together, but expiring a digest does
+  not reset its checkpoint. A failed run is retried after ten minutes while
+  it is still due. The server rechecks account, settings, and feed visibility
+  before saving. Live LXC
   verification remains: check the first scheduled run, a queued Chat message,
   and the owner-only digest with the configured Ollama model.
 
