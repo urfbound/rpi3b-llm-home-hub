@@ -194,7 +194,7 @@
     </select></label>
     {{ ollama_advanced(field.replace('_model', ''), label) }}
     {% endfor %}
-    <label>Maximum distinct models<input type="number" name="model_limit" min="1" max="4" value="{{ chat_model_limit }}" required></label>
+    <label>Maximum distinct models<input id="chat-model-limit" type="number" name="model_limit" min="1" max="4" value="{{ chat_model_limit }}" required></label>
     <p class="muted">The limit counts the default model plus task overrides. It does not control how many models your inference server keeps in memory.</p>
     <label>Maximum waiting requests<input type="number" name="max_queue_depth" min="{{ limits.CHAT_MAX_QUEUE_DEPTH_MINIMUM }}" max="{{ limits.CHAT_MAX_QUEUE_DEPTH_MAXIMUM }}" value="{{ chat_max_queue_depth }}" required></label>
     <label>Exchanges per chat (one message and its reply)<input type="number" name="pairs_per_chat" min="{{ limits.CHAT_PAIRS_PER_CHAT_MINIMUM }}" max="{{ limits.CHAT_PAIRS_PER_CHAT_MAXIMUM }}" value="{{ chat_pairs_per_chat }}" required></label>
@@ -268,64 +268,133 @@
 </section>
 <section class="panel" id="wizard-settings-section">
   <h2>Wizard &amp; OCR</h2>
-  <form method="post" action="{{ url_for('update_wizard_settings') }}">
+  <p><strong>Saved photo method: {{ 'Vision LLM' if wizard_image_method == 'vision' else 'Local OCR' }}</strong>{% if wizard_image_method == 'vision' and vision_model %} · {{ vision_model }}{% endif %}</p>
+  {% if not poster_analysis_requested %}
+  <p>Automatic analysis is off. <a href="#wizard-automatic-analysis">Enable automatic Wizard analysis</a> to prepare drafts.</p>
+  {% elif not document_indexing_enabled %}
+  <p>Analysis is paused: document indexing is disabled on this installation.</p>
+  {% elif not inference_enabled %}
+  <p>Analysis is paused: inference is disabled on this installation. Documents can still use local OCR.</p>
+  {% elif not chat_enabled %}
+  <p>Analysis is paused: <a href="#chat-settings-section">enable Chat</a> to prepare drafts.</p>
+  {% elif wizard_image_method == 'ocr' %}
+    {% if not image_ocr_enabled %}
+    <p>Photo analysis is paused: local OCR is off. <a href="#wizard-local-ocr">Enable local image OCR</a>.</p>
+    {% elif not (task_models.poster_model or chat_model) %}
+    <p>Analysis is paused: <a href="#chat-settings-section">choose a Chat model</a> to draft from extracted text.</p>
+    {% elif chat_models_error %}
+    <p>Could not check the model list for drafting. <a href="#chat-settings-section">Check the Chat connection</a>.</p>
+    {% endif %}
+  {% elif chat_provider == 'openai_compatible' %}
+  <p>Photo analysis is paused: select a <a href="#chat-settings-section">native Ollama Chat API</a> or switch to Local OCR.</p>
+  {% elif not vision_model %}
+  <p>Photo analysis is paused: <a href="#wizard-vision-model">choose a vision model</a> below.</p>
+  {% elif chat_models_error %}
+  <p>Could not verify the saved vision model. <a href="#chat-settings-section">Check the Ollama connection</a>.</p>
+  {% elif not vision_model_listed %}
+  <p>The saved vision model was not listed by Ollama. <a href="#wizard-vision-model">Choose an installed vision model</a>.</p>
+  {% endif %}
+  {% set selected_method = wizard_form.get('wizard_image_method') if wizard_form else wizard_image_method %}
+  {% if selected_method not in ('ocr', 'vision') %}{% set selected_method = wizard_image_method %}{% endif %}
+  {% set selected_vision_model = wizard_form.get('vision_model', vision_model)|trim if wizard_form else vision_model %}
+  {% set use_ocr = wizard_form.get('image_ocr_enabled') == '1' if wizard_form else image_ocr_enabled %}
+  {% set automatic_analysis = wizard_form.get('poster_events_enabled') == '1' if wizard_form else poster_analysis_requested %}
+  {% macro wizard_invalid(field) %}{% if wizard_error == field %} aria-invalid="true" aria-describedby="page-notice-content"{% endif %}{% endmacro %}
+  <form method="post" action="{{ url_for('update_wizard_settings') }}"{% if wizard_error %} data-wizard-settings-error{% endif %}>
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-    <label class="system-status-check"><input type="checkbox" name="poster_events_enabled" value="1"{% if poster_analysis_requested %} checked{% endif %}> Enable automatic Wizard analysis</label>
+    <fieldset data-wizard-image-method>
+      <legend>Photo analysis for the household</legend>
+      <label class="radio-line">
+        <input type="radio" name="wizard_image_method" value="ocr"{% if selected_method == 'ocr' %} checked{{ wizard_invalid('wizard_image_method') }}{% endif %}>
+        <span><strong>Local OCR</strong> · Images stay on Home Hub; only extracted text goes to the model for drafting.</span>
+      </label>
+      <label class="radio-line">
+        <input type="radio" name="wizard_image_method" value="vision"{% if selected_method == 'vision' %} checked{{ wizard_invalid('wizard_image_method') }}{% endif %}>
+        <span><strong>Vision LLM</strong> · Resized images go to Ollama for reading; drafts use the extracted text.</span>
+      </label>
+    </fieldset>
+    <p class="muted">This choice applies to new Wizard photos, not PDFs, pasted text, or Documents indexing.</p>
+    <label class="system-status-check"><input id="wizard-automatic-analysis" type="checkbox" name="poster_events_enabled" value="1"{% if automatic_analysis %} checked{% endif %}> Enable automatic Wizard analysis</label>
     <p class="muted">Wizard prepares private drafts for review. This also enables text-only event suggestions on indexed posters.</p>
-    <label class="system-status-check"><input type="checkbox" name="image_ocr_enabled" value="1"{% if image_ocr_enabled %} checked{% endif %}> Enable local image OCR</label>
-    <p class="muted">Required for local OCR in Wizard and image indexing in Documents. Requires Pillow and Tesseract with English language data on Home Hub.</p>
-    <label>Wizard image analysis<select name="wizard_image_method" data-wizard-image-method>
-      <option value="ocr"{% if wizard_image_method == 'ocr' %} selected{% endif %}>Local OCR</option>
-      <option value="vision"{% if wizard_image_method == 'vision' %} selected{% endif %}>Vision LLM</option>
-    </select></label>
-    <p class="muted">Applies to new Wizard photos for everyone. Local OCR sends only recognized text for drafting. Vision LLM sends resized photos to the configured Ollama node instead. PDF, pasted text, and Documents indexing are unchanged.</p>
+    <label class="system-status-check"><input id="wizard-local-ocr" type="checkbox" name="image_ocr_enabled" value="1"{% if use_ocr %} checked{% endif %}> Enable local image OCR for Wizard and Documents</label>
+    <p class="muted">Required for Wizard’s Local OCR mode and Documents image indexing. Requires Pillow and Tesseract with English language data on Home Hub.</p>
     <fieldset data-wizard-vision-options>
       <legend>Vision LLM settings</legend>
-      <label>Vision model<select name="vision_model">
+      <label>Vision model<select id="wizard-vision-model" name="vision_model"{{ wizard_invalid('vision_model') }}>
         <option value="">Choose a vision-capable model</option>
-        {% if vision_model and vision_model not in chat_models %}
-        <option value="{{ vision_model }}" selected>{{ vision_model }} (not currently listed)</option>
+        {% if selected_vision_model and selected_vision_model not in chat_models %}
+        <option value="{{ selected_vision_model }}" selected>{{ selected_vision_model }} (not currently listed)</option>
         {% endif %}
         {% for model_name in chat_models %}
-        <option value="{{ model_name }}"{% if model_name == vision_model %} selected{% endif %}>{{ model_name }}</option>
+        <option value="{{ model_name }}"{% if model_name == selected_vision_model %} selected{% endif %}>{{ model_name }}</option>
         {% endfor %}
       </select></label>
+      {% if wizard_error == 'vision_model' %}
+      <p>Check <a href="#chat-settings-section">Chat settings</a> or adjust the <a href="#chat-model-limit">distinct model limit</a>.</p>
+      {% endif %}
       <p class="muted">Choose an installed model that can read images, such as gemma4:e2b. Vision requires a native Ollama Chat API and Pillow, but not Tesseract.</p>
-      <details>
+      <details{% if wizard_error and wizard_error not in ('wizard_image_method', 'vision_model') %} open{% endif %}>
         <summary>Vision model options</summary>
         {% set config = task_ollama.vision %}
-        <label class="radio-line"><input type="checkbox" name="vision_think" value="1"{% if config.think %} checked{% endif %}> Thinking</label>
+        {% set thinking = wizard_form.get('vision_think') == '1' if wizard_form else config.think %}
+        <label class="radio-line"><input type="checkbox" name="vision_think" value="1"{% if thinking %} checked{% endif %}> Thinking</label>
         {% for option, (caption, minimum, maximum, step) in ollama_option_fields.items() %}
         {% set value = config.keep_alive if option == 'keep_alive' else config.options.get(option) %}
-        <label>{{ caption }}<input type="number" name="vision_{{ option }}"
-          min="{{ minimum }}" max="{{ maximum }}" step="{{ step }}"
-          value="{{ value if value is not none else '' }}" placeholder="{{ vision_defaults.get(option, 'Default') }}"></label>
-        {% endfor %}
-      </details>
-      <details>
-        <summary>Suggested prompts (read-only)</summary>
-        <p>These are the prompts Wizard uses. The first request reads the photos; follow-up requests receive only the text the vision model read.</p>
-        <label>Photo reading instructions<textarea rows="5" readonly>{{ vision_system_prompt }}</textarea></label>
-        {% for label, photo_prompt, text_prompt in vision_prompts %}
-        <details>
-          <summary>{{ label }}</summary>
-          <label>Photo request<textarea rows="3" readonly>{{ photo_prompt }}</textarea></label>
-          <label>{{ 'Classification instructions' if label == 'Auto' else 'Draft instructions' }}<textarea rows="5" readonly>{{ text_prompt }}</textarea></label>
-        </details>
+        {% set field = 'vision_' ~ option %}
+        <label>{{ caption }}<input name="{{ field }}"{{ wizard_invalid(field) }}
+          {% if wizard_error == field %}type="text" inputmode="{{ 'decimal' if option == 'temperature' else 'numeric' }}"
+          {% else %}type="number" min="{{ minimum }}" max="{{ maximum }}" step="{{ step }}"{% endif %}
+          value="{{ wizard_form.get(field, '') if wizard_form else (value if value is not none else '') }}"
+          placeholder="{{ vision_defaults.get(option, 'Default') }}"></label>
         {% endfor %}
       </details>
     </fieldset>
-    {% if not document_indexing_enabled %}
-    <p>Wizard analysis and image OCR are unavailable because document indexing is disabled on this installation.</p>
-    {% elif not inference_enabled %}
-    <p>Wizard analysis is unavailable because inference is disabled on this installation. Local image OCR can still run.</p>
-    {% elif not chat_enabled or not (task_models.poster_model or chat_model) %}
-    <p>Wizard analysis requires an enabled <a href="#chat-settings-section">Chat configuration</a> with a model selected.</p>
-    {% elif wizard_image_method == 'vision' and chat_provider == 'openai_compatible' %}
-    <p>Vision analysis is paused. Configure a native Ollama Chat API or switch to local OCR.</p>
-    {% endif %}
     <button class="primary">Save Wizard settings</button>
   </form>
+  {% macro vision_prompt_editor(name, rows) %}
+  <label>
+    <span>{{ vision_prompt_labels[name] }} <small class="muted">{{ 'Default' if vision_prompts[name] == vision_prompt_defaults[name] else 'Customized' }}</small></span>
+    <textarea id="wizard-prompt-{{ name }}" name="prompt_{{ name }}" data-vision-prompt rows="{{ rows }}" maxlength="{{ vision_prompt_maximum }}" required>{{ vision_prompts[name] }}</textarea>
+  </label>
+  <button name="restore_prompt" value="{{ name }}" formnovalidate aria-label="Restore default: {{ vision_prompt_labels[name] }}">Restore default</button>
+  {% endmacro %}
+  <details id="wizard-prompts" data-vision-prompt-panel>
+    <summary>Vision prompts (advanced)</summary>
+    <p>These prompts affect Vision LLM submissions only. Save them separately from the model settings.</p>
+    <h3>Fixed instructions</h3>
+    <p class="muted">Wizard puts these instructions first in each corresponding system message. They cannot be edited.</p>
+    <ul>
+      <li><strong>Photo:</strong> {{ vision_input_rules[0] }}</li>
+      <li><strong>Text:</strong> {{ vision_input_rules[1] }}</li>
+    </ul>
+    <form method="post" action="{{ url_for('update_wizard_prompts') }}" data-vision-prompt-form>
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <p class="muted">Restoring a default discards unsaved prompt edits. Previews show saved instructions only and do not run the model.</p>
+      <details>
+        <summary>Photo reading instructions</summary>
+        {{ vision_prompt_editor('read', 5) }}
+      </details>
+      {% for route, label in vision_routes.items() %}
+      <details>
+        <summary>{{ label }}</summary>
+        {{ vision_prompt_editor('photo_' ~ route, 3) }}
+        {{ vision_prompt_editor('text_' ~ route, 5) }}
+        {% set photo_system, photo_request, text_system = vision_previews[route] %}
+        <details data-prompt-preview="{{ route }}">
+          <summary>Preview saved prompts</summary>
+          <label>Photo reading · system instructions<textarea readonly rows="5">{{ photo_system.content }}</textarea></label>
+          <label>Photo reading · request<textarea readonly rows="3">{{ photo_request.content }}</textarea></label>
+          <label>{{ 'Classification' if route == 'auto' else 'Drafting' }} · system instructions<textarea readonly rows="5">{{ text_system.content }}</textarea></label>
+          {% if route == 'auto' %}<p class="muted">After classification, Wizard uses the draft prompt for the selected route.</p>{% endif %}
+        </details>
+      </details>
+      {% endfor %}
+      <div class="dialog-actions">
+        <button class="primary">Save vision prompts</button>
+        <button name="restore_prompt" value="all" formnovalidate>Restore all defaults</button>
+      </div>
+    </form>
+  </details>
 </section>
 <section class="panel" id="system-status-settings-section"><p class="eyebrow">Dashboard visibility</p><h2>System status</h2>
   <form method="post" action="{{ url_for('update_system_status_settings') }}" class="system-status-settings">

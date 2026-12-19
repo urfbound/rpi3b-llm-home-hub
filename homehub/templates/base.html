@@ -14,7 +14,7 @@
   <meta name="homehub-csrf" content="{{ csrf_token }}">
   {% endif %}
   <script src="{{ url_for('static', filename='away-mode.js') }}" defer></script>
-  <script src="{{ url_for('static', filename='form-ux.js', v=3) }}" defer></script>
+  <script src="{{ url_for('static', filename='form-ux.js', v=5) }}" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to content</a>
@@ -91,7 +91,7 @@
     {% set notices = get_flashed_messages() %}
     {% if notices %}
     <div class="notice notice-stack" data-notice-stack>
-      <div role="status" tabindex="-1" data-focus-feedback>{% for msg in notices %}<p>{{ msg }}</p>{% endfor %}</div>
+      <div id="page-notice-content" role="status" tabindex="-1" data-focus-feedback>{% for msg in notices %}<p>{{ msg }}</p>{% endfor %}</div>
       <button type="button" data-dismiss-notices hidden>Dismiss</button>
     </div>
     {% endif %}

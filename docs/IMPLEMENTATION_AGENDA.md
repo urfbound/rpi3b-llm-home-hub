@@ -818,11 +818,20 @@ with the Chat suite:
   household-wide. Local OCR remains the default and sends only recognized text
   for drafting. Vision LLM uses a separately selected native Ollama model and
   generation options to read resized, metadata-free photos without Tesseract.
-  Admins can review the actual prompts by route. The Wizard upload notice
+  Admins can edit the prompts by route, restore individual or all defaults,
+  and see settings validation errors in page notices. The Wizard upload notice
   distinguishes photo transfer from text-only analysis; v38 keeps existing
   uploads on their text-only path. Private review and explicit saves are
   unchanged. Live `gemma4:e2b` quality, latency, and RSS comparison on the LXC
   and inference node are pending.
+  Admin shows the saved photo method separately from unsaved choices, calls
+  out known configuration blockers, and keeps submitted settings available
+  for correction after validation errors. The fixed untrusted-input
+  instructions precede editable prompts in photo and text requests.
+  The advanced prompt editor shows those instructions read-only, labels
+  default and customized prompts, and previews the saved messages by route
+  without running inference. A restore warns before discarding unsaved prompt
+  edits and returns to the restored field.
   **Target flow:** Saving a temporary source should
   immediately queue analysis and show its status; it should not require the
   user to enable indexing, run a worker manually, or choose a proposal tool.
