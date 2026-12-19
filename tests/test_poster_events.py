@@ -110,6 +110,13 @@ def test_grouped_wizard_photos_are_one_private_submission_with_48_hour_expiry(ap
                                AND expires_at <= datetime('now','+48 hours')""").fetchone() == (1,)
 
 
+@pytest.fixture
+def wizard_diagnostics(app):
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.execute("INSERT INTO app_settings VALUES('wizard_diagnostics_enabled','1')")
+
+
+@pytest.mark.usefixtures('wizard_diagnostics')
 def test_wizard_shows_private_ocr_text_even_if_the_model_fails(app, monkeypatch):
     app.config.update(POSTER_EVENTS_ENABLED=True, IMAGE_OCR_ENABLED=True)
     prefix = '<script>ocr text</script>\n'
@@ -162,6 +169,7 @@ def candidate(**changes):
 
 
 @pytest.mark.parametrize('hint, expected_calls', [('auto', 2), ('calendar', 1)])
+@pytest.mark.usefixtures('wizard_diagnostics')
 def test_wizard_classifies_only_auto_then_extracts_events(app, hint, expected_calls):
     app.config['POSTER_EVENTS_ENABLED'] = True
     calls = []
@@ -186,6 +194,7 @@ def test_wizard_classifies_only_auto_then_extracts_events(app, hint, expected_ca
     assert b'input tokens' not in review
 
 
+@pytest.mark.usefixtures('wizard_diagnostics')
 def test_wizard_shows_provider_token_totals_for_both_auto_passes(app, monkeypatch):
     app.config['POSTER_EVENTS_ENABLED'] = True
     app.config.pop('CHAT_COMPLETION')
@@ -230,6 +239,7 @@ def test_wizard_asks_for_a_route_when_auto_returns_mixed(app):
     assert b'multiple kinds of actionable content' in review and b'Analyze again' in review
 
 
+@pytest.mark.usefixtures('wizard_diagnostics')
 def test_wizard_suggests_yearless_calendar_events_without_guessing_or_saving(app, monkeypatch):
     app.config.update(POSTER_EVENTS_ENABLED=True, IMAGE_OCR_ENABLED=True)
     source = ('Christmas Eve December 24th at 7 PM\nWorship Meeting Sunday, January 10th at 11:15 AM\n'
@@ -380,6 +390,7 @@ def test_temporary_text_opens_a_durable_owner_only_review(app, legacy):
     pytest.param(('analysis_metrics', 'extraction_review'), 3, id='v36-stranded-before-metrics'),
     pytest.param(('extraction_review',), 3, id='v36-stranded-before-preview'),
 ])
+@pytest.mark.usefixtures('wizard_diagnostics')
 def test_queued_camera_intake_recovers_after_restart_without_sending_the_image(
         app, monkeypatch, missing_columns, attempts):
     app.config.update(POSTER_EVENTS_ENABLED=True, IMAGE_OCR_ENABLED=True)

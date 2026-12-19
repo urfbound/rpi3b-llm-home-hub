@@ -94,6 +94,39 @@ account. Disable image OCR in Admin and confirm the hit disappears and the
 original still downloads. Measure peak memory and elapsed time on a
 representative receipt or poster.
 
+#### Troubleshoot poor Wizard OCR
+
+In **Admin → Wizard & OCR**, enable **Show Wizard diagnostics** and save. It
+is off by default and applies household-wide to private Local OCR, Vision LLM,
+and text reviews. Turning it off hides the previews and metrics but does not
+change analysis or erase them from an unexpired review.
+
+- Compare **Text extracted from the document** with the photo, paying special
+  attention to fractions, units, and ingredient lines. Check **Additional text
+  not sent to the model**: if the missing lines are there, OCR found them but
+  the excerpt limit kept them out of analysis. If the excerpt is correct but
+  no draft appears, check **Model output and thinking** and try the
+  **Recipe** route instead of **Auto**.
+- If OCR misreads the source, retake it straight-on under even lighting and
+  crop out the surroundings, keeping a small margin. Photograph separate
+  recipe pages or columns as separate images when small print or reading
+  order is the problem. The app reduces the longest side to 1600 pixels and
+  uses grayscale and English recognition.
+- To isolate the OCR on the LXC, run these on a representative local photo.
+  The first command uses Home Hub's image preparation and OCR without a
+  model call. The Tesseract commands compare the original with automatic
+  layout and single-block layout; use the latter only for a single block.
+
+```sh
+/opt/homehub/.venv/bin/python -m homehub.pdf_text --image < recipe.jpg
+tesseract recipe.jpg stdout -l eng --psm 3
+tesseract recipe.jpg stdout -l eng --psm 6
+```
+
+Compare results against the printed ingredients and quantities before
+changing the defaults. See [Tesseract's quality guide](https://tesseract-ocr.github.io/tessdoc/ImproveQuality.html)
+for deskewing, contrast, and layout troubleshooting.
+
 ### Optional Wizard vision analysis
 
 In **Admin → Wizard & OCR**, enable automatic Wizard analysis and set
@@ -122,7 +155,8 @@ stops vision work that has not yet sent images; a request already sent to the
 model cannot be recalled. PDF extraction and Documents image indexing are
 unchanged.
 
-On the LXC, submit the same poster, recipe, and flyer in both modes. Check
+On the LXC, turn on Wizard diagnostics and submit the same poster, recipe,
+and flyer in both modes. Check
 dates, units, and offer conditions against each original, including a grouped
 submission and a photo with no readable text. Compare the review's elapsed
 time and token totals, and measure peak RSS on the LXC and inference node.

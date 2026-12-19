@@ -807,6 +807,9 @@ with the Chat suite:
   A separate owner-only dropdown displays model output and provider-returned
   thinking by stage, including classification and drafts that did not pass
   validation. These bounded previews expire with the temporary source.
+  The household-wide **Show Wizard diagnostics** toggle is off by default
+  and controls display only, for both photo modes and text analysis.
+  The deployment guide covers isolating OCR, excerpt, and model failures.
   Schema v37 upgrades v36 installations that were missing the new review
   columns. It preserves unexpired uploads and lets queued jobs stranded at
   the retry limit run one more time. Verify the recovery after LXC deployment.

@@ -1565,6 +1565,9 @@ def create_app(test_config=None):
     def image_ocr_enabled(db):
         return setting(db, 'image_ocr_enabled', app.config['IMAGE_OCR_ENABLED'])
 
+    def wizard_diagnostics_enabled(db):
+        return setting(db, 'wizard_diagnostics_enabled', False)
+
     def poster_enabled(db):
         return (poster_analysis_requested(db)
                 and app.config['DOCUMENT_INDEXING_ENABLED'] and chat_is_enabled(db))
@@ -3328,6 +3331,7 @@ def create_app(test_config=None):
                                document_indexing_enabled=app.config['DOCUMENT_INDEXING_ENABLED'],
                                poster_analysis_requested=poster_analysis_requested(db),
                                image_ocr_enabled=image_ocr_enabled(db),
+                               wizard_diagnostics_enabled=wizard_diagnostics_enabled(db),
                                vision_model=vision_model, vision_prompts=vision_prompts,
                                vision_previews=vision_previews,
                                vision_prompt_defaults=intake_routing.VISION_PROMPT_DEFAULTS,
@@ -4068,8 +4072,9 @@ def create_app(test_config=None):
         photo_pages = db.execute('SELECT page FROM temporary_intake_photos WHERE document_id=? ORDER BY page',
                                  (document_id,)).fetchall()
         kind = proposals[0].get('kind', 'calendar') if proposals else 'calendar'
-        analysis_metrics = json.loads(row['analysis_metrics'])
-        extraction_review = json.loads(row['extraction_review'])
+        show_diagnostics = wizard_diagnostics_enabled(db)
+        analysis_metrics = json.loads(row['analysis_metrics']) if show_diagnostics else {}
+        extraction_review = json.loads(row['extraction_review']) if show_diagnostics else {}
         intake_available = bool(wizard_vision_settings(db) if row['vision_allowed'] else wizard_model(db))
         status = {'status': row['state'], 'result': {'proposals': proposals}}
         if kind in ('recipe', 'flyer'):
@@ -4509,7 +4514,7 @@ def create_app(test_config=None):
 
     def wizard_settings_updates(db):
         choices = [(key, '1' if request.form.get(key) == '1' else '0')
-                   for key in ('poster_events_enabled', 'image_ocr_enabled')]
+                   for key in ('poster_events_enabled', 'image_ocr_enabled', 'wizard_diagnostics_enabled')]
         previous_method = wizard_image_method(db)
         method = request.form.get('wizard_image_method', previous_method)
         if method not in ('ocr', 'vision'):

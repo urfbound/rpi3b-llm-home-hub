@@ -113,6 +113,48 @@ def test_saved_vision_status_reports_model_discovery_failure(admin, monkeypatch)
     assert b'value="vision" checked' in page
 
 
+@pytest.mark.parametrize('method', ['ocr', 'vision'])
+def test_household_diagnostics_are_hidden_by_default_and_can_be_reenabled(app, admin, monkeypatch, method):
+    assert save_settings(admin, wizard_image_method=method, image_ocr_enabled='1').status_code == HTTPStatus.FOUND
+    alice = sign_in(app, 'alice', 'alice chat password')
+    bob = sign_in(app, 'bob', 'bob chat password')
+    assert save_settings(alice, wizard_diagnostics_enabled='1').status_code == HTTPStatus.FORBIDDEN
+    assert admin.post('/admin/wizard/settings', data={'wizard_diagnostics_enabled': '1'}).status_code == HTTPStatus.BAD_REQUEST
+    page = admin.get('/admin/accounts').data
+    assert b'Show Wizard diagnostics' in page
+    assert b'name="wizard_diagnostics_enabled" value="1" checked' not in page
+    source = POSTER + ' Private recognition detail.'
+    monkeypatch.setattr(document_vault, 'extract_document', lambda *a, **k: ([(None, source)], 'ready'))
+    calls = []
+
+    def complete(model, messages):
+        calls.append(messages)
+        if 'images' in messages[-1]:
+            return json.dumps({'text': source})
+        return json.dumps([candidate()])
+
+    app.config['CHAT_COMPLETION'] = complete
+    upload = upload_photo(alice, vision_notice='1')
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    hidden = alice.get(upload.location)
+    assert b'Review in Calendar' in hidden.data
+    private_content = (b'Private recognition detail.', b'Model output and thinking', b'Analysis time:')
+    assert all(value not in hidden.data for value in private_content)
+
+    assert save_settings(admin, wizard_image_method=method, image_ocr_enabled='1',
+                         wizard_diagnostics_enabled='1').status_code == HTTPStatus.FOUND
+    with_restart = create_app(app.config)
+    alice_restarted = sign_in(with_restart, 'alice', 'alice chat password')
+    shown = alice_restarted.get(upload.location)
+    assert all(value in shown.data for value in private_content)
+    assert shown.headers['Cache-Control'] == 'no-store'
+    assert bob.get(upload.location).status_code == HTTPStatus.NOT_FOUND
+    assert admin.get(upload.location).status_code == HTTPStatus.NOT_FOUND
+    assert save_settings(admin, wizard_image_method=method, image_ocr_enabled='1').status_code == HTTPStatus.FOUND
+    assert all(value not in alice.get(upload.location).data for value in private_content)
+    assert len(calls) == (2 if method == 'vision' else 1)
+
+
 def post_prompts(client, **changes):
     return client.post('/admin/wizard/prompts', data={'_csrf': csrf(client), **changes})
 
@@ -227,7 +269,7 @@ def test_custom_vision_prompts_apply_to_each_stage_but_not_text_intake(app, admi
 
 def test_vision_sends_only_prepared_images_for_reading_then_prepares_private_draft(app, admin, monkeypatch):
     assert save_settings(admin, vision_temperature='0.2', vision_think='1',
-                         vision_num_predict='2048').status_code == HTTPStatus.FOUND
+                         vision_num_predict='2048', wizard_diagnostics_enabled='1').status_code == HTTPStatus.FOUND
     app.config.pop('CHAT_COMPLETION')
     app.config['IMAGE_OCR_ENABLED'] = False
     seen = []
@@ -315,7 +357,7 @@ def test_vision_requires_current_upload_notice_and_does_not_fall_back_to_ocr(app
 ])
 def test_vision_review_shows_private_model_diagnostics_when_recipe_is_missing(
         app, admin, monkeypatch, route_reply, final_reason, expected):
-    assert save_settings(admin, vision_think='1').status_code == HTTPStatus.FOUND
+    assert save_settings(admin, vision_think='1', wizard_diagnostics_enabled='1').status_code == HTTPStatus.FOUND
     app.config.pop('CHAT_COMPLETION')
     replies = [
         {'message': {'content': '{"text":"Toast\\n1 slice bread\\nToast the bread."}'}},
