@@ -27,11 +27,16 @@ same container. No local model runtime is needed for the planned setup.
 
 ## Remote Chat API
 
-**Admin → Chat settings** has a default model for Chat and optional overrides
-for RSS summaries and digests, answers from document excerpts, and poster
-event proposals. Leave an override blank to reuse the default. The distinct
-model limit is one unless the admin raises it (up to four). Home Hub validates
-the selected models against the configured provider when enabling Chat.
+**Admin → App-wide model template** configures the provider, default model, and
+optional model overrides for RSS summaries and digests, answers from document
+excerpts, and poster event proposals. Leave the override blank to reuse the
+default model. Ollama tasks sharing a model share its context window and
+keep-warm time. For the default model, set those in the App-wide template; for
+a specialist model, set them on one task and leave them blank elsewhere.
+Temperature, thinking, and generation token limits can be overridden per
+task. The distinct-model limit is one
+unless the admin raises it (up to four). Home Hub validates model availability
+when saving the template and when enabling Chat in **Chat settings**.
 This is not a RAM limit or an Ollama model-install limit. For the 8 GB CPU
 node, start with one configured model and one loaded Ollama model; set
 `OLLAMA_MAX_LOADED_MODELS=1` and `OLLAMA_NUM_PARALLEL=1` on the Ollama node,
@@ -131,9 +136,11 @@ for deskewing, contrast, and layout troubleshooting.
 
 In **Admin → Wizard & OCR**, enable automatic Wizard analysis and set
 **Wizard image analysis** to **Vision LLM**. This is a household-wide setting
-for new Wizard photo submissions. Choose an installed vision model such as
-`gemma4:e2b` on the configured native Ollama node. If it differs from your
-existing Chat and task models, allow enough distinct models in **Chat settings**.
+for new Wizard photo submissions. Select **Use App-wide default** if your
+default model can read images, or choose an installed vision model such as
+`gemma4:e2b` on the configured native Ollama node. If it differs from all of
+your other selected models, raise the distinct-model limit in the
+**App-wide model template** if needed.
 Install Pillow in the Home Hub service environment as above; vision does not
 require Tesseract. Chat and document indexing must still be enabled. Native
 Ollama is required for vision; the OpenAI-compatible provider can still be used
@@ -180,7 +187,7 @@ date). Compare the proposed dates and times to the poster, then use
 expire after ten minutes, and are not added to Chat history. Turning either
 inference or poster proposals off disables the action.
 
-In **Admin → Chat settings**, select either **Ollama on another node** or
+In **Admin → App-wide model template**, select either **Ollama on another node** or
 **OpenAI-compatible API on another node**. Enter an origin with scheme, host,
 and port, such as `http://192.168.1.50:11434` or
 `https://agent.home.arpa:8443`. Home Hub discovers models using `/api/tags`

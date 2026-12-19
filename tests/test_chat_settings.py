@@ -1,4 +1,5 @@
 from http import HTTPStatus
+import re
 import sqlite3
 
 import pytest
@@ -53,6 +54,10 @@ def sign_in(app, username, password):
 
 def post(client, **data):
     return client.post('/admin/chat/settings', data={**data, '_csrf': csrf(client)})
+
+
+def save_llm(client, **data):
+    return client.post('/admin/llm/settings', data={**data, '_csrf': csrf(client)})
 
 
 def setting_values(app):
@@ -126,7 +131,7 @@ def test_ollama_advanced_settings_validate_and_clear_overrides(app):
     admin = sign_in(app, 'admin', 'admin chat password')
     fields = dict(model='gemma3:270m', max_queue_depth='2', pairs_per_chat='12',
                   thinking_settings='1', default_num_ctx='4096', rss_temperature='0',
-                  document_num_predict='512', poster_keep_alive='0')
+                  document_num_predict='512', default_keep_alive='0', poster_keep_alive='0')
     assert post(admin, **fields).status_code == HTTPStatus.FOUND
     page = admin.get('/admin/accounts').data
     assert page.count(b'<summary>Advanced') == 4
@@ -253,3 +258,91 @@ def test_model_discovery_is_admin_only_and_uses_requested_endpoint(app, monkeypa
             'endpoint=https%3A%2F%2Fagent.example.com%3A8443')
     assert reader.get(path).status_code == HTTPStatus.FORBIDDEN
     assert admin.get(path).get_json() == {'models': ['8443']}
+
+
+def test_app_wide_template_is_separate_from_chat_settings(app):
+    admin = sign_in(app, 'admin', 'admin chat password')
+    # A model saved by a previous version should still appear as the default.
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.execute("INSERT INTO app_settings VALUES('chat_model','qwen2.5:0.5b')")
+    page = admin.get('/admin/accounts').data
+    llm_form = re.search(rb'<form[^>]*action="/admin/llm/settings".*?</form>', page, re.S)
+    chat_form = re.search(rb'<form[^>]*action="/admin/chat/settings".*?</form>', page, re.S)
+    assert llm_form and chat_form and b'App-wide model template' in page
+    assert b'name="model"' in llm_form[0] and b'value="qwen2.5:0.5b" selected' in llm_form[0]
+    assert b'name="default_num_ctx"' in llm_form[0]
+    assert b'name="chat_enabled"' not in llm_form[0]
+    assert b'name="model"' not in chat_form[0] and b'name="max_queue_depth"' in chat_form[0]
+
+    assert post(admin, chat_enabled='1', max_queue_depth='12',
+                pairs_per_chat='24').status_code == HTTPStatus.FOUND
+    assert setting_values(app)['chat_model'] == 'qwen2.5:0.5b'
+    assert save_llm(admin, model='gemma3:270m').status_code == HTTPStatus.FOUND
+    assert setting_values(app)['chat_enabled'] == '1'
+    assert setting_values(app)['chat_max_queue_depth'] == '12'
+
+
+def test_only_admins_with_csrf_can_save_the_app_wide_template(app):
+    reader = sign_in(app, 'reader', 'reader chat password')
+    admin = sign_in(app, 'admin', 'admin chat password')
+    assert save_llm(reader, model='gemma3:270m').status_code == HTTPStatus.FORBIDDEN
+    assert admin.post('/admin/llm/settings', data={'model': 'gemma3:270m'}).status_code == HTTPStatus.BAD_REQUEST
+    assert setting_values(app) == {}
+
+
+@pytest.mark.parametrize(('task', 'option', 'shared', 'lower', 'higher'), [
+    ('rss', 'keep_alive', '120', '0', '150'),
+    ('document', 'num_ctx', '4096', '2048', '8192'),
+])
+def test_tasks_must_match_the_default_models_runtime_settings(app, task, option, shared, lower, higher):
+    admin = sign_in(app, 'admin', 'admin chat password')
+    form = {'model': 'gemma3:270m', 'model_limit': '2', 'thinking_settings': '1',
+            f'default_{option}': shared}
+    assert save_llm(admin, **form).status_code == HTTPStatus.FOUND
+    before = setting_values(app)
+    field = f'{task}_{option}'
+    for model, value in (('', lower), ('gemma3:270m', lower), ('', higher)):
+        response = save_llm(admin, **form, **{f'{task}_model': model, field: value})
+        assert response.status_code == HTTPStatus.BAD_REQUEST
+        assert b'must match the App-wide template' in response.data
+        assert re.search(rb'<input[^>]*name="' + field.encode() + rb'"[^>]*aria-invalid="true"', response.data)
+        assert setting_values(app) == before
+
+    for value in (shared, ''):
+        assert save_llm(admin, **form, **{field: value}).status_code == HTTPStatus.FOUND
+    assert save_llm(admin, **form, **{f'{task}_model': 'qwen2.5:0.5b',
+                                     field: lower}).status_code == HTTPStatus.FOUND
+    before = setting_values(app)
+    response = save_llm(admin, **{**form, 'model': 'qwen2.5:0.5b'})
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert setting_values(app) == before
+
+
+def test_changing_shared_runtime_settings_checks_an_existing_override(app):
+    admin = sign_in(app, 'admin', 'admin chat password')
+    form = dict(model='gemma3:270m', thinking_settings='1')
+    assert save_llm(admin, **form, default_keep_alive='30', rss_keep_alive='30').status_code == HTTPStatus.FOUND
+    before = setting_values(app)
+    response = save_llm(admin, **form, default_keep_alive='120')
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert b'RSS summaries and digests' in response.data
+    assert setting_values(app) == before
+
+
+def test_shared_specialist_model_rejects_conflicting_runtime_settings(app):
+    admin = sign_in(app, 'admin', 'admin chat password')
+    form = dict(model='gemma3:270m', model_limit='2', thinking_settings='1',
+                rss_model='qwen2.5:0.5b', poster_model='qwen2.5:0.5b', rss_num_ctx='4096')
+    assert save_llm(admin, **form, poster_num_ctx='2048').status_code == HTTPStatus.BAD_REQUEST
+    assert setting_values(app) == {}
+    assert save_llm(admin, **form, poster_num_ctx='').status_code == HTTPStatus.FOUND
+
+
+def test_same_model_generation_settings_can_override_the_template(app):
+    admin = sign_in(app, 'admin', 'admin chat password')
+    assert save_llm(admin, model='gemma3:270m', thinking_settings='1', default_num_predict='4096',
+                    rss_num_predict='256', rss_temperature='0.3',
+                    rss_think='', document_think='0').status_code == HTTPStatus.FOUND
+    saved = setting_values(app)
+    assert saved['chat_rss_num_predict'] == '256'
+    assert saved['chat_rss_think'] == '' and saved['chat_document_think'] == '0'

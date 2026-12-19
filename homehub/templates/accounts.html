@@ -21,6 +21,7 @@
       <li><a href="#calendar-retention-section">Calendar retention</a></li>
       <li><a href="#weather-settings-section">Weather</a></li>
       <li><a href="#rss-settings-section">RSS</a></li>
+      <li><a href="#llm-settings-section">App-wide model</a></li>
       <li><a href="#chat-settings-section">Chat</a></li>
       <li><a href="#wizard-settings-section">Wizard &amp; OCR</a></li>
     </ul>
@@ -145,62 +146,74 @@
     <button class="primary">Save RSS settings</button>
   </form>
 </section>
-<section class="panel" id="chat-settings-section"><p class="eyebrow">Optional household assistant</p><h2>Chat settings</h2>
+<section class="panel" id="llm-settings-section">
+  <h2>App-wide model template</h2>
   {% if inference_enabled %}
-  <form method="post" action="{{ url_for('update_chat_settings') }}" class="chat-settings-form">
+  {% set selected_provider = llm_form.get('provider', chat_provider) if llm_form else chat_provider %}
+  {% set selected_model = llm_form.get('model', chat_model)|trim if llm_form else chat_model %}
+  {% macro llm_invalid(field) %}{% if llm_error == field %} aria-invalid="true" aria-describedby="page-notice-content"{% endif %}{% endmacro %}
+  <form method="post" action="{{ url_for('update_llm_settings') }}" class="chat-settings-form"{% if llm_error %} data-llm-settings-error{% endif %}>
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-    <label class="system-status-check"><input type="checkbox" name="chat_enabled" value="1" {% if chat_enabled %}checked{% endif %}> Enable Chat</label>
-    <label class="system-status-check"><input type="checkbox" name="chat_data_tools_enabled" value="1" {% if chat_data_tools_enabled %}checked{% endif %}> Allow read-only Chat data tools</label>
-    <label>Agent API<select name="provider" id="chat-provider">
-      <option value="local_ollama" {% if chat_provider == 'local_ollama' %}selected{% endif %}>Ollama on this server</option>
-      <option value="remote_ollama" {% if chat_provider == 'remote_ollama' %}selected{% endif %}>Ollama on another node</option>
-      <option value="openai_compatible" {% if chat_provider == 'openai_compatible' %}selected{% endif %}>OpenAI-compatible API on another node</option>
+    <label>Agent API<select name="provider" id="chat-provider"{{ llm_invalid('provider') }}>
+      <option value="local_ollama" {% if selected_provider == 'local_ollama' %}selected{% endif %}>Ollama on this server</option>
+      <option value="remote_ollama" {% if selected_provider == 'remote_ollama' %}selected{% endif %}>Ollama on another node</option>
+      <option value="openai_compatible" {% if selected_provider == 'openai_compatible' %}selected{% endif %}>OpenAI-compatible API on another node</option>
     </select></label>
-    <label>Agent API address and port<input type="url" name="endpoint" id="chat-endpoint" value="{{ chat_endpoint }}" placeholder="http://192.168.1.50:11434" maxlength="255" autocomplete="off"></label>
+    <label>Agent API address and port<input type="url" name="endpoint" id="chat-endpoint" value="{{ llm_form.get('endpoint', chat_endpoint) if llm_form else chat_endpoint }}" placeholder="http://192.168.1.50:11434" maxlength="255" autocomplete="off"{{ llm_invalid('endpoint') }}></label>
     <p class="muted">For a remote API, enter its origin, including http:// or https:// and the port. HTTP is accepted only for private LAN addresses; use HTTPS elsewhere. Leave the address empty for Ollama on this server. Set HOMEHUB_CHAT_API_KEY in the private service environment if the OpenAI-compatible API requires a bearer token.</p>
-    <label>Available model<select name="model" id="chat-model" aria-label="Available model">
-      {% if not chat_models %}<option value="">No models found</option>{% endif %}
-      {% for model_name in chat_models %}<option value="{{ model_name }}" {% if model_name == chat_model or (not chat_model and loop.first) %}selected{% endif %}>{{ model_name }}</option>{% endfor %}
+    <label>Default model<select name="model" id="chat-model"{{ llm_invalid('model') }}>
+      {% if selected_model and selected_model not in chat_models %}<option value="{{ selected_model }}" selected>{{ selected_model }} (not discovered)</option>{% endif %}
+      {% if not chat_models or (llm_form and not selected_model) %}<option value="">Choose an installed model</option>{% endif %}
+      {% for model_name in chat_models %}<option value="{{ model_name }}" {% if model_name == selected_model or (not selected_model and not llm_form and loop.first) %}selected{% endif %}>{{ model_name }}</option>{% endfor %}
     </select></label>
     <p id="chat-model-discovery-status" class="muted" role="status">{% if chat_models_error %}{{ chat_models_error }}{% endif %}</p>
     {% macro ollama_advanced(task, label) %}
     {% set config = task_ollama[task] %}
-    <details data-ollama-advanced{% if chat_provider == 'openai_compatible' %} hidden{% endif %}>
+    {% set think_field = task ~ '_think' %}
+    {% set saved_think = '' if config.think is none else ('1' if config.think else '0') %}
+    {% set thinking = llm_form.get(think_field, saved_think) if llm_form else saved_think %}
+    <details data-ollama-advanced{% if selected_provider == 'openai_compatible' %} hidden{% endif %}{% if llm_error and llm_error.startswith(task ~ '_') and llm_error != task ~ '_model' %} open{% endif %}>
       <summary>Advanced · {{ label }}</summary>
-      <fieldset{% if chat_provider == 'openai_compatible' %} disabled{% endif %}>
+      <fieldset{% if selected_provider == 'openai_compatible' %} disabled{% endif %}>
         <legend>Ollama options</legend>
-        <label class="radio-line"><input type="checkbox" name="{{ task }}_think" value="1"{% if config.think != false %} checked{% endif %}> Thinking</label>
+        <label>Thinking<select name="{{ think_field }}"{{ llm_invalid(think_field) }}>
+          <option value=""{% if thinking == '' %} selected{% endif %}>Default</option>
+          <option value="1"{% if thinking == '1' %} selected{% endif %}>On</option>
+          <option value="0"{% if thinking == '0' %} selected{% endif %}>Off</option>
+        </select></label>
         {% for option, (caption, minimum, maximum, step) in ollama_option_fields.items() %}
         {% set value = config.keep_alive if option == 'keep_alive' else config.options.get(option) %}
-        <label>{{ caption }}<input type="number" name="{{ task }}_{{ option }}"
-          min="{{ minimum }}" max="{{ maximum }}" step="{{ step }}"
-          value="{{ value if value is not none else '' }}" placeholder="Default"></label>
+        {% set field = task ~ '_' ~ option %}
+        {% set saved_value = value if value is not none else '' %}
+        <label>{{ caption }}<input name="{{ field }}"{{ llm_invalid(field) }}
+          {% if llm_error == field %}type="text" inputmode="{{ 'decimal' if option == 'temperature' else 'numeric' }}"
+          {% else %}type="number" min="{{ minimum }}" max="{{ maximum }}" step="{{ step }}"{% endif %}
+          value="{{ llm_form.get(field, saved_value) if llm_form else saved_value }}" placeholder="Default"></label>
         {% endfor %}
-        <p class="muted">Leave number fields blank to use defaults. Some models cannot switch thinking off.</p>
+        {% if task == 'default' %}<p class="muted">Blank fields use the provider defaults. Some models cannot switch thinking off.</p>{% endif %}
       </fieldset>
     </details>
     {% endmacro %}
     <input type="hidden" name="thinking_settings" value="1">
-    {{ ollama_advanced('default', 'Chat and tool calls') }}
+    {{ ollama_advanced('default', 'Default model') }}
+    <p class="muted" id="ollama-template-note"{% if selected_provider == 'openai_compatible' %} hidden{% endif %}>Tasks sharing an Ollama model share its context window and keep-warm time. Leave those task fields blank to inherit them. Set temperature, thinking, and the generation token limit separately if needed.</p>
     {% for field, label in task_model_labels.items() %}
-    <label>{{ label }}<select name="{{ field }}" data-task-model>
-      <option value="">Use default Chat model</option>
-      {% if task_models[field] and task_models[field] not in chat_models %}
-      <option value="{{ task_models[field] }}" selected>{{ task_models[field] }} (not discovered)</option>
+    {% set selected_task_model = llm_form.get(field, task_models[field])|trim if llm_form else task_models[field] %}
+    <label>{{ label }}<select name="{{ field }}" data-task-model{{ llm_invalid(field) }}>
+      <option value="">Use App-wide default</option>
+      {% if selected_task_model and selected_task_model not in chat_models %}
+      <option value="{{ selected_task_model }}" selected>{{ selected_task_model }} (not discovered)</option>
       {% endif %}
       {% for model_name in chat_models %}
-      <option value="{{ model_name }}"{% if model_name == task_models[field] %} selected{% endif %}>{{ model_name }}</option>
+      <option value="{{ model_name }}"{% if model_name == selected_task_model %} selected{% endif %}>{{ model_name }}</option>
       {% endfor %}
     </select></label>
     {{ ollama_advanced(field.replace('_model', ''), label) }}
     {% endfor %}
-    <label>Maximum distinct models<input id="chat-model-limit" type="number" name="model_limit" min="1" max="4" value="{{ chat_model_limit }}" required></label>
+    <label>Maximum distinct models<input id="chat-model-limit" type="number" name="model_limit" min="1" max="4" value="{{ llm_form.get('model_limit', chat_model_limit) if llm_form else chat_model_limit }}" required{{ llm_invalid('model_limit') }}></label>
     <p class="muted">The limit counts the default model plus task overrides. It does not control how many models your inference server keeps in memory.</p>
-    <label>Maximum waiting requests<input type="number" name="max_queue_depth" min="{{ limits.CHAT_MAX_QUEUE_DEPTH_MINIMUM }}" max="{{ limits.CHAT_MAX_QUEUE_DEPTH_MAXIMUM }}" value="{{ chat_max_queue_depth }}" required></label>
-    <label>Exchanges per chat (one message and its reply)<input type="number" name="pairs_per_chat" min="{{ limits.CHAT_PAIRS_PER_CHAT_MINIMUM }}" max="{{ limits.CHAT_PAIRS_PER_CHAT_MAXIMUM }}" value="{{ chat_pairs_per_chat }}" required></label>
-    <p class="muted">Chat stays hidden until enabled. Read-only data tools are off by default. When enabled, Chat can read lists, recipes, calendar events, and cached weather within the requesting user's permissions. It can also read the Home Hub host's local date and time. Chat history access is limited to chats owned by the requesting user, even for admins. RSS summaries use only cached excerpts from household feeds and the requester's personal feeds; Chat does not visit publishers. Each request is limited to 3 tool calls, 100 rows and 16 KiB per result. Chat may propose shopping items, but only the user can review and confirm a change. Prompts and any enabled household context are sent to the selected agent node.</p>
-    <p><a href="{{ url_for('admin_chat_history') }}">View and manage all chat histories</a></p>
-    <button class="primary">Save Chat settings</button>
+    {% if llm_error and llm_error.startswith('vision_') %}<p><a href="#wizard-settings-section">Review Wizard vision settings</a></p>{% endif %}
+    <button class="primary">Save App-wide model settings</button>
   </form>
   <script>
   (() => {
@@ -209,6 +222,7 @@
     const model = document.getElementById('chat-model');
     const taskModels = document.querySelectorAll('[data-task-model]');
     const advancedPanels = document.querySelectorAll('[data-ollama-advanced]');
+    const templateNote = document.getElementById('ollama-template-note');
     for (const panel of advancedPanels) {
       panel.addEventListener('invalid', () => { panel.open = true; }, true);
     }
@@ -218,8 +232,9 @@
       const remote = provider.value !== 'local_ollama';
       endpoint.disabled = !remote;
       endpoint.required = remote;
+      templateNote.hidden = provider.value === 'openai_compatible';
       for (const panel of advancedPanels) {
-        panel.hidden = panel.querySelector('fieldset').disabled = provider.value === 'openai_compatible';
+        panel.hidden = panel.querySelector('fieldset').disabled = templateNote.hidden;
       }
       if (remote && !endpoint.value.trim()) {
         model.replaceChildren(new Option('Enter an API address first', ''));
@@ -242,7 +257,7 @@
           if (!models.length) model.replaceChildren(new Option('No models found', ''));
           for (const taskModel of taskModels) {
             const previous = taskModel.value;
-            taskModel.replaceChildren(new Option('Use default Chat model', ''),
+            taskModel.replaceChildren(new Option('Use App-wide default', ''),
               ...models.map(name => new Option(name, name)));
             if (models.includes(previous)) taskModel.value = previous;
           }
@@ -262,13 +277,29 @@
   })();
   </script>
   {% else %}
-  <p>Inference is disabled on this installation. Chat settings are preserved.</p>
-  <p><a href="{{ url_for('admin_chat_history') }}">View and manage all chat histories</a></p>
+  <p>Inference is disabled on this installation. Model settings are preserved.</p>
   {% endif %}
+</section>
+<section class="panel" id="chat-settings-section"><p class="eyebrow">Optional household assistant</p><h2>Chat settings</h2>
+  {% if inference_enabled %}
+  <form method="post" action="{{ url_for('update_chat_settings') }}" class="chat-settings-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <label class="system-status-check"><input type="checkbox" name="chat_enabled" value="1" {% if chat_enabled %}checked{% endif %}> Enable Chat</label>
+    <label class="system-status-check"><input type="checkbox" name="chat_data_tools_enabled" value="1" {% if chat_data_tools_enabled %}checked{% endif %}> Allow read-only Chat data tools</label>
+    <p>Chat uses the <a href="#llm-settings-section">App-wide default model</a>{% if chat_model %}: <strong>{{ chat_model }}</strong>{% endif %}.</p>
+    <label>Maximum waiting requests<input type="number" name="max_queue_depth" min="{{ limits.CHAT_MAX_QUEUE_DEPTH_MINIMUM }}" max="{{ limits.CHAT_MAX_QUEUE_DEPTH_MAXIMUM }}" value="{{ chat_max_queue_depth }}" required></label>
+    <label>Exchanges per chat (one message and its reply)<input type="number" name="pairs_per_chat" min="{{ limits.CHAT_PAIRS_PER_CHAT_MINIMUM }}" max="{{ limits.CHAT_PAIRS_PER_CHAT_MAXIMUM }}" value="{{ chat_pairs_per_chat }}" required></label>
+    <p class="muted">Chat stays hidden until enabled. Read-only data tools are off by default. When enabled, Chat can read lists, recipes, calendar events, and cached weather within the requesting user's permissions. It can also read the Home Hub host's local date and time. Chat history access is limited to chats owned by the requesting user, even for admins. RSS summaries use only cached excerpts from household feeds and the requester's personal feeds; Chat does not visit publishers. Each request is limited to 3 tool calls, 100 rows and 16 KiB per result. Chat may propose shopping items, but only the user can review and confirm a change. Prompts and any enabled household context are sent to the selected agent node.</p>
+    <button class="primary">Save Chat settings</button>
+  </form>
+  {% else %}
+  <p>Inference is disabled on this installation. Chat settings are preserved.</p>
+  {% endif %}
+  <p><a href="{{ url_for('admin_chat_history') }}">View and manage all chat histories</a></p>
 </section>
 <section class="panel" id="wizard-settings-section">
   <h2>Wizard &amp; OCR</h2>
-  <p><strong>Saved photo method: {{ 'Vision LLM' if wizard_image_method == 'vision' else 'Local OCR' }}</strong>{% if wizard_image_method == 'vision' and vision_model %} · {{ vision_model }}{% endif %}</p>
+  <p><strong>Saved photo method: {{ 'Vision LLM' if wizard_image_method == 'vision' else 'Local OCR' }}</strong>{% if wizard_image_method == 'vision' and effective_vision_model %} · {{ effective_vision_model }}{% if not vision_model %} (App-wide default){% endif %}{% endif %}</p>
   {% if not poster_analysis_requested %}
   <p>Automatic analysis is off. <a href="#wizard-automatic-analysis">Enable automatic Wizard analysis</a> to prepare drafts.</p>
   {% elif not document_indexing_enabled %}
@@ -281,16 +312,16 @@
     {% if not image_ocr_enabled %}
     <p>Photo analysis is paused: local OCR is off. <a href="#wizard-local-ocr">Enable local image OCR</a>.</p>
     {% elif not (task_models.poster_model or chat_model) %}
-    <p>Analysis is paused: <a href="#chat-settings-section">choose a Chat model</a> to draft from extracted text.</p>
+    <p>Analysis is paused: <a href="#llm-settings-section">choose a model</a> to draft from extracted text.</p>
     {% elif chat_models_error %}
-    <p>Could not check the model list for drafting. <a href="#chat-settings-section">Check the Chat connection</a>.</p>
+    <p>Could not check the model list for drafting. <a href="#llm-settings-section">Check the agent connection</a>.</p>
     {% endif %}
   {% elif chat_provider == 'openai_compatible' %}
-  <p>Photo analysis is paused: select a <a href="#chat-settings-section">native Ollama Chat API</a> or switch to Local OCR.</p>
-  {% elif not vision_model %}
+  <p>Photo analysis is paused: select a <a href="#llm-settings-section">native Ollama API</a> or switch to Local OCR.</p>
+  {% elif not effective_vision_model %}
   <p>Photo analysis is paused: <a href="#wizard-vision-model">choose a vision model</a> below.</p>
   {% elif chat_models_error %}
-  <p>Could not verify the saved vision model. <a href="#chat-settings-section">Check the Ollama connection</a>.</p>
+  <p>Could not verify the saved vision model. <a href="#llm-settings-section">Check the Ollama connection</a>.</p>
   {% elif not vision_model_listed %}
   <p>The saved vision model was not listed by Ollama. <a href="#wizard-vision-model">Choose an installed vision model</a>.</p>
   {% endif %}
@@ -323,8 +354,8 @@
     <p class="muted">Show extracted text, model output and thinking, timing, and token counts on private Wizard reviews. Applies to both photo methods and text uploads. Hiding diagnostics does not change analysis or remove saved diagnostics before the review expires.</p>
     <fieldset data-wizard-vision-options>
       <legend>Vision LLM settings</legend>
-      <label>Vision model<select id="wizard-vision-model" name="vision_model"{{ wizard_invalid('vision_model') }}>
-        <option value="">Choose a vision-capable model</option>
+      <label>Vision model<select id="wizard-vision-model" name="vision_model" data-default-model="{{ chat_model }}"{{ wizard_invalid('vision_model') }}>
+        <option value="">Use App-wide default{% if chat_model %} ({{ chat_model }}){% endif %}</option>
         {% if selected_vision_model and selected_vision_model not in chat_models %}
         <option value="{{ selected_vision_model }}" selected>{{ selected_vision_model }} (not currently listed)</option>
         {% endif %}
@@ -333,22 +364,39 @@
         {% endfor %}
       </select></label>
       {% if wizard_error == 'vision_model' %}
-      <p>Check <a href="#chat-settings-section">Chat settings</a> or adjust the <a href="#chat-model-limit">distinct model limit</a>.</p>
+      <p>Check the <a href="#llm-settings-section">App-wide model template</a> or adjust the <a href="#chat-model-limit">distinct model limit</a>.</p>
       {% endif %}
-      <p class="muted">Choose an installed model that can read images, such as gemma4:e2b. Vision requires a native Ollama Chat API and Pillow, but not Tesseract.</p>
+      <p class="muted">Use an installed model that can read images, such as gemma4:e2b. Vision requires native Ollama and Pillow, but not Tesseract.</p>
       <details{% if wizard_error and wizard_error not in ('wizard_image_method', 'vision_model') %} open{% endif %}>
         <summary>Vision model options</summary>
+        <p class="muted">Wizard shares the selected model’s context window and keep-warm time. Leave those fields blank to inherit them.</p>
         {% set config = task_ollama.vision %}
-        {% set thinking = wizard_form.get('vision_think') == '1' if wizard_form else config.think %}
-        <label class="radio-line"><input type="checkbox" name="vision_think" value="1"{% if thinking %} checked{% endif %}> Thinking</label>
+        {% set saved_think = '' if config.think is none else ('1' if config.think else '0') %}
+        {% set thinking = wizard_form.get('vision_think', saved_think) if wizard_form else saved_think %}
+        <label>Thinking<select name="vision_think"{{ wizard_invalid('vision_think') }}>
+          <option value=""{% if thinking == '' %} selected{% endif %}>Default</option>
+          <option value="1"{% if thinking == '1' %} selected{% endif %}>On</option>
+          <option value="0"{% if thinking == '0' %} selected{% endif %}>Off</option>
+        </select></label>
         {% for option, (caption, minimum, maximum, step) in ollama_option_fields.items() %}
         {% set value = config.keep_alive if option == 'keep_alive' else config.options.get(option) %}
+        {% set template = task_ollama.default %}
+        {% set template_value = template.keep_alive if option == 'keep_alive' else template.options.get(option) %}
+        {% if option in ('num_ctx', 'keep_alive') %}
+          {% set template_value = 'Provider default' if template_value is none else template_value %}
+          {% set wizard_default = 'Shared default' %}
+        {% else %}
+          {% set wizard_default = vision_defaults.get(option, 'Default') %}
+        {% endif %}
+        {% set inherits = chat_model and (not selected_vision_model or selected_vision_model == chat_model) %}
         {% set field = 'vision_' ~ option %}
         <label>{{ caption }}<input name="{{ field }}"{{ wizard_invalid(field) }}
           {% if wizard_error == field %}type="text" inputmode="{{ 'decimal' if option == 'temperature' else 'numeric' }}"
           {% else %}type="number" min="{{ minimum }}" max="{{ maximum }}" step="{{ step }}"{% endif %}
           value="{{ wizard_form.get(field, '') if wizard_form else (value if value is not none else '') }}"
-          placeholder="{{ vision_defaults.get(option, 'Default') }}"></label>
+          data-vision-placeholder="{{ wizard_default }}"
+          {% if template_value is not none %}data-template-placeholder="{{ template_value }}"{% endif %}
+          placeholder="{{ template_value if inherits and template_value is not none else wizard_default }}"></label>
         {% endfor %}
       </details>
     </fieldset>

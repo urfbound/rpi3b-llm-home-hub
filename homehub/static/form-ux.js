@@ -116,6 +116,16 @@ function setupWizardImageOptions(methods) {
   updateOptions();
 }
 
+function setupWizardModelHints(model) {
+  const options = model.closest('[data-wizard-vision-options]');
+  model.addEventListener('change', () => {
+    const inherits = !model.value || model.value === model.dataset.defaultModel;
+    for (const input of options.querySelectorAll('[data-template-placeholder]')) {
+      input.placeholder = inherits ? input.dataset.templatePlaceholder : input.dataset.visionPlaceholder;
+    }
+  });
+}
+
 function setupVisionPromptEditor(form) {
   form.addEventListener('submit', event => {
     if (event.submitter?.name !== 'restore_prompt') return;
@@ -139,7 +149,7 @@ function revealRestoredVisionPrompt(target) {
 
 if (typeof module !== 'undefined') module.exports = {
   guardUnsavedForm, updatePeopleChoices, toggleListItem, setupRecipeRows, setupWizardImageOptions,
-  setupVisionPromptEditor, revealRestoredVisionPrompt,
+  setupWizardModelHints, setupVisionPromptEditor, revealRestoredVisionPrompt,
 };
 
 if (typeof document !== 'undefined') (() => {
@@ -151,6 +161,7 @@ if (typeof document !== 'undefined') (() => {
   document.querySelectorAll('[data-unsaved-form]').forEach(guardUnsavedForm);
   document.querySelectorAll('[data-recipe-editor]').forEach(setupRecipeRows);
   document.querySelectorAll('[data-wizard-image-method]').forEach(setupWizardImageOptions);
+  document.querySelectorAll('[data-wizard-vision-options] [data-default-model]').forEach(setupWizardModelHints);
   document.querySelectorAll('[data-vision-prompt-form]').forEach(setupVisionPromptEditor);
 
   const status = document.querySelector('[data-list-update-status]');
@@ -180,7 +191,9 @@ if (typeof document !== 'undefined') (() => {
   const restored = revealRestoredVisionPrompt(fragment);
   const feedback = document.querySelector('[data-focus-feedback]') ||
     (fragment?.matches('[data-action-feedback]') ? fragment : fragment?.querySelector('[data-action-feedback]'));
-  const invalid = document.querySelector('[data-wizard-settings-error] [aria-invalid="true"]') ||
+  const invalid = document.querySelector(
+    '[data-wizard-settings-error] [aria-invalid="true"], [data-llm-settings-error] [aria-invalid="true"]'
+  ) ||
     feedback?.closest('form')?.querySelector('input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"]');
   if (restored || invalid || feedback) {
     (restored || invalid || feedback).focus({

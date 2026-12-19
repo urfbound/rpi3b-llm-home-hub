@@ -598,16 +598,18 @@ with the Chat suite:
 
 ### Chat suite
 
-- **Task model settings:** Admin can set a default Chat model and optional
-  overrides for RSS summaries/digests, document answers, and poster event
-  extraction, all on the configured provider. The distinct-model limit
-  defaults to one and permits up to four; reuse of a model across tasks
-  counts only once. This setting does not manage server-side model residency.
-  Native Ollama has separate Advanced panels for Chat/tool calls, RSS
-  summaries/digests, document answers, and poster event proposals. Each
-  supports thinking, a generation token limit, temperature, context size,
-  and a keep-warm duration. Blank numeric fields preserve existing defaults.
-  Ollama replies stopped by the token limit are reported as incomplete.
+- **Task model settings:** The App-wide model template owns the provider,
+  default model, and optional overrides for RSS summaries/digests, document
+  answers, and poster event proposals. Chat retains its own enable, history,
+  queue, and data-tool settings. Wizard vision can use the default model if
+  it supports images, or select another model on the native Ollama provider.
+  The distinct-model limit defaults to one and permits up to four; reused
+  models count once. It does not manage server-side model residency. For
+  native Ollama, tasks on the same model share its context window and
+  keep-warm time. The App-wide template owns those settings for the default
+  model; tasks sharing a specialist model must agree on any explicit values.
+  Temperature, thinking, and generation token limits can be overridden per
+  task. Ollama replies stopped by the token limit are reported as incomplete.
   OpenAI-compatible APIs are unchanged.
 - **F4 — Working-state bubbles (implemented locally):** Keep queue position
   separate. Show Working… until a stream reports reasoning (`🧠...`) or starts
