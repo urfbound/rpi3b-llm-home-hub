@@ -511,6 +511,149 @@ def test_intake_does_not_accept_a_clipped_flyer_line_or_mixed_classification():
     assert intake_routing.decode('{"kind":"mixed"}', 'Produce\nApples $2.99/lb') == ('manual', None)
 
 
+@pytest.mark.parametrize(('printed', 'quantity', 'unit', 'name', 'expected'), [
+    ('1 1/2 white sugar', '1.5', '', 'white sugar', ('1 1/2', '')),
+    ('½ pint milk', '0.5', 'pint', 'milk', ('½', 'pint')),
+    ('pinch of salt', 'pinch', '', 'salt', ('pinch of', '')),
+    ('1 heaped tablespoon cocoa', '1', 'heaped tablespoon', 'cocoa', ('1 heaped', 'tablespoon')),
+    ('1 1/2 white sugar', '0.5', '', 'white sugar', None),
+    ('1 1/2 white sugar', '1/2', '', 'white sugar', None),
+    ('1/2 cup sugar', '1', 'cup', 'sugar', None),
+    ('1,5 cups sugar', '5', 'cups', 'sugar', None),
+    ('1 - 2 cups sugar', '2', 'cups', 'sugar', None),
+    ('1 cup sugar', '1', 'cup', 'sugar substitute', None),
+])
+def test_wizard_reconciles_recipe_ingredients_without_changing_evidence(
+        app, printed, quantity, unit, name, expected):
+    app.config['POSTER_EVENTS_ENABLED'] = True
+    app.config['CHAT_COMPLETION'] = lambda *_: json.dumps({
+        'kind': 'recipe', 'recipe': {'title': 'Pudding', 'ingredients': [
+            {'quantity': quantity, 'unit': unit, 'name': name, 'note': ''}],
+            'steps': ['Mix well.']},
+    })
+    alice = sign_in(app, 'alice', 'alice chat password')
+    response = alice.post('/documents/upload', data={
+        '_csrf': csrf(alice), 'temporary': '1', 'route_hint': 'recipe',
+        'pasted_text': f'Pudding\n{printed}\nMix well.',
+    })
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    review = alice.get(response.location)
+    assert review.headers['Cache-Control'] == 'no-store'
+    assert b'Model output and thinking' not in review.data
+    if expected is None:
+        assert b'Wizard could not verify the draft.' in review.data
+        assert b'Ingredient 1: Not found in the source' in review.data
+        assert b'name="intake_draft"' not in review.data
+        bob = sign_in(app, 'bob', 'bob chat password')
+        assert bob.get(response.location).status_code == HTTPStatus.NOT_FOUND
+    else:
+        assert b'Review recipe' in review.data
+        for field, value in zip(('quantity', 'unit'), expected):
+            assert f'name="ingredient_{field}" value="{value}"'.encode() in review.data
+
+
+def test_wizard_reports_all_failed_recipe_fields(app):
+    app.config['POSTER_EVENTS_ENABLED'] = True
+    app.config['CHAT_COMPLETION'] = lambda *_: json.dumps({
+        'kind': 'recipe', 'recipe': {'title': 'Invented title', 'ingredients': [
+            {'quantity': '1', 'unit': '', 'name': 'invented ingredient', 'note': ''},
+            {'quantity': '', 'unit': 'an unsupported lengthy measure', 'name': 'milk', 'note': ''}],
+            'steps': ['Invented step.']},
+    })
+    alice = sign_in(app, 'alice', 'alice chat password')
+    response = alice.post('/documents/upload', data={
+        '_csrf': csrf(alice), 'temporary': '1', 'route_hint': 'recipe',
+        'pasted_text': 'Pudding\nMilk\nMix well.',
+    })
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    review = alice.get(response.location).data
+    for message in (b'Recipe title: Not found', b'Step 1: Not found',
+                    b'Ingredient 1: Not found', b'Ingredient 2: Unit exceeds 16 characters'):
+        assert message in review
+    assert b'invented ingredient' not in review
+
+
+def test_wizard_matches_equivalent_flyer_prices_but_keeps_conditions_and_basis(app):
+    app.config['POSTER_EVENTS_ENABLED'] = True
+    app.config['CHAT_COMPLETION'] = lambda *_: json.dumps({
+        'kind': 'flyer', 'offers': [
+            {'title': 'Apples', 'price': '$0.99/lb', 'qualifier': 'Member price'},
+            {'title': 'Pears', 'price': '$2.00', 'qualifier': ''},
+            {'title': 'Peaches', 'price': '$2.00/lb', 'qualifier': ''},
+            {'title': 'Plums', 'price': 'two dollars', 'qualifier': ''},
+            {'title': 'Cherries 2 for', 'price': '$3.00', 'qualifier': ''},
+            {'title': 'Tomatoes', 'price': '$2.00', 'qualifier': '/lb Limit 2'},
+        ],
+    })
+    alice = sign_in(app, 'alice', 'alice chat password')
+    response = alice.post('/documents/upload', data={
+        '_csrf': csrf(alice), 'temporary': '1', 'route_hint': 'flyer',
+        'pasted_text': ('Apples 99¢ per lb Member price\nPears $2.00 Limit 2\nPeaches $2.00 per kg\n'
+                        'Cherries 2 for $3.00\nTomatoes $2.00 /lb Limit 2'),
+    })
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    review = alice.get(response.location).data
+    assert b'Apples\t99\xc2\xa2 per lb\tMember price' in review
+    assert b'Pears' not in review and b'Peaches' not in review
+    assert b'Offer 2: No complete source line' in review
+    assert b'Offer 3: No complete source line' in review
+    assert b'Offer 4: Price format' in review
+    assert b'Offer 5: No complete source line' in review
+    assert b'Offer 6: No complete source line' in review
+    assert b'Cherries' not in review and b'Tomatoes' not in review
+
+
+def test_wizard_checks_event_evidence_and_reports_skipped_events(app):
+    app.config['POSTER_EVENTS_ENABLED'] = True
+    app.config['CHAT_COMPLETION'] = lambda *_: json.dumps({'kind': 'calendar', 'events': [
+        candidate(title="Kids' Fair", evidence="Kids' Fair — 2027-03-15 at 6 PM"),
+        candidate(title='Wrong year', date='2026-01-10', evidence='Meeting January 10'),
+        candidate(title='Invented date', date='2027-03-17', evidence='Other event on March 16, 2027'),
+        candidate(title='Inverted hours', date='2027-03-16', start_time='18:00', end_time='17:00',
+                  evidence='Other event on March 16, 2027 at 6 PM'),
+        candidate(title='Made-up hours', date='2027-03-16', start_time='19:00',
+                  evidence='Other event on March 16, 2027 at 6 PM'),
+    ]})
+    alice = sign_in(app, 'alice', 'alice chat password')
+    response = alice.post('/documents/upload', data={
+        '_csrf': csrf(alice), 'temporary': '1', 'route_hint': 'calendar',
+        'pasted_text': ('Kids’ Fair – 2027/03/15 at 6 PM\nMeeting January 10, 2027\n'
+                        'Other event on March 16, 2027 at 6 PM'),
+    })
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    review = alice.get(response.location).data
+    assert b'Review in Calendar' in review and 'Kids’ Fair'.encode() in review
+    assert b'Wrong year' not in review and b'Invented date' not in review
+    assert b'Event 2: Date does not match' in review
+    assert b'Event 3: Date does not match' in review
+    assert b'Event 4: The end time must be later' in review
+    assert b'Event 5: Time does not match' in review
+    assert b'Made-up hours' not in review
+
+
+@pytest.mark.parametrize(('printed', 'start', 'end', 'expected'), [
+    ('6–8 p.m.', '18:00', '20:00', True),
+    ('09:30 to 11:00', '09:30', '11:00', True),
+    ('noon', '12:00', '', True),
+    ('6–8 p.m.', '20:00', '', False),
+    ('6 PM, doors close at 8 PM', '18:00', '20:00', False),
+])
+def test_wizard_preserves_event_time_notation_and_roles(app, printed, start, end, expected):
+    app.config['POSTER_EVENTS_ENABLED'] = True
+    source = f'Science Fair on March 15, 2027 at {printed}'
+    app.config['CHAT_COMPLETION'] = lambda *_: json.dumps({'kind': 'calendar', 'events': [
+        candidate(start_time=start, end_time=end, evidence=source),
+    ]})
+    alice = sign_in(app, 'alice', 'alice chat password')
+    response = alice.post('/documents/upload', data={
+        '_csrf': csrf(alice), 'temporary': '1', 'route_hint': 'calendar', 'pasted_text': source,
+    })
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    review = alice.get(response.location).data
+    assert (b'Review in Calendar' in review) is expected
+    assert (b'Time does not match' in review) is not expected
+
+
 def test_poster_proposals_use_only_ocr_then_open_a_private_unsaved_event(app, monkeypatch):
     alice = sign_in(app, 'alice', 'alice chat password')
     bob = sign_in(app, 'bob', 'bob chat password')

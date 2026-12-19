@@ -29,6 +29,7 @@ from argon2.exceptions import VerifyMismatchError, VerificationError
 from . import constants as limits
 from . import document_vault, intake_routing, poster_events, sticky_notes
 from . import flyers
+from .recipe_amounts import QUANTITY_NUMBER, parse_recipe_amount
 from .chat import (ChatAlreadyPending, ChatProviderError, ChatQueueFull, ChatRequestQueue,
                    OllamaProvider, OpenAICompatibleProvider, list_ollama_models,
                    list_openai_models, validate_chat_endpoint)
@@ -80,14 +81,6 @@ FEATURE_TAB_LABELS = {
     'chat': 'Chat', 'sticky_notes': 'Sticky Notes', 'contacts': 'Contacts',
 }
 FEATURE_TAB_DEFAULT_ORDER = tuple(FEATURE_TAB_LABELS)
-VULGAR_FRACTIONS = {
-    '¼': Fraction(1, 4), '½': Fraction(1, 2), '¾': Fraction(3, 4),
-    '⅐': Fraction(1, 7), '⅑': Fraction(1, 9), '⅒': Fraction(1, 10),
-    '⅓': Fraction(1, 3), '⅔': Fraction(2, 3), '⅕': Fraction(1, 5),
-    '⅖': Fraction(2, 5), '⅗': Fraction(3, 5), '⅘': Fraction(4, 5),
-    '⅙': Fraction(1, 6), '⅚': Fraction(5, 6), '⅛': Fraction(1, 8),
-    '⅜': Fraction(3, 8), '⅝': Fraction(5, 8), '⅞': Fraction(7, 8),
-}
 RECIPE_UNIT_FACTORS = {
     # Values are expressed in teaspoons for volume, grams for weight, and
     # individual items for count. A group can only combine within one family.
@@ -132,12 +125,6 @@ RECIPE_UNIT_FACTORS = {
     'item': ('count', Fraction(1), 'each'),
     'items': ('count', Fraction(1), 'each'),
 }
-QUANTITY_NUMBER = re.compile(
-    r'(?P<mixed_vulgar>\d+\s*[¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])|'
-    r'(?P<mixed>\d+\s+\d+/\d+)|(?P<fraction>\d+/\d+)|'
-    r'(?P<number>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)|'
-    r'(?P<vulgar>[¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])'
-)
 
 
 def format_recipe_amount(amount):
@@ -183,54 +170,14 @@ def scale_recipe_quantity(quantity, default_servings, selected_servings):
     def replace(match):
         nonlocal scaled_any
         token = match.group(0)
-        try:
-            if match.group('vulgar'):
-                amount = VULGAR_FRACTIONS[token]
-            elif match.group('mixed_vulgar'):
-                integer = re.match(r'\d+', token).group(0)
-                fraction = token[len(integer):].strip()
-                amount = Fraction(int(integer), 1) + VULGAR_FRACTIONS[fraction]
-            elif match.group('mixed'):
-                integer, fraction = token.split()
-                numerator, denominator = fraction.split('/')
-                amount = Fraction(int(integer), 1) + Fraction(int(numerator), int(denominator))
-            elif match.group('fraction'):
-                numerator, denominator = token.split('/')
-                amount = Fraction(int(numerator), int(denominator))
-            else:
-                amount = Fraction(token.replace(',', ''))
-        except (ValueError, ZeroDivisionError):
+        amount = parse_recipe_amount(token)
+        if amount is None:
             return token
         scaled_any = True
         return format_recipe_amount(amount * ratio)
 
     scaled = QUANTITY_NUMBER.sub(replace, quantity)
     return scaled, scaled_any
-
-
-def parse_recipe_amount(quantity):
-    """Return a precise numeric amount when the full field is numeric."""
-    token = (quantity or '').strip()
-    match = QUANTITY_NUMBER.fullmatch(token)
-    if not match:
-        return None
-    try:
-        if match.group('vulgar'):
-            return VULGAR_FRACTIONS[token]
-        if match.group('mixed_vulgar'):
-            integer = re.match(r'\d+', token).group(0)
-            fraction = token[len(integer):].strip()
-            return Fraction(int(integer), 1) + VULGAR_FRACTIONS[fraction]
-        if match.group('mixed'):
-            integer, fraction = token.split()
-            numerator, denominator = fraction.split('/')
-            return Fraction(int(integer), 1) + Fraction(int(numerator), int(denominator))
-        if match.group('fraction'):
-            numerator, denominator = token.split('/')
-            return Fraction(int(numerator), int(denominator))
-        return Fraction(token.replace(',', ''))
-    except (ValueError, ZeroDivisionError):
-        return None
 
 
 def recipe_item_snapshots(ingredients, default_servings, selected_servings):
@@ -1637,20 +1584,28 @@ def create_app(test_config=None):
             options['on_reply'] = on_reply
         return provider.complete(job['model'], messages, **options)
 
-    def calendar_drafts(job, source, response=None, *, allow_yearless=False):
+    def calendar_drafts(job, source, response=None, *, allow_yearless=False, truncated=False, issues=None):
         if response is None:
             response = intake_completion(job, poster_events.messages(source), poster_events.EVENT_SCHEMA)
+        issues = [] if issues is None else issues
         proposals = []
-        for candidate, evidence in poster_events.candidates(response, source, allow_yearless=allow_yearless):
+        for index, candidate, span in poster_events.candidates(
+                response, source, allow_yearless=allow_yearless, truncated=truncated, issues=issues):
             if candidate['end_time'] and not candidate['start_time']:
+                issues.append(f'Event {index}: An end time requires a start time.')
                 continue
             form = {**candidate, 'event_date': candidate['date'],
                     'all_day': '1' if not candidate['start_time'] else '0'}
             try:
                 event = event_form_values(form, allow_missing_date=allow_yearless)
-            except BadRequest:
+            except FormError as exc:
+                issues.append(f'Event {index}: {exc.description}')
                 continue
-            event['evidence'] = evidence
+            if allow_yearless and not poster_events.times_in_evidence(
+                    event['start_time'], event['end_time'], source, span):
+                issues.append(f'Event {index}: Time does not match a start or range in the source quote.')
+                continue
+            event['evidence'] = source[span[0]:span[1]]
             if event not in proposals:
                 proposals.append(event)
         return proposals
@@ -1704,6 +1659,7 @@ def create_app(test_config=None):
             db.execute('UPDATE temporary_intake SET attempts=attempts+1 WHERE document_id=?', (document_id,))
         proposals = []
         extraction_review = {}
+        validation_issues = []
         state = 'failed'
         vision_prompts = None
         try:
@@ -1770,20 +1726,29 @@ def create_app(test_config=None):
                         response = complete(f'{intake_routing.VISION_ROUTES[route]} draft',
                                             intake_routing.messages(source, route, vision_prompts=vision_prompts),
                                             intake_routing.EXTRACTION_SCHEMAS[route])
+                        state = 'no_draft'
+                        truncated = len(encoded) > poster_events.MAX_SOURCE_BYTES
                         kind, data = intake_routing.decode(
-                            response, source, truncated=len(encoded) > poster_events.MAX_SOURCE_BYTES)
-                        if kind == route == 'calendar' and isinstance(data, list):
-                            proposals = calendar_drafts(job, intake_routing.normalized(source), json.dumps(data),
-                                                        allow_yearless=True)
+                            response, source, truncated=truncated, issues=validation_issues)
+                        if kind == route == 'calendar':
+                            proposals = calendar_drafts(
+                                job, intake_routing.normalized(source), json.dumps(data),
+                                allow_yearless=True, truncated=truncated, issues=validation_issues)
                         elif kind == route and kind in ('recipe', 'flyer'):
                             proposals = [{'kind': kind, 'draft': data}]
+                        elif kind != 'manual':
+                            validation_issues.append('Draft: The reply was for a different route.')
                     state = 'ready' if proposals else 'mixed' if route == 'mixed' else 'no_draft'
                 elif state != 'vision_off':
                     state = ('ocr_off' if media_type.startswith('image/') and not image_ocr
                              and not row['vision_allowed'] else 'no_text')
         except ChatProviderError as exc:
+            if state == 'no_draft':
+                validation_issues.append('Draft: The reply could not be read as structured data.')
             if model_responses:
                 model_responses[-1]['error'] = intake_routing.model_preview(str(exc))[0]
+        if validation_issues:
+            extraction_review['validation_issues'] = validation_issues
         if model_responses:
             extraction_review['model_responses'] = model_responses
         metrics = {'seconds': round(time.monotonic() - started, 2)}
@@ -4089,7 +4054,9 @@ def create_app(test_config=None):
         kind = proposals[0].get('kind', 'calendar') if proposals else 'calendar'
         show_diagnostics = wizard_diagnostics_enabled(db)
         analysis_metrics = json.loads(row['analysis_metrics']) if show_diagnostics else {}
-        extraction_review = json.loads(row['extraction_review']) if show_diagnostics else {}
+        review_data = json.loads(row['extraction_review'])
+        validation_issues = review_data.get('validation_issues', [])
+        extraction_review = review_data if show_diagnostics else {}
         intake_available = bool(wizard_vision_settings(db) if row['vision_allowed'] else wizard_model(db))
         status = {'status': row['state'], 'result': {'proposals': proposals}}
         if kind in ('recipe', 'flyer'):
@@ -4102,6 +4069,7 @@ def create_app(test_config=None):
                 intake_available=intake_available,
                 analysis_metrics=analysis_metrics,
                 extraction_review=extraction_review,
+                validation_issues=validation_issues,
             ))
             response.headers['Cache-Control'] = 'no-store'
             return response
@@ -4109,6 +4077,7 @@ def create_app(test_config=None):
                                                  intake=True, applied=json.loads(row['applied']),
                                                  analysis_metrics=analysis_metrics,
                                                  extraction_review=extraction_review,
+                                                 validation_issues=validation_issues,
                                                  intake_available=intake_available, photo_pages=photo_pages))
         response.headers['Cache-Control'] = 'no-store'
         return response

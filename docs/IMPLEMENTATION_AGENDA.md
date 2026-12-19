@@ -826,6 +826,12 @@ with the Chat suite:
   the retry limit run one more time. Verify the recovery after LXC deployment.
   Review distinguishes uploads not analyzed, unreadable sources, extraction
   failures, and model replies that produced no supported suggestions.
+  Draft validation reports rejected fields, offers, and events to the source
+  owner even when raw model diagnostics are off. Recipe drafts recover
+  equivalent amounts and retain the printed measurement. Flyer drafts keep
+  the complete printed offer and its price basis and conditions. Calendar
+  validates dates and times against the source quote and does not treat a
+  clipped quote as evidence that no year was printed.
   **Image analysis choice:** Admin → Wizard & OCR now sets the method
   household-wide. Local OCR remains the default and sends only recognized text
   for drafting. Vision LLM uses a separately selected native Ollama model and

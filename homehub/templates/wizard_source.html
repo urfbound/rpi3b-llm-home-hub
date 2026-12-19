@@ -1,3 +1,10 @@
+{% if validation_issues %}
+  {% if poster.state == 'ready' %}<p>Some suggestions were left out. Check the source for missing details.</p>
+  {% else %}<p>Wizard could not verify the draft.</p>{% endif %}
+  <ul aria-label="Draft validation">
+    {% for issue in validation_issues %}<li>{{ issue }}</li>{% endfor %}
+  </ul>
+{% endif %}
 {% if analysis_metrics %}
 <p class="muted">Analysis time: {{ '%.2f'|format(analysis_metrics.seconds) }} s (excluding queue wait){% if analysis_metrics.input_tokens is defined %} · {{ analysis_metrics.input_tokens }} input tokens · {{ analysis_metrics.output_tokens }} output tokens{% endif %}</p>
 {% endif %}
