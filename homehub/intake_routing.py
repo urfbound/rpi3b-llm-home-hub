@@ -137,8 +137,9 @@ TEXT_INSTRUCTIONS = {
     'recipe': (
         'Return {"kind":"recipe","recipe":{"title":"…","ingredients":[...],"steps":["…"]}}. '
         'Copy the title and steps verbatim. Split each printed ingredient into quantity, unit, name, '
-        'and note strings in that order, using empty strings for missing fields. Keep printed fractions '
-        'and words like "of"; do not convert quantities or rewrite any words. '
+        'and note strings, using empty strings for missing fields. Keep a printed amount before the '
+        'ingredient name in quantity, even if it is not a number. Keep printed fractions and words '
+        'like "of"; do not convert quantities or rewrite any words. '
         'Return empty fields if there is no recipe.'
     ),
     'flyer': (
@@ -210,24 +211,38 @@ def printed_quantity(amount, suffix, source):
     return quantities
 
 
-def reconcile_ingredient(item, source, evidence):
-    item = {field: normalized(item[field]) for field in INGREDIENT_FIELDS}
+def nonnumeric_ingredient(item, source):
+    quantity, unit, name, note = item.values()
+    # A full line, not just a matching name, confirms that a quantity wasn't dropped.
+    main = re.escape(' '.join(filter(None, (quantity, unit, name))))
+    suffix = f',? {re.escape(note)}' if note else ''
+    if re.search(rf'^{main}{suffix}$', source, re.MULTILINE | re.IGNORECASE):
+        return item, True
+
+    # Some models put a printed leading amount in the note field instead.
+    prefix = quantity or note
+    if prefix and not unit and not (quantity and note) and not QUANTITY_NUMBER.search(prefix):
+        match = re.search(rf'^({re.escape(prefix)}(?: of)?) {re.escape(name)}$',
+                          source, re.MULTILINE | re.IGNORECASE)
+        if match:
+            return {**item, 'quantity': match[1], 'note': ''}, True
+    return item, False
+
+
+def reconcile_ingredient(item, source):
     quantity, unit, name, note = item.values()
     amount = parse_recipe_amount(quantity)
-    if amount is not None:
-        suffix = ' '.join(filter(None, (unit, name, note)))
-        quantities = printed_quantity(amount, suffix, source)
-        if quantity not in quantities:
-            if len(quantities) != 1:
-                return item, False
-            item['quantity'] = quantities[0]
-    elif not source_phrase(' '.join(filter(None, item.values())), evidence):
-        if unit or quantity.casefold() not in {'pinch', 'a pinch', 'dash', 'a dash', 'handful', 'a handful'}:
-            return item, False
-        item['quantity'] += ' of'
-        return item, source_phrase(' '.join(filter(None, item.values())), evidence)
+    if amount is None:
+        return nonnumeric_ingredient(item, source)
 
-    if len(unit) > INGREDIENT_FIELDS['unit'] and amount is not None:
+    suffix = ' '.join(filter(None, (unit, name, note)))
+    quantities = printed_quantity(amount, suffix, source)
+    if quantity not in quantities:
+        if len(quantities) != 1:
+            return item, False
+        item['quantity'] = quantities[0]
+
+    if len(unit) > INGREDIENT_FIELDS['unit']:
         modifier, _, rest = unit.partition(' ')
         if modifier.casefold() in {'heaped', 'heaping', 'level', 'rounded', 'scant'}:
             item['quantity'] += f' {modifier}'
@@ -235,50 +250,71 @@ def reconcile_ingredient(item, source, evidence):
     return item, True
 
 
+def draft_text(value):
+    if not isinstance(value, str) or re.search(r'[\x00\ud800-\udfff]', value):
+        return None
+    return normalized(value)
+
+
 def recipe_draft(recipe, source, issues):
     if recipe == {'title': '', 'ingredients': [], 'steps': []}:
         return None
-    if not isinstance(recipe, dict) or recipe.keys() != {'title', 'ingredients', 'steps'}:
+    if not isinstance(recipe, dict) or not recipe or recipe.keys() - {'title', 'ingredients', 'steps'}:
         issues.append('Recipe: Expected a title, ingredients and method steps.')
         return None
     source = '\n'.join(normalized(line) for line in source.splitlines())
     evidence = normalized(source)
 
     def check_text(label, value, limit):
-        if not isinstance(value, str) or not 1 <= len(normalized(value)) <= limit:
+        value = draft_text(value)
+        if not value or len(value) > limit:
             issues.append(f'{label}: Expected text of 1 to {limit} characters.')
-        elif not source_phrase(normalized(value), evidence):
+            return '', False
+        supported = source_phrase(value, evidence)
+        if not supported:
             issues.append(f'{label}: Not found in the source text.')
+        return value, supported
 
-    check_text('Recipe title', recipe['title'], limits.RECIPE_TITLE_MAXIMUM)
-    steps = recipe['steps']
-    if not isinstance(steps, list) or not 1 <= len(steps) <= limits.RECIPE_STEPS_MAXIMUM:
-        issues.append(f'Recipe: Expected 1 to {limits.RECIPE_STEPS_MAXIMUM} method steps.')
-    else:
-        for index, step in enumerate(steps, 1):
-            check_text(f'Step {index}', step, limits.RECIPE_STEP_TEXT_MAXIMUM)
+    def entries(key, label, maximum):
+        values = recipe.get(key)
+        if not isinstance(values, list) or not 1 <= len(values) <= maximum:
+            issues.append(f'Recipe: Expected 1 to {maximum} {label}.')
+        return values[:maximum] if isinstance(values, list) and values else [None]
 
-    ingredients = recipe['ingredients']
-    if not isinstance(ingredients, list) or not 1 <= len(ingredients) <= limits.RECIPE_INGREDIENTS_MAXIMUM:
-        issues.append(f'Recipe: Expected 1 to {limits.RECIPE_INGREDIENTS_MAXIMUM} ingredients.')
-        return None
-    rows = []
-    for index, item in enumerate(ingredients, 1):
+    title, title_supported = check_text('Recipe title', recipe.get('title'), limits.RECIPE_TITLE_MAXIMUM)
+    review = {'title': not title_supported, 'steps': [], 'ingredients': []}
+    steps = []
+    for index, step in enumerate(entries('steps', 'method steps', limits.RECIPE_STEPS_MAXIMUM), 1):
+        text, supported = check_text(f'Step {index}', step, limits.RECIPE_STEP_TEXT_MAXIMUM)
+        if not supported:
+            review['steps'].append(index)
+        steps.append(text)
+
+    ingredients = []
+    for index, raw in enumerate(entries('ingredients', 'ingredients', limits.RECIPE_INGREDIENTS_MAXIMUM), 1):
         label = f'Ingredient {index}'
-        if (not isinstance(item, dict) or item.keys() != INGREDIENT_FIELDS.keys()
-                or not all(isinstance(value, str) for value in item.values()) or not item['name'].strip()):
+        raw = raw if isinstance(raw, dict) else {}
+        item = {field: draft_text(raw.get(field)) for field in INGREDIENT_FIELDS}
+        supported = False
+        if raw.keys() != INGREDIENT_FIELDS.keys() or None in item.values() or not item['name']:
             issues.append(f'{label}: Expected a name and text fields for quantity, unit and note.')
-            continue
-        item, supported = reconcile_ingredient(item, source, evidence)
+        else:
+            item, supported = reconcile_ingredient(item, source)
+            if not supported:
+                issues.append(f'{label}: Not found in the source with the same quantity, unit and note.')
         for field, limit in INGREDIENT_FIELDS.items():
+            item[field] = item[field] or ''
             if len(item[field]) > limit:
                 issues.append(f'{label}: {field.capitalize()} exceeds {limit} characters.')
+                item[field] = ''
+                supported = False
         if not supported:
-            issues.append(f'{label}: Not found in the source with the same quantity, unit and note.')
-        rows.append(item)
-    if not issues:
-        return {'title': normalized(recipe['title']), 'steps': list(map(normalized, steps)), 'ingredients': rows}
-    return None
+            review['ingredients'].append(index)
+        ingredients.append(item)
+
+    if not title_supported and len(steps) == len(review['steps']) and len(ingredients) == len(review['ingredients']):
+        return None
+    return {'title': title, 'steps': steps, 'ingredients': ingredients, 'review': review}
 
 
 def flyer_draft(offers, source, issues):
@@ -338,13 +374,13 @@ def decode(response, source, *, truncated=False, issues=None):
     kind = draft.get('kind')
     if kind == 'calendar' and draft.keys() == {'kind', 'events'} and isinstance(draft['events'], list):
         return kind, draft['events']
+    if truncated and kind in ('recipe', 'flyer'):
+        source = source.rpartition('\n')[0]
     if kind == 'recipe' and draft.keys() == {'kind', 'recipe'}:
         recipe = recipe_draft(draft['recipe'], source, issues)
         if recipe:
             return kind, recipe
     elif kind == 'flyer' and draft.keys() == {'kind', 'offers'} and isinstance(draft['offers'], list):
-        if truncated:
-            source = source.rpartition('\n')[0]
         rows = flyer_draft(draft['offers'], source, issues)
         if rows:
             return kind, rows

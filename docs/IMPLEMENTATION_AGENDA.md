@@ -823,7 +823,11 @@ with the Chat suite:
   failures, and model replies that produced no supported suggestions.
   Draft validation reports rejected fields, offers, and events to the source
   owner even when raw model diagnostics are off. Recipe drafts recover
-  equivalent amounts and retain the printed measurement. Flyer drafts keep
+  equivalent amounts and retain the printed measurement. For nonnumeric
+  amounts (including ones returned as notes), Wizard checks the complete
+  ingredient line rather than a list of descriptors. Partially verified recipe
+  drafts show editable values and highlight uncertain titles, ingredients and
+  method steps. The owner must explicitly save the recipe. Flyer drafts keep
   the complete printed offer and its price basis and conditions. Calendar
   validates dates and times against the source quote and does not treat a
   clipped quote as evidence that no year was printed.

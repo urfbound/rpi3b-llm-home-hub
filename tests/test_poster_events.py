@@ -522,6 +522,9 @@ def test_intake_does_not_accept_a_clipped_flyer_line_or_mixed_classification():
     ('1,5 cups sugar', '5', 'cups', 'sugar', None),
     ('1 - 2 cups sugar', '2', 'cups', 'sugar', None),
     ('1 cup sugar', '1', 'cup', 'sugar substitute', None),
+    ('1 tsp salt', '', '', 'salt', None),
+    ('1 tsp salt, to taste', '', '', 'salt', None),
+    ('A modest splash of vinegar', 'A modest splash', '', 'vinegar', ('A modest splash of', '')),
 ])
 def test_wizard_reconciles_recipe_ingredients_without_changing_evidence(
         app, printed, quantity, unit, name, expected):
@@ -541,15 +544,104 @@ def test_wizard_reconciles_recipe_ingredients_without_changing_evidence(
     assert review.headers['Cache-Control'] == 'no-store'
     assert b'Model output and thinking' not in review.data
     if expected is None:
-        assert b'Wizard could not verify the draft.' in review.data
+        assert b'Review recipe' in review.data
         assert b'Ingredient 1: Not found in the source' in review.data
-        assert b'name="intake_draft"' not in review.data
+        assert b'recipe-ingredient-row callout' in review.data
+        assert b'name="intake_draft"' in review.data
         bob = sign_in(app, 'bob', 'bob chat password')
         assert bob.get(response.location).status_code == HTTPStatus.NOT_FOUND
     else:
         assert b'Review recipe' in review.data
+        assert b'recipe-ingredient-row callout' not in review.data
         for field, value in zip(('quantity', 'unit'), expected):
             assert f'name="ingredient_{field}" value="{value}"'.encode() in review.data
+
+
+@pytest.mark.parametrize(('printed', 'name', 'note', 'expected_quantity', 'expected_note'), [
+    ('Pinch of salt', 'salt', 'pinch of', 'Pinch of', ''),
+    ('A little vanilla essence', 'vanilla essence', 'A little', 'A little', ''),
+    ('Salt, to taste', 'salt', 'to taste', '', 'to taste'),
+    ('A modest splash of vinegar', 'vinegar', 'a modest splash', 'A modest splash of', ''),
+    ('Lemon zest', 'Lemon zest', '', '', ''),
+])
+def test_wizard_verifies_printed_nonnumeric_amounts(printed, name, note, expected_quantity, expected_note):
+    response = json.dumps({'kind': 'recipe', 'recipe': {'title': 'Pudding', 'ingredients': [
+        {'quantity': '', 'unit': '', 'name': name, 'note': note}], 'steps': ['Mix well.']}})
+    issues = []
+    kind, draft = intake_routing.decode(response, f'Pudding\n{printed}\nMix well.', issues=issues)
+    assert kind == 'recipe'
+    assert issues == []
+    assert draft['ingredients'] == [
+        {'quantity': expected_quantity, 'unit': '', 'name': name, 'note': expected_note},
+    ]
+
+
+def test_wizard_keeps_partial_recipe_editable_and_private_until_explicit_save(app):
+    app.config['POSTER_EVENTS_ENABLED'] = True
+    app.config['CHAT_COMPLETION'] = lambda *_: json.dumps({'kind': 'recipe', 'recipe': {
+        'title': 'Pudding 2', 'ingredients': [
+            {'quantity': '1', 'unit': 'cup', 'name': 'milk', 'note': ''},
+            {'quantity': '3', 'unit': 'oz', 'name': 'sugar', 'note': ''},
+            {'quantity': None, 'unit': '', 'name': 'salt', 'note': 'to taste'},
+        ], 'steps': ['Mix well.', 'Bake until set.'],
+    }})
+    alice = sign_in(app, 'alice', 'alice chat password')
+    response = alice.post('/documents/upload', data={
+        '_csrf': csrf(alice), 'temporary': '1', 'route_hint': 'recipe',
+        'pasted_text': 'Pudding\n1 cup milk\n2 oz sugar\nSalt, to taste\nMix well.\nChill until set.',
+    })
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    review = alice.get(response.location)
+    assert review.headers['Cache-Control'] == 'no-store'
+    assert b'Check the highlighted entries' in review.data
+    assert b'Name (check source)' in review.data and b'value="Pudding 2"' in review.data
+    assert review.data.count(b'recipe-ingredient-row callout') == 2
+    assert review.data.count(b'recipe-step-row callout') == 1
+    assert b'value="milk"' in review.data and b'value="salt"' in review.data
+    assert b'value="3"' in review.data and b'Bake until set.</textarea>' in review.data
+    assert b'Model output and thinking' not in review.data
+    token = re.search(rb'name="intake_draft" value="([^"]+)"', review.data)[1].decode()
+    form = {'intake_draft': token, 'title': 'Pudding', 'default_servings': '4',
+            'ingredient_quantity': ['1', '2', ''], 'ingredient_unit': ['cup', 'oz', ''],
+            'ingredient_name': ['milk', 'sugar', 'salt'], 'ingredient_note': ['', '', 'to taste'],
+            'step': ['Mix well.', 'Chill until set.'], 'visibility': 'private'}
+    bob = sign_in(app, 'bob', 'bob chat password')
+    assert bob.get(response.location).status_code == HTTPStatus.NOT_FOUND
+    assert bob.post('/recipes', data={**form, '_csrf': csrf(bob)}).status_code == HTTPStatus.NOT_FOUND
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT COUNT(*) FROM recipes').fetchone() == (0,)
+    form['_csrf'] = csrf(alice)
+    assert alice.post('/recipes', data=form).status_code == HTTPStatus.FOUND
+    assert alice.post('/recipes', data=form).status_code == HTTPStatus.CONFLICT
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT title,visibility FROM recipes').fetchall() == [('Pudding', 'private')]
+        assert db.execute('SELECT quantity FROM recipe_ingredients WHERE name=?', ('sugar',)).fetchall() == [('2',)]
+
+
+def test_wizard_keeps_recipe_fields_when_model_omits_the_method():
+    response = json.dumps({'kind': 'recipe', 'recipe': {'title': 'Pudding', 'ingredients': [
+        {'quantity': '1', 'unit': 'cup', 'name': 'milk', 'note': ''},
+    ]}})
+    issues = []
+    kind, draft = intake_routing.decode(response, 'Pudding\n1 cup milk\nMix well.', issues=issues)
+    assert kind == 'recipe'
+    assert draft['title'] == 'Pudding' and draft['ingredients'][0]['name'] == 'milk'
+    assert draft['steps'] == ['']
+    assert draft['review']['steps'] == [1]
+    assert any('method steps' in issue for issue in issues)
+
+
+def test_wizard_marks_an_ingredient_on_a_clipped_source_line_for_review():
+    response = json.dumps({'kind': 'recipe', 'recipe': {'title': 'Pudding', 'ingredients': [
+        {'quantity': '', 'unit': '', 'name': 'salt', 'note': 'pinch of'},
+    ], 'steps': ['Mix well.']}})
+    issues = []
+    kind, draft = intake_routing.decode(response, 'Pudding\nMix well.\npinch of salt',
+                                        truncated=True, issues=issues)
+    assert kind == 'recipe'
+    assert draft['ingredients'][0]['name'] == 'salt'
+    assert draft['review']['ingredients'] == [1]
+    assert any('Ingredient 1: Not found in the source' in issue for issue in issues)
 
 
 def test_wizard_reports_all_failed_recipe_fields(app):
