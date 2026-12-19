@@ -299,6 +299,7 @@
   {% set selected_vision_model = wizard_form.get('vision_model', vision_model)|trim if wizard_form else vision_model %}
   {% set use_ocr = wizard_form.get('image_ocr_enabled') == '1' if wizard_form else image_ocr_enabled %}
   {% set automatic_analysis = wizard_form.get('poster_events_enabled') == '1' if wizard_form else poster_analysis_requested %}
+  {% set show_diagnostics = wizard_form.get('wizard_diagnostics_enabled') == '1' if wizard_form else wizard_diagnostics_enabled %}
   {% macro wizard_invalid(field) %}{% if wizard_error == field %} aria-invalid="true" aria-describedby="page-notice-content"{% endif %}{% endmacro %}
   <form method="post" action="{{ url_for('update_wizard_settings') }}"{% if wizard_error %} data-wizard-settings-error{% endif %}>
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
@@ -318,6 +319,8 @@
     <p class="muted">Wizard prepares private drafts for review. This also enables text-only event suggestions on indexed posters.</p>
     <label class="system-status-check"><input id="wizard-local-ocr" type="checkbox" name="image_ocr_enabled" value="1"{% if use_ocr %} checked{% endif %}> Enable local image OCR for Wizard and Documents</label>
     <p class="muted">Required for Wizard’s Local OCR mode and Documents image indexing. Requires Pillow and Tesseract with English language data on Home Hub.</p>
+    <label class="system-status-check"><input type="checkbox" name="wizard_diagnostics_enabled" value="1"{% if show_diagnostics %} checked{% endif %}> Show Wizard diagnostics</label>
+    <p class="muted">Show extracted text, model output and thinking, timing, and token counts on private Wizard reviews. Applies to both photo methods and text uploads. Hiding diagnostics does not change analysis or remove saved diagnostics before the review expires.</p>
     <fieldset data-wizard-vision-options>
       <legend>Vision LLM settings</legend>
       <label>Vision model<select id="wizard-vision-model" name="vision_model"{{ wizard_invalid('vision_model') }}>
