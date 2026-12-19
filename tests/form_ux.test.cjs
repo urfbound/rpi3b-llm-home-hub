@@ -1,6 +1,26 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { guardUnsavedForm, updatePeopleChoices, toggleListItem, setupRecipeRows } = require('../homehub/static/form-ux.js');
+const { guardUnsavedForm, updatePeopleChoices, toggleListItem, setupRecipeRows,
+  setupWizardImageOptions } = require('../homehub/static/form-ux.js');
+
+test('Wizard method radios show and submit vision options only in Vision mode', () => {
+  const methods = new EventTarget();
+  const options = {};
+  let selected = 'vision';
+  methods.form = {querySelector: () => options};
+  methods.querySelector = selector => {
+    assert.equal(selector, 'input:checked');
+    return {value: selected};
+  };
+  setupWizardImageOptions(methods);
+  assert.deepEqual(options, {hidden: false, disabled: false});
+  selected = 'ocr';
+  methods.dispatchEvent(new Event('change'));
+  assert.deepEqual(options, {hidden: true, disabled: true});
+  selected = 'vision';
+  methods.dispatchEvent(new Event('change'));
+  assert.deepEqual(options, {hidden: false, disabled: false});
+});
 
 test('recipe rows can add and remove the first row, but always keep one row', () => {
   const rows = {children: [], append(row) { this.children.push(row); }};

@@ -819,6 +819,10 @@ with the Chat suite:
   uploads on their text-only path. Private review and explicit saves are
   unchanged. Live `gemma4:e2b` quality, latency, and RSS comparison on the LXC
   and inference node are pending.
+  Admin shows the saved photo method separately from unsaved choices, calls
+  out known configuration blockers, and keeps submitted settings available
+  for correction after validation errors. The fixed untrusted-input
+  instructions precede editable prompts in photo and text requests.
   **Target flow:** Saving a temporary source should
   immediately queue analysis and show its status; it should not require the
   user to enable indexing, run a worker manually, or choose a proposal tool.

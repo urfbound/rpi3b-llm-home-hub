@@ -592,6 +592,12 @@ def ollama_task_settings(db, task):
     return {'think': think, 'keep_alive': options.pop('keep_alive', None), 'options': options}
 
 
+class SettingsFieldError(BadRequest):
+    def __init__(self, field, description):
+        super().__init__(description)
+        self.field = field
+
+
 def ollama_option_updates(form, fields=CHAT_THINK_FIELDS):
     updates = []
     for field in fields:
@@ -608,9 +614,8 @@ def ollama_option_updates(form, fields=CHAT_THINK_FIELDS):
                     number = float(raw) if option == 'temperature' else int(raw)
                     if not minimum <= number <= maximum:
                         raise ValueError
-                except ValueError:
-                    abort(HTTPStatus.BAD_REQUEST,
-                          description=f'{label} must be between {minimum} and {maximum}.')
+                except ValueError as exc:
+                    raise SettingsFieldError(field_name, f'{label} must be between {minimum} and {maximum}.') from exc
                 value = str(number)
             updates.append((f'chat_{field_name}', value))
     return updates
@@ -3202,6 +3207,9 @@ def create_app(test_config=None):
     @app.get('/admin/accounts')
     @admin_required
     def accounts():
+        return render_accounts()
+
+    def render_accounts(*, wizard_form=None, wizard_error=None):
         db = get_db()
         users = db.execute('SELECT * FROM users ORDER BY account_kind, username COLLATE NOCASE').fetchall()
         counts = {key: db.execute('SELECT COUNT(*) FROM users WHERE ' + where).fetchone()[0]
@@ -3248,13 +3256,14 @@ def create_app(test_config=None):
         except ChatProviderError as exc:
             chat_models = []
             chat_models_error = str(exc)
+        vision_model = setting_text(db, 'chat_vision_model')
+        vision_model_listed = vision_model in chat_models
         chat_model = setting_text(db, 'chat_model')
         if chat_model and chat_model not in chat_models:
             chat_models.insert(0, chat_model)
         task_models = {task: setting_text(db, f'chat_{task}') for task in CHAT_TASK_MODELS}
         task_ollama = {task: ollama_task_settings(db, task)
                        for task in ('default', 'rss', 'document', 'poster', 'vision')}
-        vision_model = setting_text(db, 'chat_vision_model')
         return render_template('accounts.html', users=users, counts=counts,
                                ownership=ownership,
                                idle_hours=setting(db, 'session_idle_hours', limits.SESSION_IDLE_HOURS_DEFAULT),
@@ -3295,6 +3304,8 @@ def create_app(test_config=None):
                                poster_analysis_requested=poster_analysis_requested(db),
                                image_ocr_enabled=image_ocr_enabled(db),
                                vision_model=vision_model, vision_prompts=wizard_vision_prompts(db),
+                               vision_model_listed=vision_model_listed,
+                               wizard_form=wizard_form, wizard_error=wizard_error,
                                vision_routes=intake_routing.VISION_ROUTES,
                                vision_prompt_labels=intake_routing.VISION_PROMPT_LABELS,
                                vision_prompt_maximum=intake_routing.VISION_PROMPT_MAXIMUM,
@@ -4474,27 +4485,29 @@ def create_app(test_config=None):
         previous_method = wizard_image_method(db)
         method = request.form.get('wizard_image_method', previous_method)
         if method not in ('ocr', 'vision'):
-            abort(HTTPStatus.BAD_REQUEST, description='Choose local OCR or vision LLM analysis.')
+            raise SettingsFieldError('wizard_image_method', 'Choose local OCR or vision LLM analysis.')
         if 'wizard_image_method' in request.form:
             choices.append(('wizard_image_method', method))
         if method == 'vision' and 'wizard_image_method' in request.form:
             model = request.form.get('vision_model', '').strip()
             if not model or len(model) > 128:
-                abort(HTTPStatus.BAD_REQUEST, description='Choose an installed vision model.')
+                raise SettingsFieldError('vision_model', 'Choose an installed vision model.')
             choices.extend(ollama_option_updates(request.form, ('vision_think',)))
             if previous_method != 'vision' or model != setting_text(db, 'chat_vision_model'):
                 kind = setting_text(db, 'chat_provider', 'local_ollama')
                 endpoint = setting_text(db, 'chat_endpoint')
                 if kind not in ('local_ollama', 'remote_ollama'):
-                    abort(HTTPStatus.BAD_REQUEST, description='Vision analysis requires a native Ollama Chat API.')
+                    raise SettingsFieldError('vision_model', 'Vision analysis requires a native Ollama Chat API.')
                 selected = {setting_text(db, key) for key in
                             ('chat_model', *(f'chat_{task}' for task in CHAT_TASK_MODELS))}
                 selected.discard('')
-                if len(selected | {model}) > setting(db, 'chat_model_limit', CHAT_MODEL_LIMIT_DEFAULT):
-                    abort(HTTPStatus.BAD_REQUEST, description='The selected models exceed the distinct model limit in Chat settings.')
+                model_limit = setting(db, 'chat_model_limit', CHAT_MODEL_LIMIT_DEFAULT)
+                if len(selected | {model}) > model_limit:
+                    raise SettingsFieldError('vision_model',
+                                             f'The selected models exceed the distinct model limit ({model_limit}).')
                 installed = chat_models_for(kind, endpoint)
                 if model not in installed:
-                    abort(HTTPStatus.BAD_REQUEST, description='Choose an installed vision model.')
+                    raise SettingsFieldError('vision_model', 'Choose an installed vision model.')
                 choices.append(('chat_vision_model', model))
         return choices
 
@@ -4505,9 +4518,11 @@ def create_app(test_config=None):
         db = get_db()
         try:
             choices = wizard_settings_updates(db)
-        except (BadRequest, ChatProviderError) as exc:
-            flash(exc.description if isinstance(exc, BadRequest) else str(exc))
-            return redirect(destination)
+        except (SettingsFieldError, ChatProviderError) as exc:
+            if isinstance(exc, ChatProviderError):
+                exc = SettingsFieldError('vision_model', str(exc))
+            flash(exc.description)
+            return render_accounts(wizard_form=request.form, wizard_error=exc.field), HTTPStatus.BAD_REQUEST
         with db:
             db.executemany(
                 'INSERT INTO app_settings(key,value) VALUES(?,?) '
