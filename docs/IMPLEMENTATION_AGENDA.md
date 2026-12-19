@@ -598,16 +598,18 @@ with the Chat suite:
 
 ### Chat suite
 
-- **Task model settings:** Admin can set a default Chat model and optional
-  overrides for RSS summaries/digests, document answers, and poster event
-  extraction, all on the configured provider. The distinct-model limit
-  defaults to one and permits up to four; reuse of a model across tasks
-  counts only once. This setting does not manage server-side model residency.
-  Native Ollama has separate Advanced panels for Chat/tool calls, RSS
-  summaries/digests, document answers, and poster event proposals. Each
-  supports thinking, a generation token limit, temperature, context size,
-  and a keep-warm duration. Blank numeric fields preserve existing defaults.
-  Ollama replies stopped by the token limit are reported as incomplete.
+- **Task model settings:** The App-wide model template owns the provider,
+  default model, and optional overrides for RSS summaries/digests, document
+  answers, and poster event proposals. Chat retains its own enable, history,
+  queue, and data-tool settings. Wizard vision can use the default model if
+  it supports images, or select another model on the native Ollama provider.
+  The distinct-model limit defaults to one and permits up to four; reused
+  models count once. It does not manage server-side model residency. For
+  native Ollama, tasks on the same model share its context window and
+  keep-warm time. The App-wide template owns those settings for the default
+  model; tasks sharing a specialist model must agree on any explicit values.
+  Temperature, thinking, and generation token limits can be overridden per
+  task. Ollama replies stopped by the token limit are reported as incomplete.
   OpenAI-compatible APIs are unchanged.
 - **F4 — Working-state bubbles (implemented locally):** Keep queue position
   separate. Show Working… until a stream reports reasoning (`🧠...`) or starts
@@ -828,7 +830,11 @@ with the Chat suite:
   failures, and model replies that produced no supported suggestions.
   Draft validation reports rejected fields, offers, and events to the source
   owner even when raw model diagnostics are off. Recipe drafts recover
-  equivalent amounts and retain the printed measurement. Flyer drafts keep
+  equivalent amounts and retain the printed measurement. For nonnumeric
+  amounts (including ones returned as notes), Wizard checks the complete
+  ingredient line rather than a list of descriptors. Partially verified recipe
+  drafts show editable values and highlight uncertain titles, ingredients and
+  method steps. The owner must explicitly save the recipe. Flyer drafts keep
   the complete printed offer and its price basis and conditions. Calendar
   validates dates and times against the source quote and does not treat a
   clipped quote as evidence that no year was printed.

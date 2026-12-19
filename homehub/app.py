@@ -64,6 +64,7 @@ OLLAMA_TASK_OPTIONS = {
     'num_ctx': ('Context window (tokens)', 512, 32768, 1),
     'keep_alive': ('Keep warm (seconds; 0 unloads)', 0, 3600, 1),
 }
+OLLAMA_SHARED_OPTIONS = ('num_ctx', 'keep_alive')
 CHAT_MODEL_LIMIT_DEFAULT = 1
 LOGIN_WINDOW_SECONDS = 15 * 60
 LOGIN_USERNAME_LIMIT = 5
@@ -539,16 +540,83 @@ def ollama_task_settings(db, task):
     return {'think': think, 'keep_alive': options.pop('keep_alive', None), 'options': options}
 
 
+def task_model(db, task):
+    return setting_text(db, f'chat_{task}_model') or setting_text(db, 'chat_model')
+
+
+def ollama_model_tasks(db):
+    tasks = {field.removesuffix('_model'): label for field, label in CHAT_TASK_MODELS.items()}
+    if setting_text(db, 'wizard_image_method', 'ocr') == 'vision':
+        tasks['vision'] = 'Wizard vision'
+    return tasks
+
+
+def effective_ollama_settings(db, task):
+    config = ollama_task_settings(db, task)
+    options = dict(intake_routing.VISION_DEFAULT_OPTIONS) if task == 'vision' else {}
+    model = task_model(db, task)
+    if model == setting_text(db, 'chat_model'):
+        template = ollama_task_settings(db, 'default')
+        options = options | template['options']
+        if config['think'] is None:
+            config['think'] = template['think']
+        peers = ('default',)
+    else:
+        peers = tuple(peer for peer in ollama_model_tasks(db) if task_model(db, peer) == model)
+    config['options'] = options | config['options']
+    config['options'].pop('num_ctx', None)
+    config['keep_alive'] = None
+    for option in OLLAMA_SHARED_OPTIONS:
+        # Use the first configured value for older saved specialist settings.
+        values = (setting_text(db, f'chat_{peer}_{option}') for peer in peers)
+        value = next((value for value in values if value), '')
+        if option == 'keep_alive':
+            config['keep_alive'] = int(value) if value else None
+        elif value:
+            config['options'][option] = int(value)
+        elif 'vision' in peers:
+            config['options'][option] = intake_routing.VISION_DEFAULT_OPTIONS[option]
+    return config
+
+
 class SettingsFieldError(BadRequest):
     def __init__(self, field, description):
         super().__init__(description)
         self.field = field
 
 
+def validate_ollama_template(db, *, only_model=None):
+    default_model = setting_text(db, 'chat_model')
+    shared = {
+        (default_model, option): setting_text(db, f'chat_default_{option}')
+        for option in OLLAMA_SHARED_OPTIONS
+    }
+    for task, label in ollama_model_tasks(db).items():
+        model = task_model(db, task)
+        if not model or (only_model is not None and model != only_model):
+            continue
+        for option in OLLAMA_SHARED_OPTIONS:
+            override = setting_text(db, f'chat_{task}_{option}')
+            if not override:
+                continue
+            expected = shared.setdefault((model, option), override)
+            if not expected or int(override) != int(expected):
+                caption = OLLAMA_TASK_OPTIONS[option][0]
+                source = 'the App-wide template' if model == default_model else 'the other tasks using this model'
+                raise SettingsFieldError(
+                    f'{task}_{option}',
+                    f'{label}: {caption} must match {source} ({expected or "provider default"}) '
+                    f'when using {model}. Leave this field blank to inherit it.',
+                )
+
+
 def ollama_option_updates(form, fields=CHAT_THINK_FIELDS):
     updates = []
     for field in fields:
-        updates.append((f'chat_{field}', '1' if form.get(field) == '1' else '0'))
+        think = form.get(field, '0')
+        if think not in ('', '0', '1'):
+            raise SettingsFieldError(field, 'Choose a supported thinking setting.')
+        updates.append((f'chat_{field}', think))
         task = field.removesuffix('_think')
         for option, (label, minimum, maximum, _) in OLLAMA_TASK_OPTIONS.items():
             field_name = f'{task}_{option}'
@@ -1522,7 +1590,7 @@ def create_app(test_config=None):
 
     def wizard_model(db):
         if poster_enabled(db):
-            return setting_text(db, 'chat_poster_model') or setting_text(db, 'chat_model')
+            return task_model(db, 'poster')
         return ''
 
     def wizard_image_method(db):
@@ -1532,13 +1600,11 @@ def create_app(test_config=None):
         if wizard_image_method(db) != 'vision' or not poster_enabled(db):
             return None
         provider = setting_text(db, 'chat_provider', 'local_ollama')
-        model = setting_text(db, 'chat_vision_model')
+        model = task_model(db, 'vision')
         if provider not in ('local_ollama', 'remote_ollama') or not model:
             return None
-        options = ollama_task_settings(db, 'vision')
-        options['options'] = intake_routing.VISION_DEFAULT_OPTIONS | options['options']
         return {'model': model, 'provider': provider, 'endpoint': setting_text(db, 'chat_endpoint'),
-                'ollama_settings': options}
+                'ollama_settings': effective_ollama_settings(db, 'vision')}
 
     def poster_source(db, owner_id, document_id):
         return db.execute('''
@@ -2077,8 +2143,8 @@ def create_app(test_config=None):
                 return
             lower, lower_id = rss_digest.digest_window(schedule)
             articles = rss_digest.private_articles(db, user_id, lower, lower_id, cutoff)
-            model = setting_text(db, 'chat_rss_model') or setting_text(db, 'chat_model')
-            ollama = ollama_task_settings(db, 'rss')
+            model = task_model(db, 'rss')
+            ollama = effective_ollama_settings(db, 'rss')
             provider_kind = setting_text(db, 'chat_provider', 'local_ollama')
             endpoint = setting_text(db, 'chat_endpoint')
         sections = []
@@ -2176,7 +2242,7 @@ def create_app(test_config=None):
                 'chat_key': ('intake', row['owner_id'], row['id'], row['revision']),
                 'provider': setting_text(db, 'chat_provider', 'local_ollama'),
                 'endpoint': setting_text(db, 'chat_endpoint'),
-                'ollama_settings': ollama_task_settings(db, 'poster'),
+                'ollama_settings': effective_ollama_settings(db, 'poster'),
                 'is_admin': False, 'background': True,
             }
             try:
@@ -3198,7 +3264,7 @@ def create_app(test_config=None):
     def accounts():
         return render_accounts()
 
-    def render_accounts(*, wizard_form=None, wizard_error=None):
+    def render_accounts(*, wizard_form=None, wizard_error=None, llm_form=None, llm_error=None):
         db = get_db()
         users = db.execute('SELECT * FROM users ORDER BY account_kind, username COLLATE NOCASE').fetchall()
         counts = {key: db.execute('SELECT COUNT(*) FROM users WHERE ' + where).fetchone()[0]
@@ -3246,7 +3312,8 @@ def create_app(test_config=None):
             chat_models = []
             chat_models_error = str(exc)
         vision_model = setting_text(db, 'chat_vision_model')
-        vision_model_listed = vision_model in chat_models
+        effective_vision_model = task_model(db, 'vision')
+        vision_model_listed = effective_vision_model in chat_models
         chat_model = setting_text(db, 'chat_model')
         if chat_model and chat_model not in chat_models:
             chat_models.insert(0, chat_model)
@@ -3299,7 +3366,8 @@ def create_app(test_config=None):
                                poster_analysis_requested=poster_analysis_requested(db),
                                image_ocr_enabled=image_ocr_enabled(db),
                                wizard_diagnostics_enabled=wizard_diagnostics_enabled(db),
-                               vision_model=vision_model, vision_prompts=vision_prompts,
+                               vision_model=vision_model, effective_vision_model=effective_vision_model,
+                               vision_prompts=vision_prompts,
                                vision_previews=vision_previews,
                                vision_prompt_defaults=intake_routing.VISION_PROMPT_DEFAULTS,
                                vision_input_rules=(intake_routing.PHOTO_INPUT_RULE, intake_routing.TEXT_INPUT_RULE),
@@ -3309,7 +3377,7 @@ def create_app(test_config=None):
                                vision_prompt_labels=intake_routing.VISION_PROMPT_LABELS,
                                vision_prompt_maximum=intake_routing.VISION_PROMPT_MAXIMUM,
                                vision_defaults=intake_routing.VISION_DEFAULT_OPTIONS,
-                               chat_model=chat_model,
+                               chat_model=chat_model, llm_form=llm_form, llm_error=llm_error,
                                task_model_labels=CHAT_TASK_MODELS, task_models=task_models,
                                task_ollama=task_ollama, ollama_option_fields=OLLAMA_TASK_OPTIONS,
                                chat_model_limit=setting(db, 'chat_model_limit', CHAT_MODEL_LIMIT_DEFAULT),
@@ -3367,6 +3435,84 @@ def create_app(test_config=None):
         flash('Feature tab order saved.')
         return redirect(url_for('accounts') + '#tab-order-section')
 
+    def llm_settings_updates(db):
+        model = request.form.get('model', '').strip()
+        if len(model) > 128:
+            raise SettingsFieldError('model', 'Choose a valid installed model.')
+        provider_kind = request.form.get('provider', setting_text(db, 'chat_provider', 'local_ollama'))
+        if provider_kind not in ('local_ollama', 'remote_ollama', 'openai_compatible'):
+            raise SettingsFieldError('provider', 'Choose a supported agent API.')
+        settings = [('chat_model', model)]
+        if 'provider' in request.form:
+            endpoint = request.form.get('endpoint', '').strip() if provider_kind != 'local_ollama' else ''
+            try:
+                if provider_kind != 'local_ollama':
+                    endpoint = validate_chat_endpoint(endpoint)
+            except ChatProviderError as exc:
+                raise SettingsFieldError('endpoint', str(exc)) from exc
+            settings.extend((('chat_provider', provider_kind), ('chat_endpoint', endpoint)))
+        for field in CHAT_TASK_MODELS:
+            if field in request.form:
+                name = request.form[field].strip()
+                if len(name) > 128:
+                    raise SettingsFieldError(field, 'Choose a valid installed model.')
+                settings.append((f'chat_{field}', name))
+        if 'model_limit' in request.form:
+            try:
+                model_limit = int(request.form['model_limit'])
+                if not 1 <= model_limit <= 4:
+                    raise ValueError
+            except ValueError as exc:
+                raise SettingsFieldError('model_limit', 'Configure at most four distinct models.') from exc
+            settings.append(('chat_model_limit', str(model_limit)))
+        if provider_kind != 'openai_compatible' and request.form.get('thinking_settings') == '1':
+            settings.extend(ollama_option_updates(request.form))
+        return settings
+
+    def validate_llm_settings(db, *, verify_models, check_template):
+        provider_kind = setting_text(db, 'chat_provider', 'local_ollama')
+        model = setting_text(db, 'chat_model')
+        selected_models = {field: setting_text(db, f'chat_{field}') for field in ('model', *CHAT_TASK_MODELS)}
+        if provider_kind != 'openai_compatible' and wizard_image_method(db) == 'vision':
+            selected_models['vision_model'] = task_model(db, 'vision')
+            if not selected_models['vision_model']:
+                raise SettingsFieldError('model', 'Set an App-wide default model or choose a model in Wizard vision.')
+        model_limit = setting(db, 'chat_model_limit', CHAT_MODEL_LIMIT_DEFAULT)
+        if len(set(selected_models.values()) - {''}) > model_limit:
+            raise SettingsFieldError('model_limit', 'The selected models exceed the distinct model limit.')
+        if setting(db, 'chat_enabled', limits.CHAT_ENABLED_DEFAULT) and not model:
+            raise SettingsFieldError('model', 'Choose an App-wide default model before enabling Chat.')
+        if check_template and provider_kind != 'openai_compatible':
+            validate_ollama_template(db)
+        if verify_models and any(selected_models.values()):
+            try:
+                installed = chat_models_for(provider_kind, setting_text(db, 'chat_endpoint'))
+            except ChatProviderError as exc:
+                raise SettingsFieldError('model', str(exc)) from exc
+            for field, name in selected_models.items():
+                if name and name not in installed:
+                    raise SettingsFieldError(field, f'{name} is not available on the selected agent API.')
+
+    @app.post('/admin/llm/settings')
+    @admin_required
+    def update_llm_settings():
+        if not app.config['INFERENCE_ENABLED']:
+            abort(HTTPStatus.NOT_FOUND)
+        db = get_db()
+        try:
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                db.executemany(
+                    'INSERT INTO app_settings(key,value) VALUES(?,?) '
+                    'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                    llm_settings_updates(db),
+                )
+                validate_llm_settings(db, verify_models=True, check_template=True)
+        except SettingsFieldError as exc:
+            flash(exc.description)
+            return render_accounts(llm_form=request.form, llm_error=exc.field), HTTPStatus.BAD_REQUEST
+        return redirect(url_for('accounts', _anchor='llm-settings-section'))
+
     @app.post('/admin/chat/settings')
     @admin_required
     def update_chat_settings():
@@ -3374,18 +3520,6 @@ def create_app(test_config=None):
             abort(HTTPStatus.NOT_FOUND)
         enabled = request.form.get('chat_enabled') == '1'
         data_tools_enabled = request.form.get('chat_data_tools_enabled') == '1'
-        model = request.form.get('model', '').strip()
-        provider_kind = request.form.get('provider', 'local_ollama')
-        if provider_kind not in ('local_ollama', 'remote_ollama', 'openai_compatible'):
-            abort(HTTPStatus.BAD_REQUEST, description='Choose a supported Chat API.')
-        endpoint = request.form.get('endpoint', '').strip()
-        if provider_kind != 'local_ollama':
-            try:
-                endpoint = validate_chat_endpoint(endpoint)
-            except ChatProviderError as exc:
-                abort(HTTPStatus.BAD_REQUEST, description=str(exc))
-        else:
-            endpoint = ''
         try:
             max_queue_depth = int(request.form.get('max_queue_depth', ''))
             pairs_per_chat = int(request.form.get('pairs_per_chat', ''))
@@ -3398,53 +3532,24 @@ def create_app(test_config=None):
         if not (limits.CHAT_PAIRS_PER_CHAT_MINIMUM <= pairs_per_chat
                 <= limits.CHAT_PAIRS_PER_CHAT_MAXIMUM):
             abort(HTTPStatus.BAD_REQUEST, description='Chat history limit is out of range.')
-        if len(model) > 128:
-            abort(HTTPStatus.BAD_REQUEST, description='Choose a valid installed model.')
         db = get_db()
-        task_models = {
-            task: request.form.get(task, setting_text(db, f'chat_{task}')).strip()
-            for task in CHAT_TASK_MODELS
-        }
-        try:
-            model_limit = int(request.form.get('model_limit', setting(db, 'chat_model_limit', CHAT_MODEL_LIMIT_DEFAULT)))
-        except ValueError:
-            abort(HTTPStatus.BAD_REQUEST, description='Choose a valid model limit.')
-        if not 1 <= model_limit <= 4 or any(len(name) > 128 for name in task_models.values()):
-            abort(HTTPStatus.BAD_REQUEST, description='Configure at most four distinct models.')
-        selected_models = {name for name in (model, *task_models.values()) if name}
-        if wizard_image_method(db) == 'vision' and provider_kind != 'openai_compatible':
-            vision_model = setting_text(db, 'chat_vision_model')
-            if vision_model:
-                selected_models.add(vision_model)
-        if len(selected_models) > model_limit:
-            abort(HTTPStatus.BAD_REQUEST, description='The selected models exceed the distinct model limit.')
-        if enabled:
-            try:
-                installed_models = chat_models_for(provider_kind, endpoint)
-            except ChatProviderError as exc:
-                abort(HTTPStatus.BAD_REQUEST, description=str(exc))
-            if not model or not selected_models.issubset(installed_models):
-                abort(HTTPStatus.BAD_REQUEST,
-                      description='Choose a model available on the selected Chat API.')
+        # Older admin forms submit the model and Chat preferences together.
+        combined = 'model' in request.form
         with db:
+            db.execute('BEGIN IMMEDIATE')
             settings = [('chat_enabled', '1' if enabled else '0'),
-                        ('chat_model', model),
                         ('chat_max_queue_depth', str(max_queue_depth)),
                         ('chat_pairs_per_chat', str(pairs_per_chat)),
                         ('chat_data_tools_enabled', '1' if data_tools_enabled else '0')]
-            if 'provider' in request.form:
-                settings.extend((('chat_provider', provider_kind),
-                                 ('chat_endpoint', endpoint)))
-            settings.extend((f'chat_{task}', name) for task, name in task_models.items() if task in request.form)
-            if 'model_limit' in request.form:
-                settings.append(('chat_model_limit', str(model_limit)))
-            if provider_kind != 'openai_compatible' and request.form.get('thinking_settings') == '1':
-                settings.extend(ollama_option_updates(request.form))
+            if combined:
+                settings.extend(llm_settings_updates(db))
             db.executemany(
                 'INSERT INTO app_settings(key,value) VALUES(?,?) '
                 'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                 settings,
             )
+            if enabled or combined:
+                validate_llm_settings(db, verify_models=enabled, check_template=combined)
         return redirect(url_for('accounts') + '#chat-settings-section')
 
     def chat_is_enabled(db):
@@ -3650,8 +3755,8 @@ def create_app(test_config=None):
             'rss_model': setting_text(db, 'chat_rss_model'),
             'document_model': setting_text(db, 'chat_document_model'),
             'default_ollama': ollama_task_settings(db, 'default'),
-            'rss_ollama': ollama_task_settings(db, 'rss'),
-            'document_ollama': ollama_task_settings(db, 'document'),
+            'rss_ollama': effective_ollama_settings(db, 'rss'),
+            'document_ollama': effective_ollama_settings(db, 'document'),
             'provider': setting_text(db, 'chat_provider', 'local_ollama'),
             'endpoint': setting_text(db, 'chat_endpoint'),
             'prompt': prompt,
@@ -4156,7 +4261,7 @@ def create_app(test_config=None):
         if poster['ephemeral'] and db.execute(
                 'SELECT 1 FROM temporary_intake WHERE document_id=?', (document_id,)).fetchone():
             return redirect(url_for('review_intake', document_id=document_id))
-        model = setting_text(db, 'chat_poster_model') or setting_text(db, 'chat_model')
+        model = task_model(db, 'poster')
         if not model:
             abort(HTTPStatus.SERVICE_UNAVAILABLE, description='An administrator must select a Chat model.')
         job_id = secrets.token_urlsafe(18)
@@ -4164,7 +4269,7 @@ def create_app(test_config=None):
             'id': job_id, 'owner_id': owner_id,
             'chat_key': ('poster', owner_id, document_id, poster['revision']),
             'model': model, 'provider': setting_text(db, 'chat_provider', 'local_ollama'),
-            'ollama_settings': ollama_task_settings(db, 'poster'),
+            'ollama_settings': effective_ollama_settings(db, 'poster'),
             'endpoint': setting_text(db, 'chat_endpoint'), 'is_admin': False,
         }
         try:
@@ -4506,11 +4611,14 @@ def create_app(test_config=None):
         if 'wizard_image_method' in request.form:
             choices.append(('wizard_image_method', method))
         if method == 'vision' and 'wizard_image_method' in request.form:
-            model = request.form.get('vision_model', '').strip()
-            if not model or len(model) > 128:
+            override = request.form.get('vision_model', setting_text(db, 'chat_vision_model')).strip()
+            model = override or setting_text(db, 'chat_model')
+            if not model:
+                raise SettingsFieldError('vision_model', 'Choose a vision model or set an App-wide default model.')
+            if len(model) > 128:
                 raise SettingsFieldError('vision_model', 'Choose an installed vision model.')
             choices.extend(ollama_option_updates(request.form, ('vision_think',)))
-            if previous_method != 'vision' or model != setting_text(db, 'chat_vision_model'):
+            if previous_method != 'vision' or override != setting_text(db, 'chat_vision_model'):
                 kind = setting_text(db, 'chat_provider', 'local_ollama')
                 endpoint = setting_text(db, 'chat_endpoint')
                 if kind not in ('local_ollama', 'remote_ollama'):
@@ -4525,7 +4633,7 @@ def create_app(test_config=None):
                 installed = chat_models_for(kind, endpoint)
                 if model not in installed:
                     raise SettingsFieldError('vision_model', 'Choose an installed vision model.')
-                choices.append(('chat_vision_model', model))
+                choices.append(('chat_vision_model', override))
         return choices
 
     @app.post('/admin/wizard/settings')
@@ -4534,17 +4642,21 @@ def create_app(test_config=None):
         destination = url_for('accounts', _anchor='wizard-settings-section')
         db = get_db()
         try:
-            choices = wizard_settings_updates(db)
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                choices = wizard_settings_updates(db)
+                db.executemany(
+                    'INSERT INTO app_settings(key,value) VALUES(?,?) '
+                    'ON CONFLICT(key) DO UPDATE SET value=excluded.value', choices,
+                )
+                if (request.form.get('wizard_image_method') == 'vision'
+                        and setting_text(db, 'chat_provider') != 'openai_compatible'):
+                    validate_ollama_template(db, only_model=task_model(db, 'vision'))
         except (SettingsFieldError, ChatProviderError) as exc:
             if isinstance(exc, ChatProviderError):
                 exc = SettingsFieldError('vision_model', str(exc))
             flash(exc.description)
             return render_accounts(wizard_form=request.form, wizard_error=exc.field), HTTPStatus.BAD_REQUEST
-        with db:
-            db.executemany(
-                'INSERT INTO app_settings(key,value) VALUES(?,?) '
-                'ON CONFLICT(key) DO UPDATE SET value=excluded.value', choices,
-            )
         return redirect(destination)
 
     @app.post('/admin/wizard/prompts')

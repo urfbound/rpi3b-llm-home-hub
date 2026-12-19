@@ -154,7 +154,7 @@ def test_admin_settings_index_groups_tasks_and_preserves_section_links(app):
     assert [(heading, re.findall(rb'href="#([^"]+)"', links)) for heading, links in groups] == [
         (b'People &amp; access', [b'accounts-section', b'access-section', b'house-wide-section']),
         (b'Features', [b'tab-order-section', b'calendar-limits-section', b'calendar-retention-section',
-                       b'weather-settings-section', b'rss-settings-section', b'chat-settings-section',
+                       b'weather-settings-section', b'rss-settings-section', b'llm-settings-section', b'chat-settings-section',
                        b'wizard-settings-section']),
         (b'System &amp; data', [b'system-status-settings-section', b'backup-restore-section']),
     ]

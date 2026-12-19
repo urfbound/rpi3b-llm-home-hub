@@ -1,7 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { guardUnsavedForm, updatePeopleChoices, toggleListItem, setupRecipeRows,
-  setupWizardImageOptions, setupVisionPromptEditor, revealRestoredVisionPrompt } = require('../homehub/static/form-ux.js');
+  setupWizardImageOptions, setupWizardModelHints, setupVisionPromptEditor,
+  revealRestoredVisionPrompt } = require('../homehub/static/form-ux.js');
 
 test('restoring a vision prompt warns before discarding any unsaved prompt edits', () => {
   const answers = [];
@@ -58,6 +59,22 @@ test('Wizard method radios show and submit vision options only in Vision mode', 
   selected = 'vision';
   methods.dispatchEvent(new Event('change'));
   assert.deepEqual(options, {hidden: false, disabled: false});
+});
+
+test('Wizard vision hints follow the model selected without setting an override', () => {
+  const model = new EventTarget();
+  model.dataset = {defaultModel: 'home-vision'};
+  const context = {value: '', placeholder: '4096',
+    dataset: {templatePlaceholder: '4096', visionPlaceholder: '8192'}};
+  model.closest = () => ({querySelectorAll: () => [context]});
+  setupWizardModelHints(model);
+
+  for (const [value, expected] of [['specialist', '8192'], ['home-vision', '4096'], ['', '4096']]) {
+    model.value = value;
+    model.dispatchEvent(new Event('change'));
+    assert.equal(context.placeholder, expected);
+    assert.equal(context.value, '');
+  }
 });
 
 test('recipe rows can add and remove the first row, but always keep one row', () => {
