@@ -572,6 +572,16 @@ def setting_text(db, key, default=''):
     row = db.execute('SELECT value FROM app_settings WHERE key=?', (key,)).fetchone()
     return row['value'] if row else default
 
+
+def wizard_vision_prompts(db):
+    prompts = intake_routing.VISION_PROMPT_DEFAULTS.copy()
+    for row in db.execute("SELECT key,value FROM app_settings WHERE key GLOB 'wizard_vision_prompt_*'"):
+        name = row['key'].removeprefix('wizard_vision_prompt_')
+        if name in prompts:
+            prompts[name] = row['value']
+    return prompts
+
+
 def ollama_task_settings(db, task):
     think = {'1': True, '0': False}.get(setting_text(db, f'chat_{task}_think'))
     options = {}
@@ -1673,6 +1683,7 @@ def create_app(test_config=None):
         proposals = []
         extraction_review = {}
         state = 'failed'
+        vision_prompts = None
         try:
             if row['attempts'] < 3:
                 media_type = row['media_type']
@@ -1684,12 +1695,14 @@ def create_app(test_config=None):
                         if not still_available():
                             return
                         with background_database(epoch) as db:
-                            current_vision = wizard_vision_settings(db)
-                        if vision == current_vision:
+                            if vision == wizard_vision_settings(db):
+                                vision_prompts = wizard_vision_prompts(db)
+                        if vision_prompts is not None:
                             job = {**job, **vision}
                             state = 'failed'
                             source = intake_routing.vision_text(complete(
-                                intake_routing.vision_messages(images, route), intake_routing.VISION_SCHEMA))
+                                intake_routing.vision_messages(images, route, vision_prompts),
+                                intake_routing.VISION_SCHEMA))
                         else:
                             source, state = '', 'vision_off'
                     else:
@@ -1724,13 +1737,13 @@ def create_app(test_config=None):
                         }
                     state = 'failed'
                     if route == 'auto':
-                        response = complete(intake_routing.messages(source, route),
+                        response = complete(intake_routing.messages(source, route, vision_prompts=vision_prompts),
                                             intake_routing.CLASSIFICATION_SCHEMA)
                         route = intake_routing.classification(response)
                         if not still_available():
                             return
                     if route in intake_routing.EXTRACTION_SCHEMAS:
-                        response = complete(intake_routing.messages(source, route),
+                        response = complete(intake_routing.messages(source, route, vision_prompts=vision_prompts),
                                             intake_routing.EXTRACTION_SCHEMAS[route])
                         kind, data = intake_routing.decode(
                             response, source, truncated=len(encoded) > poster_events.MAX_SOURCE_BYTES)
@@ -3242,10 +3255,6 @@ def create_app(test_config=None):
         task_ollama = {task: ollama_task_settings(db, task)
                        for task in ('default', 'rss', 'document', 'poster', 'vision')}
         vision_model = setting_text(db, 'chat_vision_model')
-        vision_prompts = [(label, intake_routing.vision_messages([], route)[-1]['content'],
-                           intake_routing.messages('', route)[0]['content'])
-                          for route, label in (('auto', 'Auto'), ('calendar', 'Event'),
-                                               ('recipe', 'Recipe'), ('flyer', 'Flyer'))]
         return render_template('accounts.html', users=users, counts=counts,
                                ownership=ownership,
                                idle_hours=setting(db, 'session_idle_hours', limits.SESSION_IDLE_HOURS_DEFAULT),
@@ -3285,8 +3294,10 @@ def create_app(test_config=None):
                                document_indexing_enabled=app.config['DOCUMENT_INDEXING_ENABLED'],
                                poster_analysis_requested=poster_analysis_requested(db),
                                image_ocr_enabled=image_ocr_enabled(db),
-                               vision_model=vision_model, vision_prompts=vision_prompts,
-                               vision_system_prompt=intake_routing.VISION_PROMPT,
+                               vision_model=vision_model, vision_prompts=wizard_vision_prompts(db),
+                               vision_routes=intake_routing.VISION_ROUTES,
+                               vision_prompt_labels=intake_routing.VISION_PROMPT_LABELS,
+                               vision_prompt_maximum=intake_routing.VISION_PROMPT_MAXIMUM,
                                vision_defaults=intake_routing.VISION_DEFAULT_OPTIONS,
                                chat_model=chat_model,
                                task_model_labels=CHAT_TASK_MODELS, task_models=task_models,
@@ -4457,12 +4468,9 @@ def create_app(test_config=None):
             db.execute('DELETE FROM weather_cache')
         return redirect(url_for('accounts') + '#weather-settings-section')
 
-    @app.post('/admin/wizard/settings')
-    @admin_required
-    def update_wizard_settings():
+    def wizard_settings_updates(db):
         choices = [(key, '1' if request.form.get(key) == '1' else '0')
                    for key in ('poster_events_enabled', 'image_ocr_enabled')]
-        db = get_db()
         previous_method = wizard_image_method(db)
         method = request.form.get('wizard_image_method', previous_method)
         if method not in ('ocr', 'vision'):
@@ -4484,19 +4492,64 @@ def create_app(test_config=None):
                 selected.discard('')
                 if len(selected | {model}) > setting(db, 'chat_model_limit', CHAT_MODEL_LIMIT_DEFAULT):
                     abort(HTTPStatus.BAD_REQUEST, description='The selected models exceed the distinct model limit in Chat settings.')
-                try:
-                    installed = chat_models_for(kind, endpoint)
-                except ChatProviderError as exc:
-                    abort(HTTPStatus.BAD_REQUEST, description=str(exc))
+                installed = chat_models_for(kind, endpoint)
                 if model not in installed:
                     abort(HTTPStatus.BAD_REQUEST, description='Choose an installed vision model.')
                 choices.append(('chat_vision_model', model))
+        return choices
+
+    @app.post('/admin/wizard/settings')
+    @admin_required
+    def update_wizard_settings():
+        destination = url_for('accounts', _anchor='wizard-settings-section')
+        db = get_db()
+        try:
+            choices = wizard_settings_updates(db)
+        except (BadRequest, ChatProviderError) as exc:
+            flash(exc.description if isinstance(exc, BadRequest) else str(exc))
+            return redirect(destination)
         with db:
             db.executemany(
                 'INSERT INTO app_settings(key,value) VALUES(?,?) '
                 'ON CONFLICT(key) DO UPDATE SET value=excluded.value', choices,
             )
-        return redirect(url_for('accounts') + '#wizard-settings-section')
+        return redirect(destination)
+
+    @app.post('/admin/wizard/prompts')
+    @admin_required
+    def update_wizard_prompts():
+        destination = url_for('accounts', _anchor='wizard-prompts')
+        defaults = intake_routing.VISION_PROMPT_DEFAULTS
+        restore = request.form.get('restore_prompt')
+        db = get_db()
+        if restore is not None:
+            if restore != 'all' and restore not in defaults:
+                flash('Choose a vision prompt to restore.')
+                return redirect(destination)
+            names = defaults if restore == 'all' else (restore,)
+            with db:
+                db.executemany('DELETE FROM app_settings WHERE key=?',
+                               ((f'wizard_vision_prompt_{name}',) for name in names))
+            flash('All vision prompts restored.' if restore == 'all'
+                  else f'{intake_routing.VISION_PROMPT_LABELS[restore]} restored.')
+            return redirect(destination)
+
+        updates = []
+        maximum = intake_routing.VISION_PROMPT_MAXIMUM
+        for name, label in intake_routing.VISION_PROMPT_LABELS.items():
+            field = f'prompt_{name}'
+            if field not in request.form:
+                continue
+            value = request.form[field].replace('\r\n', '\n').strip()
+            if not 1 <= len(value) <= maximum or '\x00' in value:
+                flash(f'{label} must contain 1 to {maximum} characters of valid text.')
+                return redirect(destination)
+            updates.append((f'wizard_vision_prompt_{name}', value))
+        with db:
+            db.executemany('INSERT INTO app_settings(key,value) VALUES(?,?) '
+                           'ON CONFLICT(key) DO UPDATE SET value=excluded.value', updates)
+        flash('Vision prompts saved.')
+        return redirect(destination)
 
     @app.post('/admin/rss/settings')
     @admin_required

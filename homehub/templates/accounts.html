@@ -302,18 +302,6 @@
           value="{{ value if value is not none else '' }}" placeholder="{{ vision_defaults.get(option, 'Default') }}"></label>
         {% endfor %}
       </details>
-      <details>
-        <summary>Suggested prompts (read-only)</summary>
-        <p>These are the prompts Wizard uses. The first request reads the photos; follow-up requests receive only the text the vision model read.</p>
-        <label>Photo reading instructions<textarea rows="5" readonly>{{ vision_system_prompt }}</textarea></label>
-        {% for label, photo_prompt, text_prompt in vision_prompts %}
-        <details>
-          <summary>{{ label }}</summary>
-          <label>Photo request<textarea rows="3" readonly>{{ photo_prompt }}</textarea></label>
-          <label>{{ 'Classification instructions' if label == 'Auto' else 'Draft instructions' }}<textarea rows="5" readonly>{{ text_prompt }}</textarea></label>
-        </details>
-        {% endfor %}
-      </details>
     </fieldset>
     {% if not document_indexing_enabled %}
     <p>Wizard analysis and image OCR are unavailable because document indexing is disabled on this installation.</p>
@@ -325,6 +313,30 @@
     <p>Vision analysis is paused. Configure a native Ollama Chat API or switch to local OCR.</p>
     {% endif %}
     <button class="primary">Save Wizard settings</button>
+  </form>
+  <h3 id="wizard-prompts">Vision prompts</h3>
+  <p>These settings affect Vision LLM submissions only. Wizard still treats source content as untrusted and validates model replies. Restoring a default does not save other edits in this form.</p>
+  {% macro vision_prompt_editor(name, rows) %}
+  <label>{{ vision_prompt_labels[name] }}<textarea name="prompt_{{ name }}" rows="{{ rows }}" maxlength="{{ vision_prompt_maximum }}" required>{{ vision_prompts[name] }}</textarea></label>
+  <button name="restore_prompt" value="{{ name }}" formnovalidate aria-label="Restore default: {{ vision_prompt_labels[name] }}">Restore default</button>
+  {% endmacro %}
+  <form method="post" action="{{ url_for('update_wizard_prompts') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <details>
+      <summary>Photo reading instructions</summary>
+      {{ vision_prompt_editor('read', 5) }}
+    </details>
+    {% for route, label in vision_routes.items() %}
+    <details>
+      <summary>{{ label }}</summary>
+      {{ vision_prompt_editor('photo_' ~ route, 3) }}
+      {{ vision_prompt_editor('text_' ~ route, 5) }}
+    </details>
+    {% endfor %}
+    <div class="dialog-actions">
+      <button class="primary">Save vision prompts</button>
+      <button name="restore_prompt" value="all" formnovalidate>Restore all defaults</button>
+    </div>
   </form>
 </section>
 <section class="panel" id="system-status-settings-section"><p class="eyebrow">Dashboard visibility</p><h2>System status</h2>
