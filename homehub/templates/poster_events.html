@@ -47,7 +47,7 @@
   {% if status.status == 'no_text' %}<p>{{ 'The vision model returned no readable text.' if poster.vision_allowed else 'No readable text was found. The model was not called.' }}</p>
   {% elif status.status == 'vision_off' %}<p>Vision analysis is no longer enabled. The photo was not sent for analysis.</p>
   {% elif status.status == 'ocr_off' %}<p>Image text recognition is off. The model was not called.</p>
-  {% elif status.status == 'no_draft' %}<p>The model returned no supported suggestions.</p>
+  {% elif status.status == 'no_draft' %}{% if not validation_issues %}<p>The model returned no supported suggestions.</p>{% endif %}
   {% elif status.status == 'mixed' %}<p>Wizard found multiple kinds of actionable content. Choose a route and analyze again.</p>
   {% elif poster.attempts == 0 %}<p>Automatic analysis did not run for this upload.</p>
   {% else %}<p>No proposals were saved. This earlier review did not record whether any text was read or sent to the model.</p>{% endif %}

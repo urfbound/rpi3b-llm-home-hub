@@ -352,7 +352,7 @@ def test_vision_requires_current_upload_notice_and_does_not_fall_back_to_ocr(app
 
 @pytest.mark.parametrize(('route_reply', 'final_reason', 'expected'), [
     ('{"kind":"unknown"}', None, b'Classification'),
-    ('{"kind":"recipe"}', 'stop', b'No supported suggestions'),
+    ('{"kind":"recipe"}', 'stop', b'Recipe: Expected a title, ingredients and method steps'),
     ('{"kind":"recipe"}', 'length', b'generation token limit'),
 ])
 def test_vision_review_shows_private_model_diagnostics_when_recipe_is_missing(

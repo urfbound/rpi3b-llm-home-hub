@@ -3,11 +3,13 @@
 from base64 import b64encode
 from io import BytesIO
 import json
+import re
 
 from . import constants as limits, poster_events
 from .chat import ChatProviderError
-from .flyer_parser import parse_text
+from .flyer_parser import PRICE, normalized_offer
 from .pdf_text import IMAGE_PIXEL_LIMIT
+from .recipe_amounts import QUANTITY_NUMBER, parse_recipe_amount
 
 
 def object_schema(properties):
@@ -22,6 +24,7 @@ INGREDIENT_FIELDS = {
     'name': limits.RECIPE_INGREDIENT_NAME_MAXIMUM,
     'note': limits.RECIPE_INGREDIENT_NOTE_MAXIMUM,
 }
+QUANTITY_PREFIX = re.compile(r'[\w.,/⁄+−–—-]$|[0-9]\s*(?:[/⁄+−–—-]|to) $')
 EXTRACTION_SCHEMAS = {
     'calendar': object_schema({'kind': {'const': 'calendar'}, 'events': poster_events.EVENT_SCHEMA}),
     'recipe': object_schema({'kind': {'const': 'recipe'}, 'recipe': object_schema({
@@ -126,7 +129,7 @@ TEXT_INSTRUCTIONS = {
         'Do not treat general opening hours as an event. Each event has string fields '
         'title, date (YYYY-MM-DD when a year is printed, otherwise MM-DD), '
         'start_time and end_time (HH:MM or empty), description, '
-        'and a verbatim evidence quote containing the printed date. Include events with a printed '
+        'and a verbatim evidence quote containing the printed date and any proposed times. Include events with a printed '
         'month and day even when the year is missing so the user can supply it. '
         'Do not guess missing date or time fields. Do not use the end of a range as the start. '
         'Return an empty events list if there are none.'
@@ -134,7 +137,8 @@ TEXT_INSTRUCTIONS = {
     'recipe': (
         'Return {"kind":"recipe","recipe":{"title":"…","ingredients":[...],"steps":["…"]}}. '
         'Copy the title and steps verbatim. Split each printed ingredient into quantity, unit, name, '
-        'and note strings in that order, using empty strings for missing fields. Do not rewrite any words. '
+        'and note strings in that order, using empty strings for missing fields. Keep printed fractions '
+        'and words like "of"; do not convert quantities or rewrite any words. '
         'Return empty fields if there is no recipe.'
     ),
     'flyer': (
@@ -185,56 +189,165 @@ def classification(response):
     return result['kind']
 
 
-def decode(response, source, *, truncated=False):
+def source_phrase(phrase, evidence):
+    return re.search(rf'(?<!\w){re.escape(phrase)}(?!\w)', evidence) is not None
+
+
+def printed_quantity(amount, suffix, source):
+    # Read whole quantities before comparing values. A substring such as 1/2
+    # inside 1 1/2 is not evidence for a half portion.
+    quantities = []
+    for line in re.finditer(r'[^\n]+', source):
+        for token in QUANTITY_NUMBER.finditer(line[0]):
+            start, end = token.span()
+            if QUANTITY_PREFIX.search(line[0][:start]) or parse_recipe_amount(token[0]) != amount:
+                continue
+            after = source[line.start() + end:]
+            if (after and after[0].isspace() and
+                    re.match(rf'{re.escape(suffix)}(?!\w)', normalized(after)) and
+                    token[0] not in quantities):
+                quantities.append(token[0])
+    return quantities
+
+
+def reconcile_ingredient(item, source, evidence):
+    item = {field: normalized(item[field]) for field in INGREDIENT_FIELDS}
+    quantity, unit, name, note = item.values()
+    amount = parse_recipe_amount(quantity)
+    if amount is not None:
+        suffix = ' '.join(filter(None, (unit, name, note)))
+        quantities = printed_quantity(amount, suffix, source)
+        if quantity not in quantities:
+            if len(quantities) != 1:
+                return item, False
+            item['quantity'] = quantities[0]
+    elif not source_phrase(' '.join(filter(None, item.values())), evidence):
+        if unit or quantity.casefold() not in {'pinch', 'a pinch', 'dash', 'a dash', 'handful', 'a handful'}:
+            return item, False
+        item['quantity'] += ' of'
+        return item, source_phrase(' '.join(filter(None, item.values())), evidence)
+
+    if len(unit) > INGREDIENT_FIELDS['unit'] and amount is not None:
+        modifier, _, rest = unit.partition(' ')
+        if modifier.casefold() in {'heaped', 'heaping', 'level', 'rounded', 'scant'}:
+            item['quantity'] += f' {modifier}'
+            item['unit'] = rest
+    return item, True
+
+
+def recipe_draft(recipe, source, issues):
+    if recipe == {'title': '', 'ingredients': [], 'steps': []}:
+        return None
+    if not isinstance(recipe, dict) or recipe.keys() != {'title', 'ingredients', 'steps'}:
+        issues.append('Recipe: Expected a title, ingredients and method steps.')
+        return None
+    source = '\n'.join(normalized(line) for line in source.splitlines())
+    evidence = normalized(source)
+
+    def check_text(label, value, limit):
+        if not isinstance(value, str) or not 1 <= len(normalized(value)) <= limit:
+            issues.append(f'{label}: Expected text of 1 to {limit} characters.')
+        elif not source_phrase(normalized(value), evidence):
+            issues.append(f'{label}: Not found in the source text.')
+
+    check_text('Recipe title', recipe['title'], limits.RECIPE_TITLE_MAXIMUM)
+    steps = recipe['steps']
+    if not isinstance(steps, list) or not 1 <= len(steps) <= limits.RECIPE_STEPS_MAXIMUM:
+        issues.append(f'Recipe: Expected 1 to {limits.RECIPE_STEPS_MAXIMUM} method steps.')
+    else:
+        for index, step in enumerate(steps, 1):
+            check_text(f'Step {index}', step, limits.RECIPE_STEP_TEXT_MAXIMUM)
+
+    ingredients = recipe['ingredients']
+    if not isinstance(ingredients, list) or not 1 <= len(ingredients) <= limits.RECIPE_INGREDIENTS_MAXIMUM:
+        issues.append(f'Recipe: Expected 1 to {limits.RECIPE_INGREDIENTS_MAXIMUM} ingredients.')
+        return None
+    rows = []
+    for index, item in enumerate(ingredients, 1):
+        label = f'Ingredient {index}'
+        if (not isinstance(item, dict) or item.keys() != INGREDIENT_FIELDS.keys()
+                or not all(isinstance(value, str) for value in item.values()) or not item['name'].strip()):
+            issues.append(f'{label}: Expected a name and text fields for quantity, unit and note.')
+            continue
+        item, supported = reconcile_ingredient(item, source, evidence)
+        for field, limit in INGREDIENT_FIELDS.items():
+            if len(item[field]) > limit:
+                issues.append(f'{label}: {field.capitalize()} exceeds {limit} characters.')
+        if not supported:
+            issues.append(f'{label}: Not found in the source with the same quantity, unit and note.')
+        rows.append(item)
+    if not issues:
+        return {'title': normalized(recipe['title']), 'steps': list(map(normalized, steps)), 'ingredients': rows}
+    return None
+
+
+def flyer_draft(offers, source, issues):
+    # Match entire source lines so normalization cannot drop a price basis,
+    # multibuy quantity or printed condition.
+    lines = list(dict.fromkeys(map(normalized, source.splitlines())))
+    rows = []
+    price_fields = ('price_cents', 'offer_quantity', 'basis_quantity', 'basis_unit')
+    for index, offer in enumerate(offers[:20], 1):
+        label = f'Offer {index}'
+        keys = ('title', 'price', 'qualifier')
+        if (not isinstance(offer, dict) or offer.keys() != set(keys)
+                or not all(isinstance(offer[key], str) for key in keys)):
+            issues.append(f'{label}: Expected text fields for product, price and conditions.')
+            continue
+        title, price, qualifier = (normalized(offer[key]) for key in keys)
+        proposed = normalized_offer(title, price, qualifier)
+        if not proposed:
+            issues.append(f'{label}: Price format or offer fields are unsupported.')
+            continue
+        for line in lines:
+            if not line.startswith(title + ' ') or (qualifier and not line.endswith(' ' + qualifier)):
+                continue
+            printed = line[len(title) + 1:-(len(qualifier) + 1) if qualifier else None]
+            verified = normalized_offer(title, printed, qualifier)
+            if (verified and all(proposed[key] == verified[key] for key in price_fields)
+                    and not price_terms_outside_field(title, printed, qualifier)):
+                row = '\t'.join((title, verified['advertised_price'], qualifier)).rstrip('\t')
+                if row not in rows:
+                    rows.append(row)
+                break
+        else:
+            issues.append(f'{label}: No complete source line confirms the product, price, basis and conditions.')
+    if len(offers) > 20:
+        issues.append('Flyer: Only the first 20 offers were checked.')
+    return '\n'.join(rows)
+
+
+def price_terms_outside_field(title, price, qualifier):
+    if re.search(r'\b[1-9][0-9]{0,2} (?:for|pour)$', title, re.IGNORECASE):
+        return True  # The product field may not absorb the multibuy count.
+    extended = f'{price} {qualifier}'
+    match = PRICE.match(extended)
+    return bool(match and match['unit'] and match.end() > len(price)
+                and (match.end() == len(extended) or not extended[match.end()].isalnum()))
+
+
+def decode(response, source, *, truncated=False, issues=None):
+    issues = [] if issues is None else issues
     draft = parse_response(response)
     if isinstance(draft, list):
         # Also accept the original calendar-only reply from older providers.
         return 'calendar', draft
     if not isinstance(draft, dict):
+        issues.append('Draft: Expected a structured reply.')
         return 'manual', None
     kind = draft.get('kind')
-    if kind == 'calendar' and draft.keys() == {'kind', 'events'}:
+    if kind == 'calendar' and draft.keys() == {'kind', 'events'} and isinstance(draft['events'], list):
         return kind, draft['events']
     if kind == 'recipe' and draft.keys() == {'kind', 'recipe'}:
-        recipe = draft['recipe']
-        if not isinstance(recipe, dict) or recipe.keys() != {'title', 'ingredients', 'steps'}:
-            return 'manual', None
-        evidence = normalized(source)
-        for values, count, length in (
-            ([recipe['title']], 1, limits.RECIPE_TITLE_MAXIMUM),
-            (recipe['steps'], limits.RECIPE_STEPS_MAXIMUM, limits.RECIPE_STEP_TEXT_MAXIMUM),
-        ):
-            if not isinstance(values, list) or not 1 <= len(values) <= count or any(
-                not isinstance(value, str) or not 1 <= len(normalized(value)) <= length
-                or normalized(value) not in evidence for value in values
-            ):
-                return 'manual', None
-        ingredients = recipe['ingredients']
-        if not isinstance(ingredients, list) or not 1 <= len(ingredients) <= limits.RECIPE_INGREDIENTS_MAXIMUM:
-            return 'manual', None
-        for item in ingredients:
-            if not isinstance(item, dict) or item.keys() != INGREDIENT_FIELDS.keys() or any(
-                    not isinstance(item[field], str) or len(item[field]) > length
-                    for field, length in INGREDIENT_FIELDS.items()):
-                return 'manual', None
-            if not item['name'].strip() or normalized(' '.join(item[field] for field in INGREDIENT_FIELDS)) not in evidence:
-                return 'manual', None
-        return kind, recipe
-    if kind == 'flyer' and draft.keys() == {'kind', 'offers'} and isinstance(draft['offers'], list):
+        recipe = recipe_draft(draft['recipe'], source, issues)
+        if recipe:
+            return kind, recipe
+    elif kind == 'flyer' and draft.keys() == {'kind', 'offers'} and isinstance(draft['offers'], list):
         if truncated:
             source = source.rpartition('\n')[0]
-        lines = set(map(normalized, source.splitlines()))
-        rows = []
-        for offer in draft['offers'][:20]:
-            keys = ('title', 'price', 'qualifier')
-            if (not isinstance(offer, dict) or offer.keys() != set(keys)
-                    or not all(isinstance(offer[key], str) for key in keys)):
-                continue
-            parts = [normalized(offer[key]) for key in keys]
-            if ' '.join(filter(None, parts)) in lines:
-                row = '\t'.join(parts).rstrip('\t')
-                if row not in rows and parse_text(row)[0]:
-                    rows.append(row)
+        rows = flyer_draft(draft['offers'], source, issues)
         if rows:
-            return kind, '\n'.join(rows)
+            return kind, rows
+    else:
+        issues.append('Draft: The reply did not contain the expected fields for this route.')
     return 'manual', None
