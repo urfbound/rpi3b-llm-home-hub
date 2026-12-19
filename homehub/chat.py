@@ -219,7 +219,8 @@ class OllamaProvider(ChatProvider):
         self.keep_alive = keep_alive
         self.format_schema = format_schema
 
-    def _request(self, model, messages, tools=None, *, on_chunk=None, on_phase=None, think=None, on_usage=None):
+    def _request(self, model, messages, tools=None, *, on_chunk=None, on_phase=None, think=None, on_usage=None,
+                 on_reply=None):
         if not isinstance(model, str) or not model.strip() or len(model) > 128:
             raise ChatProviderError('Choose a valid installed model.')
         payload = {
@@ -264,13 +265,16 @@ class OllamaProvider(ChatProvider):
                                    and error.get('error') == f'{model_name} does not support thinking')
             if unsupported:
                 # Ollama rejected the option before running inference.
-                return self._request(model, messages, tools, on_chunk=on_chunk, on_phase=on_phase, on_usage=on_usage)
+                return self._request(model, messages, tools, on_chunk=on_chunk, on_phase=on_phase,
+                                     on_usage=on_usage, on_reply=on_reply)
             raise ChatProviderError('Ollama could not complete the request.') from exc
         except (OSError, URLError, TimeoutError, ValueError) as exc:
             raise ChatProviderError('Ollama could not complete the request.') from exc
         message = result.get('message') if isinstance(result, dict) else None
         if on_usage and isinstance(result, dict):
             on_usage(result.get('prompt_eval_count'), result.get('eval_count'))
+        if on_reply and isinstance(message, dict):
+            on_reply(message.get('content'), message.get('thinking'))
         if isinstance(result, dict) and result.get('done_reason') == 'length':
             raise ChatProviderError('Ollama reached the generation token limit before finishing.')
         if not isinstance(message, dict) or not isinstance(message.get('content'), str):
@@ -280,15 +284,16 @@ class OllamaProvider(ChatProvider):
             raise ChatProviderError('Ollama returned invalid tool calls.')
         return message
 
-    def complete(self, model, messages, *, on_chunk=None, on_phase=None, on_usage=None):
+    def complete(self, model, messages, *, on_chunk=None, on_phase=None, on_usage=None, on_reply=None):
         return self.complete_message(
-            model, messages, on_chunk=on_chunk, on_phase=on_phase, on_usage=on_usage,
+            model, messages, on_chunk=on_chunk, on_phase=on_phase, on_usage=on_usage, on_reply=on_reply,
         )['content'].strip()
 
-    def complete_message(self, model, messages, tools=None, *, on_chunk=None, on_phase=None, on_usage=None):
+    def complete_message(self, model, messages, tools=None, *, on_chunk=None, on_phase=None, on_usage=None,
+                         on_reply=None):
         """Return a validated assistant message, optionally with tool calls."""
         return self._request(model, messages, tools, on_chunk=on_chunk, on_phase=on_phase,
-                             think=self.think, on_usage=on_usage)
+                             think=self.think, on_usage=on_usage, on_reply=on_reply)
 
 
 class OpenAICompatibleProvider(ChatProvider):
@@ -298,7 +303,7 @@ class OpenAICompatibleProvider(ChatProvider):
         self.base_url = validate_chat_endpoint(base_url)
         self.api_key = api_key
 
-    def _request(self, model, messages, tools=None, *, on_chunk=None, on_phase=None, on_usage=None):
+    def _request(self, model, messages, tools=None, *, on_chunk=None, on_phase=None, on_usage=None, on_reply=None):
         if not isinstance(model, str) or not model.strip() or len(model) > 128:
             raise ChatProviderError('Choose a valid available model.')
         payload = {'model': model, 'messages': messages,
@@ -323,6 +328,8 @@ class OpenAICompatibleProvider(ChatProvider):
             message = result['choices'][0]['message']
         except (KeyError, IndexError, TypeError) as exc:
             raise ChatProviderError('The agent API returned an invalid chat response.') from exc
+        if on_reply and isinstance(message, dict):
+            on_reply(message.get('content'), message.get('reasoning_content') or message.get('reasoning'))
         if (not isinstance(message, dict)
                 or not isinstance(message.get('content'), (str, type(None)))
                 or not isinstance(message.get('tool_calls', []), list)):
@@ -330,8 +337,9 @@ class OpenAICompatibleProvider(ChatProvider):
         return {'content': message.get('content') or '',
                 'tool_calls': message.get('tool_calls', [])}
 
-    def complete(self, model, messages, *, on_chunk=None, on_phase=None, on_usage=None):
-        return self._request(model, messages, on_chunk=on_chunk, on_phase=on_phase, on_usage=on_usage)['content'].strip()
+    def complete(self, model, messages, *, on_chunk=None, on_phase=None, on_usage=None, on_reply=None):
+        return self._request(model, messages, on_chunk=on_chunk, on_phase=on_phase,
+                             on_usage=on_usage, on_reply=on_reply)['content'].strip()
 
     def complete_message(self, model, messages, tools=None, *, on_chunk=None, on_phase=None):
         return self._request(model, messages, tools, on_chunk=on_chunk, on_phase=on_phase)

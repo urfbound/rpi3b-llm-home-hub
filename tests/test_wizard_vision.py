@@ -308,6 +308,48 @@ def test_vision_requires_current_upload_notice_and_does_not_fall_back_to_ocr(app
     assert b'The vision model could not analyze this image' in alice.get(upload.location).data
 
 
+@pytest.mark.parametrize(('route_reply', 'final_reason', 'expected'), [
+    ('{"kind":"unknown"}', None, b'Classification'),
+    ('{"kind":"recipe"}', 'stop', b'No supported suggestions'),
+    ('{"kind":"recipe"}', 'length', b'generation token limit'),
+])
+def test_vision_review_shows_private_model_diagnostics_when_recipe_is_missing(
+        app, admin, monkeypatch, route_reply, final_reason, expected):
+    assert save_settings(admin, vision_think='1').status_code == HTTPStatus.FOUND
+    app.config.pop('CHAT_COMPLETION')
+    replies = [
+        {'message': {'content': '{"text":"Toast\\n1 slice bread\\nToast the bread."}'}},
+        {'message': {'content': route_reply, 'thinking': '<private classification reasoning>'}},
+        {'message': {'content': '{"kind":"recipe","recipe":{}}',
+                     'thinking': 'Draft reasoning ' + 'X' * 9000 + 'hidden tail'},
+         'done_reason': final_reason},
+    ]
+    monkeypatch.setattr('homehub.chat.urlopen',
+                        lambda *a, **k: BytesIO(json.dumps(replies.pop(0)).encode()))
+    alice = sign_in(app, 'alice', 'alice chat password')
+    upload = upload_photo(alice, vision_notice='1', route_hint='auto')
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    page = alice.get(upload.location)
+    assert page.headers['Cache-Control'] == 'no-store'
+    assert b'<summary>Text read by the vision model</summary>' in page.data
+    assert b'<summary>Model output and thinking</summary>' in page.data
+    assert b'Photo reading' in page.data and b'Classification' in page.data
+    assert route_reply.encode().replace(b'"', b'&#34;') in page.data
+    assert b'&lt;private classification reasoning&gt;' in page.data
+    assert b'<private classification reasoning>' not in page.data
+    assert expected.lower() in page.data.lower()
+    if final_reason:
+        assert b'Recipe draft' in page.data and b'Draft reasoning' in page.data
+        assert b'Display limit reached' in page.data and b'hidden tail' not in page.data
+    else:
+        assert b'Recipe draft' not in page.data
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT COUNT(*) FROM recipes').fetchone() == (0,)
+    for username in ('bob', 'admin'):
+        other = sign_in(app, username, f'{username} chat password')
+        assert other.get(upload.location).status_code == HTTPStatus.NOT_FOUND
+
+
 def test_existing_queued_photos_keep_the_ocr_path_after_migration(app, admin, monkeypatch):
     app.config.update(POSTER_EVENTS_ENABLED=True, IMAGE_OCR_ENABLED=True)
     alice = sign_in(app, 'alice', 'alice chat password')

@@ -1619,13 +1619,18 @@ def create_app(test_config=None):
         return {'proposals': calendar_drafts(job, source),
                 'expires_at': time.monotonic() + poster_events.REVIEW_SECONDS}
 
-    def intake_completion(job, messages, schema, *, on_usage=None):
+    def intake_completion(job, messages, schema, *, on_usage=None, on_reply=None):
         completion = app.config.get('CHAT_COMPLETION')
         if completion:
-            return completion(job['model'], messages)
+            response = completion(job['model'], messages)
+            if on_reply:
+                on_reply(response, None)
+            return response
         provider = chat_provider(job['provider'], job['endpoint'], ollama=job['ollama_settings'],
                                  format_schema=schema)
         options = {'on_usage': on_usage} if on_usage is not None else {}
+        if on_reply is not None:
+            options['on_reply'] = on_reply
         return provider.complete(job['model'], messages, **options)
 
     def calendar_drafts(job, source, response=None, *, allow_yearless=False):
@@ -1651,14 +1656,22 @@ def create_app(test_config=None):
         epoch = job['epoch']
         started = time.monotonic()
         usage = []
+        model_responses = []
 
-        def complete(messages, schema):
+        def complete(stage, messages, schema):
             usage.append((None, None))
+            reply = {'stage': stage, 'model': job['model']}
+            model_responses.append(reply)
 
             def record_tokens(input_tokens, output_tokens):
                 usage[-1] = (input_tokens, output_tokens)
 
-            return intake_completion(job, messages, schema, on_usage=record_tokens)
+            def record_reply(output, thinking):
+                reply['output'], output_limited = intake_routing.model_preview(output)
+                reply['thinking'], thinking_limited = intake_routing.model_preview(thinking)
+                reply['limited'] = output_limited or thinking_limited
+
+            return intake_completion(job, messages, schema, on_usage=record_tokens, on_reply=record_reply)
 
         def still_available():
             with background_database(epoch) as db:
@@ -1706,6 +1719,7 @@ def create_app(test_config=None):
                             job = {**job, **vision}
                             state = 'failed'
                             source = intake_routing.vision_text(complete(
+                                'Photo reading',
                                 intake_routing.vision_messages(images, route, vision_prompts),
                                 intake_routing.VISION_SCHEMA))
                         else:
@@ -1742,13 +1756,15 @@ def create_app(test_config=None):
                         }
                     state = 'failed'
                     if route == 'auto':
-                        response = complete(intake_routing.messages(source, route, vision_prompts=vision_prompts),
+                        response = complete('Classification',
+                                            intake_routing.messages(source, route, vision_prompts=vision_prompts),
                                             intake_routing.CLASSIFICATION_SCHEMA)
                         route = intake_routing.classification(response)
                         if not still_available():
                             return
                     if route in intake_routing.EXTRACTION_SCHEMAS:
-                        response = complete(intake_routing.messages(source, route, vision_prompts=vision_prompts),
+                        response = complete(f'{intake_routing.VISION_ROUTES[route]} draft',
+                                            intake_routing.messages(source, route, vision_prompts=vision_prompts),
                                             intake_routing.EXTRACTION_SCHEMAS[route])
                         kind, data = intake_routing.decode(
                             response, source, truncated=len(encoded) > poster_events.MAX_SOURCE_BYTES)
@@ -1761,8 +1777,11 @@ def create_app(test_config=None):
                 elif state != 'vision_off':
                     state = ('ocr_off' if media_type.startswith('image/') and not image_ocr
                              and not row['vision_allowed'] else 'no_text')
-        except ChatProviderError:
-            pass
+        except ChatProviderError as exc:
+            if model_responses:
+                model_responses[-1]['error'] = intake_routing.model_preview(str(exc))[0]
+        if model_responses:
+            extraction_review['model_responses'] = model_responses
         metrics = {'seconds': round(time.monotonic() - started, 2)}
         if usage and all(type(count) is int and count >= 0 for pair in usage for count in pair):
             metrics['input_tokens'], metrics['output_tokens'] = map(sum, zip(*usage))

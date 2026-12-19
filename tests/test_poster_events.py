@@ -253,7 +253,10 @@ def test_wizard_suggests_yearless_calendar_events_without_guessing_or_saving(app
     assert app.extensions['homehub_chat_queue'].wait_idle(5)
     review = alice.get(upload.location).data
     assert b'Christmas Eve' in review and b'Worship Meeting' in review and b'Year needed' in review
-    assert b'2026-01-10' not in review and b'Invented' not in review
+    before, diagnostics = review.split(b'<summary>Model output and thinking</summary>')
+    raw_output, after = diagnostics.split(b'</details>', 1)
+    assert b'2026-01-10' in raw_output and b'Invented' in raw_output
+    assert b'2026-01-10' not in before + after and b'Invented' not in before + after
     assert b'<strong>Science Fair</strong>' not in review
     document_id = upload.location.rsplit('/', 1)[1]
     editor_url = f'/events/new?intake={document_id}&candidate=1'

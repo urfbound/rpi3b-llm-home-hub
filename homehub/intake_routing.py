@@ -40,6 +40,17 @@ CLASSIFICATION_KINDS = (*EXTRACTION_SCHEMAS, 'unknown', 'mixed')
 CLASSIFICATION_SCHEMA = object_schema({'kind': {'enum': list(CLASSIFICATION_KINDS)}})
 VISION_SCHEMA = object_schema({'text': STRING})
 VISION_DEFAULT_OPTIONS = {'temperature': 0, 'num_ctx': 8192, 'num_predict': 2048}
+MODEL_PREVIEW_BYTES = 8192
+
+
+def model_preview(value):
+    if not isinstance(value, str):
+        return '', False
+    encoded = value.encode('utf-8', errors='replace')
+    return (encoded[:MODEL_PREVIEW_BYTES].decode('utf-8', errors='ignore'),
+            len(encoded) > MODEL_PREVIEW_BYTES)
+
+
 VISION_PROMPT = (
     'Read the visible text in the supplied photos in page order. Copy relevant text verbatim, preserving line breaks '
     'and keeping related details together. Do not translate, guess unreadable words, or fill in '
