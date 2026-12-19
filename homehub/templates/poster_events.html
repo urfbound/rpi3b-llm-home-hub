@@ -15,6 +15,8 @@
   {% elif status.status in ('failed', 'read_failed') %}
   {% if status.status == 'read_failed' %}
   <p>Text extraction failed. The model was not called.</p>
+  {% elif intake and poster.vision_allowed %}
+  <p>The vision model could not analyze this image. Check that the configured model supports photos, then try again or enter the details manually.</p>
   {% else %}
   <p>The model could not prepare proposals. Try again or add the events manually.</p>
   {% endif %}
@@ -42,7 +44,8 @@
   </ul>
   {% else %}
   {% if intake %}
-  {% if status.status == 'no_text' %}<p>No readable text was found. The model was not called.</p>
+  {% if status.status == 'no_text' %}<p>{{ 'The vision model returned no readable text.' if poster.vision_allowed else 'No readable text was found. The model was not called.' }}</p>
+  {% elif status.status == 'vision_off' %}<p>Vision analysis is no longer enabled. The photo was not sent for analysis.</p>
   {% elif status.status == 'ocr_off' %}<p>Image text recognition is off. The model was not called.</p>
   {% elif status.status == 'no_draft' %}<p>The model returned no supported suggestions.</p>
   {% elif status.status == 'mixed' %}<p>Wizard found multiple kinds of actionable content. Choose a route and analyze again.</p>

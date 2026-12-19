@@ -94,11 +94,40 @@ account. Disable image OCR in Admin and confirm the hit disappears and the
 original still downloads. Measure peak memory and elapsed time on a
 representative receipt or poster.
 
+### Optional Wizard vision analysis
+
+In **Admin → Wizard & OCR**, enable automatic Wizard analysis and set
+**Wizard image analysis** to **Vision LLM**. This is a household-wide setting
+for new Wizard photo submissions. Choose an installed vision model such as
+`gemma4:e2b` on the configured native Ollama node. If it differs from your
+existing Chat and task models, allow enough distinct models in **Chat settings**.
+Install Pillow in the Home Hub service environment as above; vision does not
+require Tesseract. Chat and document indexing must still be enabled. Native
+Ollama is required for vision; the OpenAI-compatible provider can still be used
+for text-only analysis.
+
+Open **Vision model options** for thinking, temperature, context length,
+generation limit, and keep-warm settings, and **Suggested prompts** to read
+the exact instructions for each route. Home Hub sends only resized,
+metadata-free copies (up to four photos, 1600 pixels on the longest side,
+16 megapixels per input). The vision model reads the photos; classification
+and drafting use its text without resending the images. Nothing is saved to
+Calendar, Recipes, or Flyers without review. Changing the setting does not
+opt older uploads into photo transmission. Switching back to **Local OCR**
+stops vision work that has not yet sent images; a request already sent to the
+model cannot be recalled. PDF extraction and Documents image indexing are
+unchanged.
+
+On the LXC, submit the same poster, recipe, and flyer in both modes. Check
+dates, units, and offer conditions against each original, including a grouped
+submission and a photo with no readable text. Compare the review's elapsed
+time and token totals, and measure peak RSS on the LXC and inference node.
+
 ### Optional poster event proposals
 
 In **Admin → Wizard & OCR**, check **Enable automatic Wizard analysis** and
 save. This needs document indexing and Chat with a model selected. For
-photos, also enable local image OCR. Admin changes take effect without
+indexed poster suggestions, also enable local image OCR. Admin changes take effect without
 restarting the service. Unsaved settings use the existing
 `HOMEHUB_POSTER_EVENTS` and `HOMEHUB_IMAGE_OCR` defaults; once saved, the
 Admin choices take precedence. Inference and document indexing deployment
@@ -106,7 +135,7 @@ switches still apply. Uploads saved for manual review while analysis was
 off can be rerun using **Analyze again** before they expire.
 
 On an indexed image you own, choose **Suggest calendar events** to send limited
-recognized text to the configured Chat model; Home Hub never sends the
+recognized text to the configured Chat model; this action never sends the
 image. Use a poster with a spelled-out English date and year (or an ISO
 date). Compare the proposed dates and times to the poster, then use
 **Review in Calendar** to edit or save. Drafts are private by default,

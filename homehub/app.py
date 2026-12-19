@@ -582,9 +582,9 @@ def ollama_task_settings(db, task):
     return {'think': think, 'keep_alive': options.pop('keep_alive', None), 'options': options}
 
 
-def ollama_option_updates(form):
+def ollama_option_updates(form, fields=CHAT_THINK_FIELDS):
     updates = []
-    for field in CHAT_THINK_FIELDS:
+    for field in fields:
         updates.append((f'chat_{field}', '1' if form.get(field) == '1' else '0'))
         task = field.removesuffix('_think')
         for option, (label, minimum, maximum, _) in OLLAMA_TASK_OPTIONS.items():
@@ -978,6 +978,9 @@ def initialize_database(db_path):
                 db.execute("ALTER TABLE temporary_intake ADD COLUMN analysis_metrics TEXT NOT NULL DEFAULT '{}'")
             if 'extraction_review' not in intake_columns:
                 db.execute("ALTER TABLE temporary_intake ADD COLUMN extraction_review TEXT NOT NULL DEFAULT '{}'")
+            if 'vision_allowed' not in intake_columns:
+                db.execute('ALTER TABLE temporary_intake ADD COLUMN vision_allowed INTEGER NOT NULL DEFAULT 0 '
+                           'CHECK(vision_allowed IN (0,1))')
             if version == 36 and not {'analysis_metrics', 'extraction_review'} <= intake_columns:
                 # The broken v36 upgrade let analysis run but not save its result.
                 # Give jobs stranded at the three-attempt cap one last run.
@@ -1556,6 +1559,21 @@ def create_app(test_config=None):
             return setting_text(db, 'chat_poster_model') or setting_text(db, 'chat_model')
         return ''
 
+    def wizard_image_method(db):
+        return setting_text(db, 'wizard_image_method', 'ocr')
+
+    def wizard_vision_settings(db):
+        if wizard_image_method(db) != 'vision' or not poster_enabled(db):
+            return None
+        provider = setting_text(db, 'chat_provider', 'local_ollama')
+        model = setting_text(db, 'chat_vision_model')
+        if provider not in ('local_ollama', 'remote_ollama') or not model:
+            return None
+        options = ollama_task_settings(db, 'vision')
+        options['options'] = intake_routing.VISION_DEFAULT_OPTIONS | options['options']
+        return {'model': model, 'provider': provider, 'endpoint': setting_text(db, 'chat_endpoint'),
+                'ollama_settings': options}
+
     def poster_source(db, owner_id, document_id):
         return db.execute('''
             SELECT d.id,d.filename,d.revision,d.ephemeral FROM vault_documents d JOIN users u ON u.id=d.owner_id
@@ -1619,13 +1637,13 @@ def create_app(test_config=None):
         started = time.monotonic()
         usage = []
 
-        def complete(source, route, schema):
+        def complete(messages, schema):
             usage.append((None, None))
 
             def record_tokens(input_tokens, output_tokens):
                 usage[-1] = (input_tokens, output_tokens)
 
-            return intake_completion(job, intake_routing.messages(source, route), schema, on_usage=record_tokens)
+            return intake_completion(job, messages, schema, on_usage=record_tokens)
 
         def still_available():
             with background_database(epoch) as db:
@@ -1639,7 +1657,7 @@ def create_app(test_config=None):
 
         with background_database(epoch) as db:
             row = db.execute("""
-                SELECT d.media_type,d.content,i.attempts,i.route_hint FROM temporary_intake i
+                SELECT d.media_type,d.content,i.attempts,i.route_hint,i.vision_allowed FROM temporary_intake i
                 JOIN vault_documents d ON d.id=i.document_id AND d.revision=i.revision
                 JOIN users u ON u.id=d.owner_id AND u.active=1 AND u.account_kind='person'
                 WHERE d.id=? AND d.owner_id=? AND d.revision=? AND d.ephemeral=1
@@ -1648,6 +1666,7 @@ def create_app(test_config=None):
             if not row or not poster_enabled(db):
                 return
             image_ocr = image_ocr_enabled(db)
+            vision = wizard_vision_settings(db) if row['vision_allowed'] else None
             extra = db.execute("""SELECT media_type,content FROM temporary_intake_photos
                                   WHERE document_id=? ORDER BY page""", (document_id,)).fetchall()
             db.execute('UPDATE temporary_intake SET attempts=attempts+1 WHERE document_id=?', (document_id,))
@@ -1657,7 +1676,25 @@ def create_app(test_config=None):
         try:
             if row['attempts'] < 3:
                 media_type = row['media_type']
-                if media_type == 'text/plain':
+                route = row['route_hint']
+                if row['vision_allowed']:
+                    if vision:
+                        state = 'read_failed'
+                        images = [intake_routing.vision_image(photo['content']) for photo in (row, *extra)]
+                        if not still_available():
+                            return
+                        with background_database(epoch) as db:
+                            current_vision = wizard_vision_settings(db)
+                        if vision == current_vision:
+                            job = {**job, **vision}
+                            state = 'failed'
+                            source = intake_routing.vision_text(complete(
+                                intake_routing.vision_messages(images, route), intake_routing.VISION_SCHEMA))
+                        else:
+                            source, state = '', 'vision_off'
+                    else:
+                        source, state = '', 'vision_off'
+                elif media_type == 'text/plain':
                     source = bytes(row['content']).decode('utf-8-sig')
                 elif media_type == 'application/pdf' or (
                         media_type.startswith('image/') and image_ocr):
@@ -1686,14 +1723,15 @@ def create_app(test_config=None):
                             'preview_limited': len(encoded) > preview_limit,
                         }
                     state = 'failed'
-                    route = row['route_hint']
                     if route == 'auto':
-                        response = complete(source, route, intake_routing.CLASSIFICATION_SCHEMA)
+                        response = complete(intake_routing.messages(source, route),
+                                            intake_routing.CLASSIFICATION_SCHEMA)
                         route = intake_routing.classification(response)
                         if not still_available():
                             return
                     if route in intake_routing.EXTRACTION_SCHEMAS:
-                        response = complete(source, route, intake_routing.EXTRACTION_SCHEMAS[route])
+                        response = complete(intake_routing.messages(source, route),
+                                            intake_routing.EXTRACTION_SCHEMAS[route])
                         kind, data = intake_routing.decode(
                             response, source, truncated=len(encoded) > poster_events.MAX_SOURCE_BYTES)
                         if kind == route == 'calendar' and isinstance(data, list):
@@ -1702,9 +1740,9 @@ def create_app(test_config=None):
                         elif kind == route and kind in ('recipe', 'flyer'):
                             proposals = [{'kind': kind, 'draft': data}]
                     state = 'ready' if proposals else 'mixed' if route == 'mixed' else 'no_draft'
-                else:
+                elif state != 'vision_off':
                     state = ('ocr_off' if media_type.startswith('image/') and not image_ocr
-                             else 'no_text')
+                             and not row['vision_allowed'] else 'no_text')
         except ChatProviderError:
             pass
         metrics = {'seconds': round(time.monotonic() - started, 2)}
@@ -2301,6 +2339,8 @@ def create_app(test_config=None):
             ]
         return dict(current_user=user, csrf_token=session['csrf_token'], limits=limits,
                     intake_unread=intake_unread, wizard_analysis=bool(user and wizard_model(get_db())),
+                    wizard_image_method=(wizard_image_method(get_db()) if user else 'ocr'),
+                    wizard_vision=bool(user and wizard_vision_settings(get_db())),
                     chat_nav_enabled=chat_nav_enabled, feature_tabs=feature_tabs,
                     feature_tab_order=feature_order,
                     feature_tab_labels=FEATURE_TAB_LABELS)
@@ -3200,7 +3240,12 @@ def create_app(test_config=None):
             chat_models.insert(0, chat_model)
         task_models = {task: setting_text(db, f'chat_{task}') for task in CHAT_TASK_MODELS}
         task_ollama = {task: ollama_task_settings(db, task)
-                       for task in ('default', 'rss', 'document', 'poster')}
+                       for task in ('default', 'rss', 'document', 'poster', 'vision')}
+        vision_model = setting_text(db, 'chat_vision_model')
+        vision_prompts = [(label, intake_routing.vision_messages([], route)[-1]['content'],
+                           intake_routing.messages('', route)[0]['content'])
+                          for route, label in (('auto', 'Auto'), ('calendar', 'Event'),
+                                               ('recipe', 'Recipe'), ('flyer', 'Flyer'))]
         return render_template('accounts.html', users=users, counts=counts,
                                ownership=ownership,
                                idle_hours=setting(db, 'session_idle_hours', limits.SESSION_IDLE_HOURS_DEFAULT),
@@ -3240,6 +3285,9 @@ def create_app(test_config=None):
                                document_indexing_enabled=app.config['DOCUMENT_INDEXING_ENABLED'],
                                poster_analysis_requested=poster_analysis_requested(db),
                                image_ocr_enabled=image_ocr_enabled(db),
+                               vision_model=vision_model, vision_prompts=vision_prompts,
+                               vision_system_prompt=intake_routing.VISION_PROMPT,
+                               vision_defaults=intake_routing.VISION_DEFAULT_OPTIONS,
                                chat_model=chat_model,
                                task_model_labels=CHAT_TASK_MODELS, task_models=task_models,
                                task_ollama=task_ollama, ollama_option_fields=OLLAMA_TASK_OPTIONS,
@@ -3343,6 +3391,10 @@ def create_app(test_config=None):
         if not 1 <= model_limit <= 4 or any(len(name) > 128 for name in task_models.values()):
             abort(HTTPStatus.BAD_REQUEST, description='Configure at most four distinct models.')
         selected_models = {name for name in (model, *task_models.values()) if name}
+        if wizard_image_method(db) == 'vision' and provider_kind != 'openai_compatible':
+            vision_model = setting_text(db, 'chat_vision_model')
+            if vision_model:
+                selected_models.add(vision_model)
         if len(selected_models) > model_limit:
             abort(HTTPStatus.BAD_REQUEST, description='The selected models exceed the distinct model limit.')
         if enabled:
@@ -3968,6 +4020,7 @@ def create_app(test_config=None):
         kind = proposals[0].get('kind', 'calendar') if proposals else 'calendar'
         analysis_metrics = json.loads(row['analysis_metrics'])
         extraction_review = json.loads(row['extraction_review'])
+        intake_available = bool(wizard_vision_settings(db) if row['vision_allowed'] else wizard_model(db))
         status = {'status': row['state'], 'result': {'proposals': proposals}}
         if kind in ('recipe', 'flyer'):
             stores = db.execute('SELECT id,name FROM flyer_stores WHERE owner_id=? ORDER BY name',
@@ -3976,7 +4029,7 @@ def create_app(test_config=None):
                 'intake_routed.html', poster=row, kind=kind, draft=proposals[0]['draft'],
                 stores=stores, token=f'{document_id}:{row["revision"]}:0',
                 saved=bool(json.loads(row['applied'])), photo_pages=photo_pages,
-                intake_available=bool(wizard_model(db)),
+                intake_available=intake_available,
                 analysis_metrics=analysis_metrics,
                 extraction_review=extraction_review,
             ))
@@ -3986,7 +4039,7 @@ def create_app(test_config=None):
                                                  intake=True, applied=json.loads(row['applied']),
                                                  analysis_metrics=analysis_metrics,
                                                  extraction_review=extraction_review,
-                                                 intake_available=bool(wizard_model(db)), photo_pages=photo_pages))
+                                                 intake_available=intake_available, photo_pages=photo_pages))
         response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -4006,7 +4059,8 @@ def create_app(test_config=None):
     def retry_intake(document_id):
         db = get_db()
         row = intake_review_row(db, document_id)
-        if not wizard_model(db) or row['state'] not in ('failed', 'read_failed') or row['attempts'] >= 3:
+        available = wizard_vision_settings(db) if row['vision_allowed'] else wizard_model(db)
+        if not available or row['state'] not in ('failed', 'read_failed') or row['attempts'] >= 3:
             abort(HTTPStatus.CONFLICT)
         with db:
             db.execute("""UPDATE temporary_intake SET state='queued',analysis_metrics='{}',extraction_review='{}'
@@ -4026,7 +4080,8 @@ def create_app(test_config=None):
         with db:
             db.execute('BEGIN IMMEDIATE')
             row = intake_review_row(db, document_id)
-            if not wizard_model(db) or row['state'] == 'queued' or json.loads(row['applied']) or row['attempts'] >= 3:
+            available = wizard_vision_settings(db) if row['vision_allowed'] else wizard_model(db)
+            if not available or row['state'] == 'queued' or json.loads(row['applied']) or row['attempts'] >= 3:
                 abort(HTTPStatus.CONFLICT)
             revision = secrets.token_urlsafe(18)
             db.execute('UPDATE vault_documents SET revision=? WHERE id=?', (revision, document_id))
@@ -4110,7 +4165,6 @@ def create_app(test_config=None):
         if pasted and (uploaded is not None or len(pasted.encode('utf-8')) > 16 * 1024 or '\x00' in pasted):
             abort(HTTPStatus.BAD_REQUEST, description='Paste up to 16 KiB of text, or upload one file.')
         db = get_db()
-        automatic = ephemeral and bool(wizard_model(db))
         wizard_source = ephemeral and bool(request.form.get('wizard'))
         try:
             if pasted:
@@ -4131,6 +4185,14 @@ def create_app(test_config=None):
                 raise document_vault.VaultError('Temporary intake is private and cannot be moved to Resources or Chat.')
             with db:
                 db.execute('BEGIN IMMEDIATE')
+                automatic = ephemeral and bool(wizard_model(db))
+                vision_allowed = False
+                if ephemeral and media_type.startswith('image/') and wizard_image_method(db) == 'vision':
+                    vision_allowed = bool(wizard_vision_settings(db))
+                    automatic = vision_allowed
+                    wizard_source = True
+                    if vision_allowed and request.form.get('vision_notice') != '1':
+                        return render_template('wizard_upload_retry.html', vision_notice_changed=True), HTTPStatus.CONFLICT
                 document_vault.ensure_quota(db, g.user['id'], total_size)
                 inserted = db.execute(
                     'INSERT INTO vault_documents(revision,owner_id,filename,visibility,media_type,'
@@ -4143,10 +4205,10 @@ def create_app(test_config=None):
                 if ephemeral:
                     db.execute("INSERT OR IGNORE INTO app_settings VALUES('ephemeral_vault_used','1')")
                 if automatic or wizard_source or photos:
-                    db.execute("""INSERT INTO temporary_intake(document_id,revision,expires_at,route_hint,state)
-                                 SELECT id,revision,datetime('now','+2 days'),?,?
+                    db.execute("""INSERT INTO temporary_intake(document_id,revision,expires_at,route_hint,state,vision_allowed)
+                                 SELECT id,revision,datetime('now','+2 days'),?,?,?
                                  FROM vault_documents WHERE id=?""",
-                               (hint, 'queued' if automatic else 'manual', inserted.lastrowid))
+                               (hint, 'queued' if automatic else 'manual', vision_allowed, inserted.lastrowid))
                     db.executemany('INSERT INTO temporary_intake_photos VALUES(?,?,?,?,?)',
                                    [(inserted.lastrowid, page, *photo) for page, photo in enumerate(photos, 2)])
                 if index:
@@ -4401,6 +4463,34 @@ def create_app(test_config=None):
         choices = [(key, '1' if request.form.get(key) == '1' else '0')
                    for key in ('poster_events_enabled', 'image_ocr_enabled')]
         db = get_db()
+        previous_method = wizard_image_method(db)
+        method = request.form.get('wizard_image_method', previous_method)
+        if method not in ('ocr', 'vision'):
+            abort(HTTPStatus.BAD_REQUEST, description='Choose local OCR or vision LLM analysis.')
+        if 'wizard_image_method' in request.form:
+            choices.append(('wizard_image_method', method))
+        if method == 'vision' and 'wizard_image_method' in request.form:
+            model = request.form.get('vision_model', '').strip()
+            if not model or len(model) > 128:
+                abort(HTTPStatus.BAD_REQUEST, description='Choose an installed vision model.')
+            choices.extend(ollama_option_updates(request.form, ('vision_think',)))
+            if previous_method != 'vision' or model != setting_text(db, 'chat_vision_model'):
+                kind = setting_text(db, 'chat_provider', 'local_ollama')
+                endpoint = setting_text(db, 'chat_endpoint')
+                if kind not in ('local_ollama', 'remote_ollama'):
+                    abort(HTTPStatus.BAD_REQUEST, description='Vision analysis requires a native Ollama Chat API.')
+                selected = {setting_text(db, key) for key in
+                            ('chat_model', *(f'chat_{task}' for task in CHAT_TASK_MODELS))}
+                selected.discard('')
+                if len(selected | {model}) > setting(db, 'chat_model_limit', CHAT_MODEL_LIMIT_DEFAULT):
+                    abort(HTTPStatus.BAD_REQUEST, description='The selected models exceed the distinct model limit in Chat settings.')
+                try:
+                    installed = chat_models_for(kind, endpoint)
+                except ChatProviderError as exc:
+                    abort(HTTPStatus.BAD_REQUEST, description=str(exc))
+                if model not in installed:
+                    abort(HTTPStatus.BAD_REQUEST, description='Choose an installed vision model.')
+                choices.append(('chat_vision_model', model))
         with db:
             db.executemany(
                 'INSERT INTO app_settings(key,value) VALUES(?,?) '
