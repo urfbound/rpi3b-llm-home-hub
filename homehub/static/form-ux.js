@@ -117,6 +117,16 @@ if (typeof document !== 'undefined') (() => {
   }
   document.querySelectorAll('[data-unsaved-form]').forEach(guardUnsavedForm);
   document.querySelectorAll('[data-recipe-editor]').forEach(setupRecipeRows);
+  for (const method of document.querySelectorAll('[data-wizard-image-method]')) {
+    const options = method.form.querySelector('[data-wizard-vision-options]');
+    const updateOptions = () => {
+      const useVision = method.value === 'vision';
+      options.hidden = !useVision;
+      options.disabled = !useVision;
+    };
+    method.addEventListener('change', updateOptions);
+    updateOptions();
+  }
 
   const status = document.querySelector('[data-list-update-status]');
   if (status && typeof fetch === 'function') {

@@ -814,6 +814,15 @@ with the Chat suite:
   the retry limit run one more time. Verify the recovery after LXC deployment.
   Review distinguishes uploads not analyzed, unreadable sources, extraction
   failures, and model replies that produced no supported suggestions.
+  **Image analysis choice:** Admin → Wizard & OCR now sets the method
+  household-wide. Local OCR remains the default and sends only recognized text
+  for drafting. Vision LLM uses a separately selected native Ollama model and
+  generation options to read resized, metadata-free photos without Tesseract.
+  Admins can review the actual prompts by route. The Wizard upload notice
+  distinguishes photo transfer from text-only analysis; v38 keeps existing
+  uploads on their text-only path. Private review and explicit saves are
+  unchanged. Live `gemma4:e2b` quality, latency, and RSS comparison on the LXC
+  and inference node are pending.
   **Target flow:** Saving a temporary source should
   immediately queue analysis and show its status; it should not require the
   user to enable indexing, run a worker manually, or choose a proposal tool.
@@ -823,7 +832,8 @@ with the Chat suite:
   worker for a tool-free, structured classification and draft. Keep waiting
   intake below interactive Chat and bound queue size, retry count, and source
   lifetime. Show a retry or manual-entry path if a capability is disabled or
-  a source cannot be read. Do not opt users into sending raw images.
+  a source cannot be read. Do not send photos without the admin opting in to
+  vision and showing the photo-transfer notice at submission.
   - Start with calendar events: reuse the evidence checks and prefilled
     editor. Then add recipes using the normal recipe draft and validators,
     and flyers using the existing import review. Ask the owner to choose a

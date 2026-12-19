@@ -271,15 +271,58 @@
   <form method="post" action="{{ url_for('update_wizard_settings') }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <label class="system-status-check"><input type="checkbox" name="poster_events_enabled" value="1"{% if poster_analysis_requested %} checked{% endif %}> Enable automatic Wizard analysis</label>
-    <p class="muted">Wizard sends a short excerpt of extracted text to the configured Chat model. It never sends the original image. This also enables event suggestions on indexed posters.</p>
+    <p class="muted">Wizard prepares private drafts for review. This also enables text-only event suggestions on indexed posters.</p>
     <label class="system-status-check"><input type="checkbox" name="image_ocr_enabled" value="1"{% if image_ocr_enabled %} checked{% endif %}> Enable local image OCR</label>
-    <p class="muted">Reads text from Wizard photos and images opted into document indexing. Requires Pillow and Tesseract with English language data on the Home Hub server.</p>
+    <p class="muted">Required for local OCR in Wizard and image indexing in Documents. Requires Pillow and Tesseract with English language data on Home Hub.</p>
+    <label>Wizard image analysis<select name="wizard_image_method" data-wizard-image-method>
+      <option value="ocr"{% if wizard_image_method == 'ocr' %} selected{% endif %}>Local OCR</option>
+      <option value="vision"{% if wizard_image_method == 'vision' %} selected{% endif %}>Vision LLM</option>
+    </select></label>
+    <p class="muted">Applies to new Wizard photos for everyone. Local OCR sends only recognized text for drafting. Vision LLM sends resized photos to the configured Ollama node instead. PDF, pasted text, and Documents indexing are unchanged.</p>
+    <fieldset data-wizard-vision-options>
+      <legend>Vision LLM settings</legend>
+      <label>Vision model<select name="vision_model">
+        <option value="">Choose a vision-capable model</option>
+        {% if vision_model and vision_model not in chat_models %}
+        <option value="{{ vision_model }}" selected>{{ vision_model }} (not currently listed)</option>
+        {% endif %}
+        {% for model_name in chat_models %}
+        <option value="{{ model_name }}"{% if model_name == vision_model %} selected{% endif %}>{{ model_name }}</option>
+        {% endfor %}
+      </select></label>
+      <p class="muted">Choose an installed model that can read images, such as gemma4:e2b. Vision requires a native Ollama Chat API and Pillow, but not Tesseract.</p>
+      <details>
+        <summary>Vision model options</summary>
+        {% set config = task_ollama.vision %}
+        <label class="radio-line"><input type="checkbox" name="vision_think" value="1"{% if config.think %} checked{% endif %}> Thinking</label>
+        {% for option, (caption, minimum, maximum, step) in ollama_option_fields.items() %}
+        {% set value = config.keep_alive if option == 'keep_alive' else config.options.get(option) %}
+        <label>{{ caption }}<input type="number" name="vision_{{ option }}"
+          min="{{ minimum }}" max="{{ maximum }}" step="{{ step }}"
+          value="{{ value if value is not none else '' }}" placeholder="{{ vision_defaults.get(option, 'Default') }}"></label>
+        {% endfor %}
+      </details>
+      <details>
+        <summary>Suggested prompts (read-only)</summary>
+        <p>These are the prompts Wizard uses. The first request reads the photos; follow-up requests receive only the text the vision model read.</p>
+        <label>Photo reading instructions<textarea rows="5" readonly>{{ vision_system_prompt }}</textarea></label>
+        {% for label, photo_prompt, text_prompt in vision_prompts %}
+        <details>
+          <summary>{{ label }}</summary>
+          <label>Photo request<textarea rows="3" readonly>{{ photo_prompt }}</textarea></label>
+          <label>{{ 'Classification instructions' if label == 'Auto' else 'Draft instructions' }}<textarea rows="5" readonly>{{ text_prompt }}</textarea></label>
+        </details>
+        {% endfor %}
+      </details>
+    </fieldset>
     {% if not document_indexing_enabled %}
     <p>Wizard analysis and image OCR are unavailable because document indexing is disabled on this installation.</p>
     {% elif not inference_enabled %}
     <p>Wizard analysis is unavailable because inference is disabled on this installation. Local image OCR can still run.</p>
     {% elif not chat_enabled or not (task_models.poster_model or chat_model) %}
     <p>Wizard analysis requires an enabled <a href="#chat-settings-section">Chat configuration</a> with a model selected.</p>
+    {% elif wizard_image_method == 'vision' and chat_provider == 'openai_compatible' %}
+    <p>Vision analysis is paused. Configure a native Ollama Chat API or switch to local OCR.</p>
     {% endif %}
     <button class="primary">Save Wizard settings</button>
   </form>

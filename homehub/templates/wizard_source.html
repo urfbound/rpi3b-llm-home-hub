@@ -3,7 +3,8 @@
 {% endif %}
 {% if extraction_review %}
 <details class="wizard-extracted-text">
-  <summary>Text extracted from the document</summary>
+  <summary>{{ 'Text read by the vision model' if poster.vision_allowed else 'Text extracted from the document' }}</summary>
+  {% if poster.vision_allowed %}<p class="muted">The model can misread or omit details. Check the original photo before saving a draft.</p>{% endif %}
   <p class="muted">Excerpt used for model analysis</p>
   <pre tabindex="0" aria-label="Model excerpt"><code>{{ extraction_review.model_text }}</code></pre>
   {% if extraction_review.remaining_text %}

@@ -24,7 +24,7 @@
   <ul>
     {% for intake in intake_rows %}
     <li><a href="{{ url_for('review_intake', document_id=intake.id) }}">{{ intake.filename }}</a>
-      · {{ {'queued': 'Awaiting analysis', 'ready': 'Ready to review', 'manual': 'Needs manual review', 'failed': 'Analysis failed', 'read_failed': 'Text extraction failed', 'ocr_off': 'Image text recognition off', 'no_text': 'No readable text', 'no_draft': 'No supported suggestions', 'mixed': 'Choose a route'}[intake.state] }}
+      · {{ {'queued': 'Awaiting analysis', 'ready': 'Ready to review', 'manual': 'Needs manual review', 'failed': 'Analysis failed', 'read_failed': 'Text extraction failed', 'ocr_off': 'Image text recognition off', 'vision_off': 'Vision analysis off', 'no_text': 'No readable text', 'no_draft': 'No supported suggestions', 'mixed': 'Choose a route'}[intake.state] }}
       {% if intake.state != 'queued' and not intake.seen %}<strong>New</strong>{% endif %}
     </li>
     {% else %}<li>No submissions to review.</li>{% endfor %}
