@@ -10,6 +10,9 @@
     {{ form_error_notice(form_error) }}
     <label>Name<input name="title" maxlength="{{ limits.RECIPE_TITLE_MAXIMUM }}" value="{{ recipe['title'] }}"{{ field_error(form_error, 'title') }} required></label>
     <label>Description<input name="description" maxlength="{{ limits.RECIPE_DESCRIPTION_MAXIMUM }}" value="{{ recipe['description'] }}"{{ field_error(form_error, 'description') }}></label>
+    {% set selected_category = recipe['category'] %}
+    {% set selected_tags = recipe.tags|default(recipe_tags|default('')) %}
+    {% include 'recipe_classification_fields.html' %}
     <label>Default servings<input name="default_servings" type="number" min="{{ limits.RECIPE_SERVING_MINIMUM }}" max="{{ limits.RECIPE_SERVING_MAXIMUM }}" value="{{ recipe['default_servings'] }}"{{ field_error(form_error, 'default_servings') }} required></label>
     <label>Sharing<select name="visibility"{{ field_error(form_error, 'visibility') }}><option value="shared" {% if recipe['visibility'] == 'shared' %}selected{% endif %}>Shared with household</option><option value="private" {% if recipe['visibility'] == 'private' %}selected{% endif %}>Private</option></select></label>
     {{ people_choices('allowed_user_ids', 'Share a private recipe with', sharing_users, access_ids,

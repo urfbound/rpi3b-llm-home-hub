@@ -29,6 +29,7 @@ MAX_RECIPE_DRAFTS = 5
 MAX_RECIPE_SOURCE_BYTES = 7200
 RECIPE_SCHEMA = object_schema({
     'title': STRING,
+    'category': {'enum': ['', *limits.RECIPE_CATEGORIES]},
     'ingredients': {'type': 'array', 'items': object_schema(dict.fromkeys(INGREDIENT_FIELDS, STRING)),
                     'maxItems': limits.RECIPE_INGREDIENTS_MAXIMUM},
     'steps': {'type': 'array', 'items': STRING, 'maxItems': limits.RECIPE_STEPS_MAXIMUM},
@@ -172,6 +173,13 @@ VISION_PROMPT_MAXIMUM = 4096
 
 def messages(source, route, *, vision_prompts=None):
     instructions = TEXT_INSTRUCTIONS[route] if vision_prompts is None else vision_prompts[f'text_{route}']
+    if route == 'recipe':
+        categories = ', '.join(limits.RECIPE_CATEGORIES)
+        instructions += (
+            f' For each recipe, include a category field. Suggest one of {categories} based on the '
+            'dish, or use an empty string if unclear. Only the category may be inferred; '
+            'keep the title, ingredients and method grounded in the source.'
+        )
     return [{'role': 'system', 'content': f'{TEXT_INPUT_RULE} {instructions}'},
             {'role': 'user', 'content': json.dumps({'poster_text': source}, ensure_ascii=False)}]
 
@@ -323,7 +331,7 @@ def draft_text(value):
 def recipe_draft(recipe, source, issues):
     if recipe == {'title': '', 'ingredients': [], 'steps': []}:
         return None
-    if not isinstance(recipe, dict) or not recipe or recipe.keys() - {'title', 'ingredients', 'steps'}:
+    if not isinstance(recipe, dict) or not recipe or recipe.keys() - {'title', 'ingredients', 'steps', 'category'}:
         issues.append('Recipe: Expected a title, ingredients and method steps.')
         return None
     source = '\n'.join(normalized(line) for line in source.splitlines())
@@ -378,7 +386,11 @@ def recipe_draft(recipe, source, issues):
 
     if not title_supported and len(steps) == len(review['steps']) and len(ingredients) == len(review['ingredients']):
         return None
-    return {'title': title, 'steps': steps, 'ingredients': ingredients, 'review': review}
+    draft = {'title': title, 'steps': steps, 'ingredients': ingredients, 'review': review}
+    category = recipe.get('category')
+    if category in limits.RECIPE_CATEGORIES:
+        draft['category'] = category
+    return draft
 
 
 def recipe_drafts(recipes, source, issues):

@@ -55,7 +55,7 @@ def add_recipe(app, owner_id):
 
 def replacement_fields(client, **overrides):
     data = {
-        'title': 'New soup', 'description': 'A brighter soup', 'default_servings': '6',
+        'title': 'New soup', 'description': 'A brighter soup', 'default_servings': '6', 'category': 'Lunch',
         'ingredient_quantity': ['2'], 'ingredient_unit': ['cups'],
         'ingredient_name': ['lentils'], 'ingredient_note': ['rinsed'],
         'step': ['Simmer gently.'], '_csrf': token(client),

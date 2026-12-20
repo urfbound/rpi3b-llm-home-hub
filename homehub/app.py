@@ -319,6 +319,12 @@ CREATE TABLE IF NOT EXISTS recipe_access (
  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(recipe_id,user_id)
 );
+CREATE TABLE IF NOT EXISTS recipe_tags (
+ recipe_id INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+ tag_key TEXT NOT NULL,
+ name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND {limits.RECIPE_TAG_NAME_MAXIMUM}),
+ PRIMARY KEY(recipe_id,tag_key)
+);
 CREATE TABLE IF NOT EXISTS recipe_notes (
  id INTEGER PRIMARY KEY, recipe_id INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -833,7 +839,7 @@ def visible_list(db, user, list_id):
         abort(HTTPStatus.NOT_FOUND)
     return row
 
-def visible_recipe_query(user, scope='all'):
+def visible_recipe_query(user, scope='all', *, category='', tag=''):
     visible = '''
         SELECT r.* FROM recipes r
         WHERE (? OR r.visibility='shared' OR r.created_by=? OR EXISTS (
@@ -842,11 +848,21 @@ def visible_recipe_query(user, scope='all'):
                        OR (?='mine' AND r.created_by=?))
     '''
     user_id = user['id']
-    return visible, (user['role'] == 'admin', user_id, user_id, scope, scope, scope, user_id)
+    params = (user['role'] == 'admin', user_id, user_id, scope, scope, scope, user_id)
+    if category == 'uncategorized':
+        visible += ' AND r.category IS NULL'
+    elif category:
+        visible += ' AND r.category=?'
+        params += (category,)
+    if tag:
+        visible += (' AND EXISTS (SELECT 1 FROM recipe_tags t '
+                    'WHERE t.recipe_id=r.id AND t.tag_key=?)')
+        params += (tag.casefold(),)
+    return visible, params
 
 
-def visible_recipes(db, user, *, query='', scope='all'):
-    visible, params = visible_recipe_query(user, scope)
+def visible_recipes(db, user, *, query='', scope='all', category='', tag=''):
+    visible, params = visible_recipe_query(user, scope, category=category, tag=tag)
     terms = tuple(dict.fromkeys(re.findall(r'[^\W_]+', query.lower())))
     if not terms:
         return db.execute(visible + ' ORDER BY r.id DESC', params).fetchall()
@@ -864,6 +880,21 @@ def visible_recipes(db, user, *, query='', scope='all'):
         GROUP BY r.id
         ORDER BY matched_terms DESC, (r.created_by=?) DESC, r.id DESC
     ''', (*params, *terms, user['id'])).fetchall()
+
+
+def visible_recipe_tags(db, user, scope, category):
+    visible, params = visible_recipe_query(user, scope, category=category)
+    return db.execute(f'''
+        SELECT t.tag_key, MIN(t.name) AS name
+        FROM ({visible}) r JOIN recipe_tags t ON t.recipe_id=r.id
+        GROUP BY t.tag_key ORDER BY t.tag_key
+    ''', params).fetchall()
+
+
+def recipe_tag_names(db, recipe_id):
+    return [row['name'] for row in db.execute(
+        'SELECT name FROM recipe_tags WHERE recipe_id=? ORDER BY tag_key', (recipe_id,)
+    )]
 
 
 def meal_recipe_matches(db, user, ingredients):
@@ -980,6 +1011,7 @@ def initialize_database(db_path):
                 ('description', "TEXT NOT NULL DEFAULT ''"),
                 ('default_servings', 'INTEGER NOT NULL DEFAULT 4'),
                 ('visibility', "TEXT NOT NULL DEFAULT 'shared'"),
+                ('category', f'TEXT CHECK(category IN {limits.RECIPE_CATEGORIES!r})'),
             ):
                 if column not in recipe_columns:
                     db.execute(f'ALTER TABLE recipes ADD COLUMN {column} {definition}')
@@ -1462,6 +1494,24 @@ def recipe_form_values(form):
         raise FormError('title', f'Enter a name of up to {limits.RECIPE_TITLE_MAXIMUM} characters.')
     if len(description) > limits.RECIPE_DESCRIPTION_MAXIMUM:
         raise FormError('description', f'Use up to {limits.RECIPE_DESCRIPTION_MAXIMUM} characters for the description.')
+    categories = form.getlist('category')
+    if len(categories) != 1 or categories[0] not in limits.RECIPE_CATEGORIES:
+        raise FormError('category', 'Choose a recipe category.')
+    category = categories[0]
+    raw_tags = form.get('tags', '')
+    tags = {}
+    tag_error = (f'Enter up to {limits.RECIPE_TAGS_MAXIMUM} comma-separated tags, '
+                 f'with up to {limits.RECIPE_TAG_NAME_MAXIMUM} characters each.')
+    if len(raw_tags) > limits.RECIPE_TAG_INPUT_MAXIMUM:
+        raise FormError('tags', tag_error)
+    for part in raw_tags.split(','):
+        name = ' '.join(part.split())
+        if len(name) > limits.RECIPE_TAG_NAME_MAXIMUM or (name and not name.isprintable()):
+            raise FormError('tags', tag_error)
+        if name:
+            tags.setdefault(name.casefold(), name)
+    if len(tags) > limits.RECIPE_TAGS_MAXIMUM:
+        raise FormError('tags', tag_error)
     servings = form.get('default_servings', type=int)
     if servings is None or not limits.RECIPE_SERVING_MINIMUM <= servings <= limits.RECIPE_SERVING_MAXIMUM:
         raise FormError('default_servings', f'Choose a serving count from {limits.RECIPE_SERVING_MINIMUM} to {limits.RECIPE_SERVING_MAXIMUM}.')
@@ -1487,7 +1537,7 @@ def recipe_form_values(form):
     clean_steps = [step.strip() for step in steps]
     if any(not step or len(step) > limits.RECIPE_STEP_TEXT_MAXIMUM for step in clean_steps):
         raise FormError('steps', f'Enter text for each method step (up to {limits.RECIPE_STEP_TEXT_MAXIMUM} characters).')
-    return title, description, servings, ingredients, clean_steps
+    return title, description, servings, category, tags, ingredients, clean_steps
 
 
 def recipe_draft_values(form, error, recipe_id=None):
@@ -1550,9 +1600,15 @@ def apply_recipe_sharing(db, recipe_id, visibility, allowed_ids, losing_note_use
                    [(recipe_id, row['user_id']) for row in losing_note_users])
 
 def save_recipe_content(db, recipe_id, values):
-    title, description, servings, ingredients, steps = values
-    db.execute('UPDATE recipes SET title=?,description=?,default_servings=?,ingredients=?,instructions=? '
-               'WHERE id=?', (title, description, servings, '', '', recipe_id))
+    title, description, servings, category, tags, ingredients, steps = values
+    db.execute('UPDATE recipes SET title=?,description=?,default_servings=?,category=?,'
+               "ingredients='',instructions='' WHERE id=?",
+               (title, description, servings, category, recipe_id))
+    db.execute('DELETE FROM recipe_tags WHERE recipe_id=?', (recipe_id,))
+    db.executemany(
+        'INSERT INTO recipe_tags(recipe_id,tag_key,name) VALUES(?,?,?)',
+        [(recipe_id, key, name) for key, name in tags.items()]
+    )
     db.execute('DELETE FROM recipe_ingredients WHERE recipe_id=?', (recipe_id,))
     db.execute('DELETE FROM recipe_steps WHERE recipe_id=?', (recipe_id,))
     db.executemany(
@@ -2703,12 +2759,39 @@ def create_app(test_config=None):
         db = get_db()
         page_mode = {'/lists': 'lists', '/calendar': 'calendar',
                      '/recipes': 'recipes'}.get(request.path, 'home')
-        recipe_query, recipe_scope = '', 'all'
+        recipe_library = {}
         if page_mode == 'recipes':
             recipe_query = request.args.get('q', '').strip()
             recipe_scope = request.args.get('scope', 'all')
             if len(recipe_query) > 80 or recipe_scope not in ('all', 'shared', 'mine'):
                 abort(HTTPStatus.BAD_REQUEST, description='Choose a recipe filter and use up to 80 characters.')
+            category = request.args.get('category', '')
+            tag = ' '.join(request.args.get('tag', '').split())
+            if (category not in ('', 'uncategorized', *limits.RECIPE_CATEGORIES)
+                    or len(tag) > limits.RECIPE_TAG_NAME_MAXIMUM):
+                abort(HTTPStatus.BAD_REQUEST, description='Choose a valid recipe category or tag.')
+            recipes = visible_recipes(
+                db, g.user, query=recipe_query, scope=recipe_scope, category=category, tag=tag,
+            )
+            legacy, params = visible_recipe_query(g.user, recipe_scope, category='uncategorized')
+            preview_id = request.args.get('preview', type=int)
+            preview = next((recipe for recipe in recipes if recipe['id'] == preview_id), None)
+            preview_tags = recipe_tag_names(db, preview_id) if preview else []
+            preview_ingredients = []
+            if preview:
+                preview_ingredients = [row['name'] for row in db.execute(
+                    'SELECT name FROM recipe_ingredients WHERE recipe_id=? ORDER BY position LIMIT 6',
+                    (preview_id,),
+                )]
+                if not preview_ingredients:
+                    preview_ingredients = [line for line in preview['ingredients'].splitlines() if line.strip()][:6]
+            recipe_library = dict(
+                recipes=recipes, recipe_query=recipe_query, recipe_scope=recipe_scope,
+                recipe_category=category, recipe_tag=tag,
+                recipe_tags=visible_recipe_tags(db, g.user, recipe_scope, category),
+                has_uncategorized=db.execute(legacy + ' LIMIT 1', params).fetchone() is not None,
+                recipe_preview=preview, preview_tags=preview_tags, preview_ingredients=preview_ingredients,
+            )
         today = household_today()
         try:
             calendar_month = int(request.args.get('month', today.month))
@@ -2931,9 +3014,7 @@ def create_app(test_config=None):
         agenda_date = (selected_date or today).isoformat()
         return render_template('index.html',
           **(recipe_draft or {}),
-          recipes=visible_recipes(db, g.user, query=recipe_query, scope=recipe_scope)
-          if page_mode == 'recipes' else [],
-          recipe_query=recipe_query, recipe_scope=recipe_scope,
+          **recipe_library,
           events=[event for event in calendar_events if event['event_date'] != extra_date],
           calendar_weeks=calendar_weeks,
           agenda_date=agenda_date, day_events=events_by_date.get(agenda_date, []),
@@ -5858,7 +5939,7 @@ def create_app(test_config=None):
             visibility, allowed_ids = recipe_sharing_values(db, request.form, g.user['id'])
         except FormError as error:
             return rejected_recipe(error)
-        title, description, servings, _, _ = values
+        title, description, servings, category, _, _, _ = values
         with db:
             db.execute('BEGIN IMMEDIATE')
             intake_state = validate_intake_draft(db, intake_token, 'recipe') if intake_token is not None else None
@@ -5868,8 +5949,8 @@ def create_app(test_config=None):
                 return rejected_recipe(FormError(None, f'Your recipe book is full ({limits.RECIPE_MAXIMUM} recipes).'),
                                        HTTPStatus.CONFLICT)
             cursor = db.execute(
-                'INSERT INTO recipes(title,description,default_servings,created_by,visibility) '
-                'VALUES(?,?,?,?,?)', (title, description, servings, g.user['id'], visibility)
+                'INSERT INTO recipes(title,description,default_servings,created_by,visibility,category) '
+                'VALUES(?,?,?,?,?,?)', (title, description, servings, g.user['id'], visibility, category)
             )
             recipe_id = cursor.lastrowid
             save_recipe_content(db, recipe_id, values)
@@ -5923,6 +6004,7 @@ def create_app(test_config=None):
         ).fetchall()
         shopping_lists = visible_lists(db, g.user, 'shopping')
         return render_template('recipe.html', recipe=recipe, ingredients=ingredients,
+                               recipe_tags=recipe_tag_names(db, recipe_id),
                                selected_servings=selected_servings,
                                shopping_lists=shopping_lists,
                                has_unscaled_quantities=has_unscaled_quantities,
@@ -6012,6 +6094,7 @@ def create_app(test_config=None):
             'SELECT user_id FROM recipe_access WHERE recipe_id=?', (recipe_id,)
         ).fetchall()}
         return render_template('edit_recipe.html', recipe=recipe,
+                               recipe_tags=', '.join(recipe_tag_names(db, recipe_id)),
                                ingredients=ingredients or [{'quantity': '', 'unit': '', 'name': '', 'note': ''}],
                                steps=steps or [{'text': ''}], access_ids=access_ids,
                                sharing_users=sharing_users)

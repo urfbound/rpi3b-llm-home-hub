@@ -499,7 +499,7 @@ def test_queued_camera_intake_recovers_after_restart_without_sending_the_image(
 def test_intake_routes_recipe_and_requires_a_single_explicit_save(app, visibility):
     app.config['POSTER_EVENTS_ENABLED'] = True
     app.config['CHAT_COMPLETION'] = lambda *_: json.dumps({
-        'kind': 'recipe', 'recipe': {'title': 'Toast', 'ingredients': [
+        'kind': 'recipe', 'recipe': {'title': 'Toast', 'category': 'Breakfast', 'ingredients': [
             {'quantity': '1', 'unit': 'slice', 'name': 'bread', 'note': ''}],
                                      'steps': ['Toast the bread.']},
     })
@@ -511,6 +511,8 @@ def test_intake_routes_recipe_and_requires_a_single_explicit_save(app, visibilit
     assert app.extensions['homehub_chat_queue'].wait_idle(5)
     review = alice.get(response.location)
     assert b'Review recipe' in review.data
+    assert b'Confirm or change the suggested category' in review.data
+    assert b'<option value="Breakfast" selected>' in review.data
     assert b'<select name="visibility">' in review.data
     assert b'<option value="private" selected' in review.data
     draft = re.search(rb'name="intake_draft" value="([^"]+)"', review.data)[1].decode()
@@ -521,7 +523,10 @@ def test_intake_routes_recipe_and_requires_a_single_explicit_save(app, visibilit
         form['visibility'] = visibility
     with sqlite3.connect(app.config['DATABASE']) as db:
         assert db.execute('SELECT COUNT(*) FROM recipes').fetchone() == (0,)
+    assert alice.post('/recipes', data=form).status_code == HTTPStatus.BAD_REQUEST
+    form.update(category='Lunch', tags='Quick, On toast')
     assert alice.post('/recipes', data=form).status_code == HTTPStatus.FOUND
+    assert b'>Toast</a>' in alice.get('/recipes?category=Lunch&tag=on+toast').data
     assert alice.post('/recipes', data=form).status_code == HTTPStatus.NOT_FOUND
     assert alice.get(response.location).status_code == HTTPStatus.NOT_FOUND
     bob = sign_in(app, 'bob', 'bob chat password')
@@ -581,6 +586,7 @@ def test_wizard_reviews_multiple_photographed_recipes_independently(app, monkeyp
     assert bob.post(drop_url, data={'_csrf': csrf(bob), 'intake_draft': tokens[1].decode()}).status_code == 404
     assert alice.post(drop_url, data={'intake_draft': tokens[1].decode()}).status_code == 400
     form = {'_csrf': csrf(alice), 'intake_draft': tokens[1].decode(), 'title': 'Tea', 'default_servings': '1',
+            'category': 'Drinks',
             'ingredient_quantity': '1', 'ingredient_unit': 'bag', 'ingredient_name': 'tea',
             'ingredient_note': '', 'step': 'Pour boiling water.', 'visibility': 'private'}
     invalid = alice.post('/recipes', data={**form, 'default_servings': '', 'title': 'Evening tea'})
@@ -801,7 +807,7 @@ def test_wizard_keeps_partial_recipe_editable_and_private_until_explicit_save(ap
     assert b'value="3"' in review.data and b'Bake until set.</textarea>' in review.data
     assert b'Model output and thinking' not in review.data
     token = re.search(rb'name="intake_draft" value="([^"]+)"', review.data)[1].decode()
-    form = {'intake_draft': token, 'title': 'Pudding', 'default_servings': '4',
+    form = {'intake_draft': token, 'title': 'Pudding', 'default_servings': '4', 'category': 'Dessert',
             'ingredient_quantity': ['1', '2', ''], 'ingredient_unit': ['cup', 'oz', ''],
             'ingredient_name': ['milk', 'sugar', 'salt'], 'ingredient_note': ['', '', 'to taste'],
             'step': ['Mix well.', 'Chill until set.'], 'visibility': 'private'}

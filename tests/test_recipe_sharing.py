@@ -64,7 +64,7 @@ def recipe_edit_payload(client, **overrides):
         '_csrf': csrf(client), 'title': 'House soup', 'description': 'Warm and easy',
         'default_servings': '4', 'ingredient_quantity': [''], 'ingredient_unit': [''],
         'ingredient_name': ['Beans'], 'ingredient_note': [''], 'step': ['Simmer.'],
-        'visibility': 'private',
+        'visibility': 'private', 'category': 'Dinner',
     }
     payload.update(overrides)
     return payload
@@ -90,6 +90,25 @@ def test_private_recipe_is_visible_only_to_owner_allowlist_and_admin(app):
     }).status_code == HTTPStatus.NOT_FOUND
     assert house.get(f'/recipes/{recipe_id}').status_code == HTTPStatus.NOT_FOUND
     assert admin.get(f'/recipes/{recipe_id}').status_code == HTTPStatus.OK
+
+
+def test_recipe_tag_cloud_and_preview_follow_recipe_access(app):
+    bob = sign_in(app, 'bob')
+    carol = sign_in(app, 'carol')
+    assert bob.post('/recipes', data=recipe_edit_payload(
+        bob, tags='Secret family tag', allowed_user_ids='3',
+    )).status_code == HTTPStatus.FOUND
+    assert b'Secret family tag' in carol.get('/recipes').data
+    assert b'Open recipe' in carol.get('/recipes?preview=1').data
+    assert bob.post('/recipes/1/edit', data=recipe_edit_payload(
+        bob, category='Lunch', tags='New secret', allowed_user_ids=[],
+    )).status_code == HTTPStatus.FOUND
+    assert b'>House soup</a>' in bob.get('/recipes?category=Lunch&tag=new+secret').data
+    assert b'Secret family tag' not in bob.get('/recipes').data
+    page = carol.get('/recipes?preview=1').data
+    assert b'House soup' not in page
+    assert b'New secret' not in page
+    assert b'id="recipe-preview"' not in page
 
 
 def test_recipe_search_ranks_ingredient_matches_and_prefers_own_recipes(app):
@@ -130,7 +149,7 @@ def test_recipe_search_uses_live_visibility_and_excludes_personal_notes(app):
 def test_recipe_creation_can_be_private_with_an_allowlist(app):
     alex = sign_in(app, 'alex')
     response = alex.post('/recipes', data={
-        'title': 'Private pie', 'description': '', 'default_servings': '4',
+        'title': 'Private pie', 'description': '', 'default_servings': '4', 'category': 'Dessert',
         'ingredient_quantity': ['1'], 'ingredient_unit': ['cup'],
         'ingredient_name': ['berries'], 'ingredient_note': [''], 'step': ['Bake.'],
         'visibility': 'private', 'allowed_user_ids': ['2'], '_csrf': csrf(alex),

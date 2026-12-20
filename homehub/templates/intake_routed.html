@@ -22,7 +22,7 @@
   {% if saved %}
   <p>This draft was saved.</p>
   {% elif kind == 'recipe' %}
-  <p>{{ 'Save or drop each recipe separately.' if multiple else 'Check the recipe against the source.' }} Enter the serving count before saving.</p>
+  <p>{{ 'Save or drop each recipe separately.' if multiple else 'Check the recipe against the source.' }} Review the category and enter the serving count before saving.</p>
   {% for candidate_index, draft in recipes %}
   {% set retry = recipe_retry if candidate_index == recipe_retry_index else none %}
   {% set values = retry.recipe if retry else draft %}
@@ -41,6 +41,10 @@
     {{ visibility_choice(values.visibility|default('private')) }}
     <label{% if recipe_review.title %} class="callout"{% endif %}>Name{% if recipe_review.title %} (check source){% endif %}<input name="title" value="{{ values.title|default('') }}" maxlength="{{ limits.RECIPE_TITLE_MAXIMUM }}"{{ field_error(form_error, 'title') }} required></label>
     <label>Description<input name="description" value="{{ values.description|default('') }}" maxlength="{{ limits.RECIPE_DESCRIPTION_MAXIMUM }}"{{ field_error(form_error, 'description') }}></label>
+    {% set selected_category = values.category|default('') %}
+    {% set selected_tags = values.tags|default('') %}
+    {% set category_prompt = 'Confirm or change the suggested category.' if draft.category is defined and not retry else 'Choose the best fit for this recipe.' %}
+    {% include 'recipe_classification_fields.html' %}
     <label>Servings<input type="number" name="default_servings" value="{{ values.default_servings|default('') }}" min="{{ limits.RECIPE_SERVING_MINIMUM }}" max="{{ limits.RECIPE_SERVING_MAXIMUM }}"{{ field_error(form_error, 'default_servings') }} required></label>
     {% set ingredients = retry.ingredients if retry else draft.ingredients %}
     {% set steps = retry.steps if retry else draft.steps %}

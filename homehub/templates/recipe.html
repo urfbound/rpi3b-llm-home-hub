@@ -3,13 +3,14 @@
 {% block content %}
 <section class="panel recipe-detail">
   <div class="recipe-detail-actions">
-    <a href="{{ url_for('index') }}#recipes"><span class="icon-arrow icon-arrow-left" aria-hidden="true"></span> Recipes</a>
+    <a href="/recipes"><span class="icon-arrow icon-arrow-left" aria-hidden="true"></span> Recipes</a>
     {% if can_edit %}<a class="button" href="{{ url_for('edit_recipe', recipe_id=recipe['id']) }}">Edit recipe</a>{% endif %}
     {% if can_delete %}<button type="button" class="danger" onclick="document.getElementById('delete-recipe-dialog').showModal()">Delete recipe</button>{% endif %}
   </div>
-  <p class="eyebrow">Your recipe book</p>
+  <p class="eyebrow">{{ recipe['category'] or 'Needs category' }}</p>
   <h1>{{ recipe['title'] }}</h1>
   {% if recipe['description'] %}<p class="muted">{{ recipe['description'] }}</p>{% endif %}
+  {% if recipe_tags %}<p class="muted"><strong>Tags:</strong> {{ recipe_tags|join(', ') }}</p>{% endif %}
   <p class="recipe-servings">Default recipe makes <strong>{{ recipe['default_servings'] }}</strong> servings.</p>
   <form class="recipe-scale" method="get" action="{{ url_for('recipe_detail', recipe_id=recipe['id']) }}">
     <label for="recipe-serving-count">Scale to servings<input id="recipe-serving-count" name="servings" type="number" min="1" max="99" value="{{ selected_servings }}" onchange="this.form.requestSubmit()" required></label>

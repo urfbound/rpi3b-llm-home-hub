@@ -289,6 +289,13 @@ approves the completed change.
   immediately, with the Scale recipe button retained as a no-JavaScript
   fallback. Shopping-list confirmation and responsive recipe browsing still
   need visual review.
+- Recipe browsing now filters by Breakfast, Lunch, Dinner, Dessert, Drinks,
+  and Baking, with a tag cloud scoped to visible recipes. Search results open
+  an inline preview with a link to the full recipe. Creating or editing a
+  recipe requires a category and supports optional comma-separated custom
+  tags. Wizard review lets the user confirm or change a model suggestion
+  before saving. Schema v41 preserves older recipes under Needs category
+  until the owner classifies them.
 
 ### Calendar
 
