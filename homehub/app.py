@@ -62,7 +62,7 @@ OLLAMA_TASK_OPTIONS = {
     'num_predict': ('Generation token limit', 1, 8192, 1),
     'temperature': ('Temperature', 0, 2, 'any'),
     'num_ctx': ('Context window (tokens)', 512, 32768, 1),
-    'keep_alive': ('Keep warm (seconds; 0 unloads)', 0, 3600, 1),
+    'keep_alive': ('Keep alive (seconds; −1 keeps loaded, 0 unloads)', -1, 3600, 1),
 }
 OLLAMA_SHARED_OPTIONS = ('num_ctx', 'keep_alive')
 CHAT_MODEL_LIMIT_DEFAULT = 1
@@ -551,6 +551,32 @@ def ollama_model_tasks(db):
     return tasks
 
 
+def configured_runtime_models(db):
+    return dict.fromkeys(filter(None, (
+        setting_text(db, 'chat_model'),
+        *(task_model(db, task) for task in ollama_model_tasks(db)),
+        setting_text(db, 'chat_vision_model'),
+    )))
+
+
+def model_runtime_options(db, model):
+    if model == setting_text(db, 'chat_model'):
+        peers = ('default',)
+    else:
+        peers = [task for task in ollama_model_tasks(db) if task_model(db, task) == model]
+        if 'vision' not in peers and model == setting_text(db, 'chat_vision_model'):
+            peers.append('vision')
+    result = {}
+    for option in OLLAMA_SHARED_OPTIONS:
+        key = f'chat_model_runtime_{option}:{model}'
+        stored = setting_text(db, key, None)
+        if stored is None:
+            values = (setting_text(db, f'chat_{peer}_{option}') for peer in peers)
+            stored = next((value for value in values if value), '')
+        result[option] = stored
+    return result
+
+
 def effective_ollama_settings(db, task):
     config = ollama_task_settings(db, task)
     options = dict(intake_routing.VISION_DEFAULT_OPTIONS) if task == 'vision' else {}
@@ -560,22 +586,15 @@ def effective_ollama_settings(db, task):
         options = options | template['options']
         if config['think'] is None:
             config['think'] = template['think']
-        peers = ('default',)
-    else:
-        peers = tuple(peer for peer in ollama_model_tasks(db) if task_model(db, peer) == model)
     config['options'] = options | config['options']
     config['options'].pop('num_ctx', None)
-    config['keep_alive'] = None
-    for option in OLLAMA_SHARED_OPTIONS:
-        # Use the first configured value for older saved specialist settings.
-        values = (setting_text(db, f'chat_{peer}_{option}') for peer in peers)
-        value = next((value for value in values if value), '')
-        if option == 'keep_alive':
-            config['keep_alive'] = int(value) if value else None
-        elif value:
-            config['options'][option] = int(value)
-        elif 'vision' in peers:
-            config['options'][option] = intake_routing.VISION_DEFAULT_OPTIONS[option]
+    runtime = model_runtime_options(db, model)
+    config['keep_alive'] = int(runtime['keep_alive']) if runtime['keep_alive'] else None
+    if runtime['num_ctx']:
+        config['options']['num_ctx'] = int(runtime['num_ctx'])
+    elif (model != setting_text(db, 'chat_model')
+          and 'vision' in ollama_model_tasks(db) and task_model(db, 'vision') == model):
+        config['options']['num_ctx'] = intake_routing.VISION_DEFAULT_OPTIONS['num_ctx']
     return config
 
 
@@ -610,7 +629,21 @@ def validate_ollama_template(db, *, only_model=None):
                 )
 
 
-def ollama_option_updates(form, fields=CHAT_THINK_FIELDS):
+def parse_ollama_option(form, option, field):
+    label, minimum, maximum, _ = OLLAMA_TASK_OPTIONS[option]
+    raw = form[field].strip()
+    if not raw:
+        return ''
+    try:
+        number = float(raw) if option == 'temperature' else int(raw)
+        if not minimum <= number <= maximum:
+            raise ValueError
+    except ValueError as exc:
+        raise SettingsFieldError(field, f'{label} must be between {minimum} and {maximum}.') from exc
+    return str(number)
+
+
+def ollama_option_updates(form, fields=CHAT_THINK_FIELDS, *, shared=True):
     updates = []
     for field in fields:
         think = form.get(field, '0')
@@ -618,22 +651,25 @@ def ollama_option_updates(form, fields=CHAT_THINK_FIELDS):
             raise SettingsFieldError(field, 'Choose a supported thinking setting.')
         updates.append((f'chat_{field}', think))
         task = field.removesuffix('_think')
-        for option, (label, minimum, maximum, _) in OLLAMA_TASK_OPTIONS.items():
+        for option in OLLAMA_TASK_OPTIONS:
             field_name = f'{task}_{option}'
-            if field_name not in form:
-                continue
-            raw = form[field_name].strip()
-            value = ''
-            if raw:
-                try:
-                    number = float(raw) if option == 'temperature' else int(raw)
-                    if not minimum <= number <= maximum:
-                        raise ValueError
-                except ValueError as exc:
-                    raise SettingsFieldError(field_name, f'{label} must be between {minimum} and {maximum}.') from exc
-                value = str(number)
-            updates.append((f'chat_{field_name}', value))
+            if field_name in form and (shared or option not in OLLAMA_SHARED_OPTIONS):
+                updates.append((f'chat_{field_name}', parse_ollama_option(form, option, field_name)))
     return updates
+
+
+def model_runtime_updates(db, form, new_models):
+    current = configured_runtime_models(db)
+    for model in dict.fromkeys((*current, *filter(None, new_models))):
+        runtime = model_runtime_options(db, model) if model in current else {
+            option: setting_text(db, f'chat_model_runtime_{option}:{model}')
+            for option in OLLAMA_SHARED_OPTIONS
+        }
+        for option, value in runtime.items():
+            field = f'model_runtime_{option}:{model}'
+            if field in form:
+                value = parse_ollama_option(form, option, field)
+            yield f'chat_{field}', value
 
 def feature_tab_order(db):
     try:
@@ -3315,9 +3351,8 @@ def create_app(test_config=None):
         effective_vision_model = task_model(db, 'vision')
         vision_model_listed = effective_vision_model in chat_models
         chat_model = setting_text(db, 'chat_model')
-        if chat_model and chat_model not in chat_models:
-            chat_models.insert(0, chat_model)
         task_models = {task: setting_text(db, f'chat_{task}') for task in CHAT_TASK_MODELS}
+        runtimes = {model: model_runtime_options(db, model) for model in configured_runtime_models(db)}
         task_ollama = {task: ollama_task_settings(db, task)
                        for task in ('default', 'rss', 'document', 'poster', 'vision')}
         vision_prompts = wizard_vision_prompts(db)
@@ -3380,6 +3415,7 @@ def create_app(test_config=None):
                                chat_model=chat_model, llm_form=llm_form, llm_error=llm_error,
                                task_model_labels=CHAT_TASK_MODELS, task_models=task_models,
                                task_ollama=task_ollama, ollama_option_fields=OLLAMA_TASK_OPTIONS,
+                               model_runtimes=runtimes, ollama_shared_options=OLLAMA_SHARED_OPTIONS,
                                chat_model_limit=setting(db, 'chat_model_limit', CHAT_MODEL_LIMIT_DEFAULT),
                                chat_provider=chat_provider_kind,
                                chat_endpoint=chat_endpoint,
@@ -3465,8 +3501,13 @@ def create_app(test_config=None):
             except ValueError as exc:
                 raise SettingsFieldError('model_limit', 'Configure at most four distinct models.') from exc
             settings.append(('chat_model_limit', str(model_limit)))
-        if provider_kind != 'openai_compatible' and request.form.get('thinking_settings') == '1':
-            settings.extend(ollama_option_updates(request.form))
+        if provider_kind != 'openai_compatible':
+            modern = request.form.get('model_runtime_settings') == '1'
+            if request.form.get('thinking_settings') == '1':
+                settings.extend(ollama_option_updates(request.form, shared=not modern))
+            if modern:
+                models = (model, *(request.form.get(field, '').strip() for field in CHAT_TASK_MODELS))
+                settings.extend(model_runtime_updates(db, request.form, models))
         return settings
 
     def validate_llm_settings(db, *, verify_models, check_template):
@@ -3507,10 +3548,28 @@ def create_app(test_config=None):
                     'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                     llm_settings_updates(db),
                 )
-                validate_llm_settings(db, verify_models=True, check_template=True)
+                validate_llm_settings(db, verify_models=True,
+                                      check_template=request.form.get('model_runtime_settings') != '1')
         except SettingsFieldError as exc:
             flash(exc.description)
             return render_accounts(llm_form=request.form, llm_error=exc.field), HTTPStatus.BAD_REQUEST
+        return redirect(url_for('accounts', _anchor='llm-settings-section'))
+
+    @app.post('/admin/llm/settings/reset')
+    @admin_required
+    def reset_llm_settings():
+        if not app.config['INFERENCE_ENABLED']:
+            abort(HTTPStatus.NOT_FOUND)
+        keys = []
+        for field in (*CHAT_THINK_FIELDS, 'vision_think'):
+            task = field.removesuffix('_think')
+            keys.append((f'chat_{field}',))
+            keys.extend((f'chat_{task}_{option}',) for option in OLLAMA_TASK_OPTIONS)
+        db = get_db()
+        with db:
+            db.executemany('DELETE FROM app_settings WHERE key=?', keys)
+            db.execute("DELETE FROM app_settings WHERE key GLOB 'chat_model_runtime_*'")
+        flash('Advanced model options reset to defaults.')
         return redirect(url_for('accounts', _anchor='llm-settings-section'))
 
     @app.post('/admin/chat/settings')
@@ -4617,7 +4676,10 @@ def create_app(test_config=None):
                 raise SettingsFieldError('vision_model', 'Choose a vision model or set an App-wide default model.')
             if len(model) > 128:
                 raise SettingsFieldError('vision_model', 'Choose an installed vision model.')
-            choices.extend(ollama_option_updates(request.form, ('vision_think',)))
+            modern = request.form.get('model_runtime_settings') == '1'
+            choices.extend(ollama_option_updates(request.form, ('vision_think',), shared=not modern))
+            if modern:
+                choices.extend(model_runtime_updates(db, {}, (model,)))
             if previous_method != 'vision' or override != setting_text(db, 'chat_vision_model'):
                 kind = setting_text(db, 'chat_provider', 'local_ollama')
                 endpoint = setting_text(db, 'chat_endpoint')
@@ -4650,6 +4712,7 @@ def create_app(test_config=None):
                     'ON CONFLICT(key) DO UPDATE SET value=excluded.value', choices,
                 )
                 if (request.form.get('wizard_image_method') == 'vision'
+                        and request.form.get('model_runtime_settings') != '1'
                         and setting_text(db, 'chat_provider') != 'openai_compatible'):
                     validate_ollama_template(db, only_model=task_model(db, 'vision'))
         except (SettingsFieldError, ChatProviderError) as exc:

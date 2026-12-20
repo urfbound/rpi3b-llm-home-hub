@@ -140,7 +140,7 @@ def test_ollama_advanced_settings_validate_and_clear_overrides(app):
     settings = setting_values(app)
     assert {key: settings.get(key) for key in expected} == expected
     for field, invalid in [('default_num_ctx', '999999'), ('rss_temperature', 'nan'),
-                           ('document_num_predict', '-1'), ('poster_keep_alive', '-1')]:
+                           ('document_num_predict', '-1'), ('poster_keep_alive', '-2')]:
         assert post(admin, **{**fields, field: invalid}).status_code == HTTPStatus.BAD_REQUEST
         assert setting_values(app) == settings
     assert post(admin, **{**fields, 'default_num_ctx': ''}).status_code == HTTPStatus.FOUND
@@ -270,7 +270,7 @@ def test_app_wide_template_is_separate_from_chat_settings(app):
     chat_form = re.search(rb'<form[^>]*action="/admin/chat/settings".*?</form>', page, re.S)
     assert llm_form and chat_form and b'App-wide model template' in page
     assert b'name="model"' in llm_form[0] and b'value="qwen2.5:0.5b" selected' in llm_form[0]
-    assert b'name="default_num_ctx"' in llm_form[0]
+    assert b'name="model_runtime_num_ctx:qwen2.5:0.5b"' in llm_form[0]
     assert b'name="chat_enabled"' not in llm_form[0]
     assert b'name="model"' not in chat_form[0] and b'name="max_queue_depth"' in chat_form[0]
 
@@ -305,7 +305,7 @@ def test_tasks_must_match_the_default_models_runtime_settings(app, task, option,
         response = save_llm(admin, **form, **{f'{task}_model': model, field: value})
         assert response.status_code == HTTPStatus.BAD_REQUEST
         assert b'must match the App-wide template' in response.data
-        assert re.search(rb'<input[^>]*name="' + field.encode() + rb'"[^>]*aria-invalid="true"', response.data)
+        assert b'data-notice-stack' in response.data
         assert setting_values(app) == before
 
     for value in (shared, ''):
@@ -346,3 +346,75 @@ def test_same_model_generation_settings_can_override_the_template(app):
     saved = setting_values(app)
     assert saved['chat_rss_num_predict'] == '256'
     assert saved['chat_rss_think'] == '' and saved['chat_document_think'] == '0'
+
+
+def test_reset_all_advanced_model_options_preserves_other_settings(app, monkeypatch):
+    admin = sign_in(app, 'admin', 'admin chat password')
+    reader = sign_in(app, 'reader', 'reader chat password')
+    path = '/admin/llm/settings/reset'
+    advanced = {f'chat_{task}_{option}': value
+                for task in ('default', 'rss', 'document', 'poster', 'vision')
+                for option, value in [('think', '1'), ('num_predict', '512'), ('temperature', '0.5'),
+                                      ('num_ctx', '4096'), ('keep_alive', '60')]}
+    preserved = {'chat_model': 'gemma3:270m', 'chat_provider': 'local_ollama',
+                 'chat_rss_model': 'qwen2.5:0.5b', 'chat_model_limit': '2', 'chat_enabled': '1',
+                 'chat_vision_model': 'gemma3:270m', 'wizard_image_method': 'vision',
+                 'wizard_vision_prompt_read': 'Read exactly what is written.'}
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.executemany('INSERT INTO app_settings VALUES (?, ?)', (advanced | preserved).items())
+    page = admin.get('/admin/accounts').data
+    assert b'action="/admin/llm/settings/reset"' in page and b'Reset all to defaults' in page
+    assert reader.post(path, data={'_csrf': csrf(reader)}).status_code == HTTPStatus.FORBIDDEN
+    assert admin.post(path).status_code == HTTPStatus.BAD_REQUEST
+    assert advanced.items() <= setting_values(app).items()
+
+    def unavailable(*args, **kwargs):
+        pytest.fail('Reset must not require model discovery')
+
+    monkeypatch.setattr(app_module, 'list_ollama_models', unavailable)
+    for _ in range(2):
+        response = admin.post(path, data={'_csrf': csrf(admin), 'model': 'discard-unsaved-selection'})
+        assert response.status_code == HTTPStatus.FOUND
+        assert response.location.endswith('#llm-settings-section')
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        saved = dict(db.execute('SELECT key,value FROM app_settings'))
+    assert preserved.items() <= saved.items()
+    assert not any(saved.get(key) for key in advanced)
+
+
+def test_keep_alive_accepts_minus_one_and_checks_shared_model_values(app):
+    admin = sign_in(app, 'admin', 'admin chat password')
+    form = dict(model='gemma3:270m', thinking_settings='1', default_keep_alive='-1')
+    assert save_llm(admin, **form, rss_keep_alive='0').status_code == HTTPStatus.BAD_REQUEST
+    assert save_llm(admin, **form, rss_keep_alive='').status_code == HTTPStatus.FOUND
+    assert setting_values(app)['chat_default_keep_alive'] == '-1'
+    page = admin.get('/admin/accounts').data
+    assert re.search(rb'name="model_runtime_keep_alive:gemma3:270m"[^>]*min="-1"[^>]*value="-1"', page)
+
+
+def test_runtime_controls_appear_once_per_model_and_values_follow_the_model(app):
+    admin = sign_in(app, 'admin', 'admin chat password')
+    first, second = 'gemma3:270m', 'qwen2.5:0.5b'
+    form = dict(model=first, model_limit='2', rss_model=second, poster_model=second)
+    assert save_llm(admin, **form, thinking_settings='1',
+                    default_num_ctx='4096', rss_num_ctx='8192').status_code == HTTPStatus.FOUND
+    fields = {f'model_runtime_num_ctx:{first}': '6144', f'model_runtime_num_ctx:{second}': '10240'}
+    page = admin.get('/admin/accounts').data
+    for model, current in ((first, '4096'), (second, '8192')):
+        name = f'name="model_runtime_num_ctx:{model}"'.encode()
+        assert page.count(name) == 1
+        assert re.search(name + rb'[^>]*value="' + current.encode() + rb'"', page)
+    assert not re.search(rb'<input[^>]+name="(?:rss|poster|document|vision)_num_ctx"', page)
+    assert b'Context window: 8192; keep-alive: Automatic' in page
+    invalid = {**fields, f'model_runtime_num_ctx:{second}': '42'}
+    response = save_llm(admin, **form, **invalid, model_runtime_settings='1')
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert re.search(rb'name="model_runtime_num_ctx:qwen2.5:0.5b"[^>]*aria-invalid="true"', response.data)
+    assert b'value="10240"' not in admin.get('/admin/accounts').data
+    assert save_llm(admin, **{**form, 'model': second, 'rss_model': first},
+                    **fields, model_runtime_settings='1').status_code == HTTPStatus.FOUND
+    page = admin.get('/admin/accounts').data
+    for field, value in fields.items():
+        assert re.search(rb'name="' + field.encode() + rb'"[^>]*value="' + value.encode() + rb'"', page)
+    assert admin.post('/admin/llm/settings/reset', data={'_csrf': csrf(admin)}).status_code == HTTPStatus.FOUND
+    assert b'value="10240"' not in admin.get('/admin/accounts').data

@@ -65,7 +65,7 @@ def test_admin_sets_global_vision_options_and_can_review_prompts(app, admin):
     ({'vision_num_predict': '99999'}, b'Generation token limit must be between', b'vision_num_predict'),
 ])
 def test_invalid_wizard_settings_use_page_notices(admin, changes, message, invalid_field):
-    response = save_settings(admin, image_ocr_enabled='1', vision_keep_alive='120', **changes)
+    response = save_settings(admin, image_ocr_enabled='1', **{'vision_num_predict': '120', **changes})
     assert response.status_code == HTTPStatus.BAD_REQUEST
     page = response.data
     assert b'data-notice-stack' in page and message in page
@@ -74,7 +74,9 @@ def test_invalid_wizard_settings_use_page_notices(admin, changes, message, inval
     assert tag and b'aria-invalid="true"' in tag[0]
     assert b'name="image_ocr_enabled" value="1" checked' in page
     if invalid_field != b'wizard_image_method':
-        assert b'value="vision" checked' in page and b'value="120"' in page
+        assert b'value="vision" checked' in page
+        if invalid_field != b'vision_num_predict':
+            assert b'value="120"' in page
     saved = admin.get('/admin/accounts').data
     assert b'value="ocr" checked' in saved
     assert b'name="image_ocr_enabled" value="1" checked' not in saved
@@ -99,7 +101,7 @@ def test_wizard_default_model_counts_once_and_requires_a_saved_default(app, admi
     page = admin.get('/admin/accounts').data
     assert b'Use App-wide default' in page
     assert re.search(rb'Saved photo method: Vision LLM</strong>[^<]*gemma3:270m', page)
-    assert re.search(rb'name="vision_num_ctx"[^>]*placeholder="4096"', page)
+    assert re.search(rb'data-runtime-summary="vision_model"[^>]*>Context window: 4096', page)
     with sqlite3.connect(app.config['DATABASE']) as db:
         db.execute("DELETE FROM app_settings WHERE key='chat_model'")
     response = save_settings(admin, vision_model='')
@@ -114,7 +116,7 @@ def test_wizard_vision_validates_against_template_in_both_forms(app, admin):
         response = save_settings(admin, vision_model=model, vision_num_ctx='8192')
         assert response.status_code == HTTPStatus.BAD_REQUEST
         assert b'must match the App-wide template' in response.data
-        assert re.search(rb'name="vision_num_ctx"[^>]*aria-invalid="true"', response.data)
+        assert b'data-notice-stack' in response.data
         assert b'Saved photo method: Local OCR' in response.data
 
     assert save_settings(admin, vision_model='', vision_num_ctx='4096').status_code == HTTPStatus.FOUND
@@ -309,14 +311,20 @@ def test_vision_sends_only_prepared_images_for_reading_then_prepares_private_dra
                                                                                 use_template):
     with sqlite3.connect(app.config['DATABASE']) as db:
         db.executemany('INSERT INTO app_settings VALUES(?,?)', [
-            ('chat_default_num_predict', '4096'), ('chat_default_keep_alive', '90'),
+            ('chat_default_num_predict', '4096'), ('chat_default_keep_alive', '-1'),
             ('chat_default_num_ctx', '8192'),
             ('chat_default_think', '1'), ('chat_rss_model', 'gemma4:e2b'), ('chat_rss_num_ctx', '4096'),
         ])
     assert save_settings(admin, vision_model='' if use_template else 'gemma4:e2b',
                          vision_temperature='0.2', vision_think='' if use_template else '1',
+                         vision_keep_alive='' if use_template else '-1',
                          vision_num_predict='1024' if use_template else '',
                          wizard_diagnostics_enabled='1').status_code == HTTPStatus.FOUND
+    model = 'gemma3:270m' if use_template else 'gemma4:e2b'
+    assert admin.post('/admin/llm/settings', data={
+        '_csrf': csrf(admin), 'model': 'gemma3:270m', 'model_runtime_settings': '1',
+        f'model_runtime_num_ctx:{model}': '6144',
+    }).status_code == HTTPStatus.FOUND
     app.config.pop('CHAT_COMPLETION')
     app.config['IMAGE_OCR_ENABLED'] = False
     seen = []
@@ -349,14 +357,13 @@ def test_vision_sends_only_prepared_images_for_reading_then_prepares_private_dra
     assert app.extensions['homehub_chat_queue'].wait_idle(5)
     assert len(seen) == 2
     for payload in seen:
-        assert payload['model'] == ('gemma3:270m' if use_template else 'gemma4:e2b')
+        assert payload['model'] == model
         assert payload['think'] is True
         assert payload['options'] == {
             'temperature': 0.2, 'num_predict': 1024 if use_template else 2048,
-            'num_ctx': 8192 if use_template else 4096,
+            'num_ctx': 6144,
         }
-        if use_template:
-            assert payload['keep_alive'] == 90
+        assert payload['keep_alive'] == -1
         assert [message['role'] for message in payload['messages']] == ['system', 'user']
         assert 'tools' not in payload
     assert seen[0]['format']['required'] == ['text']

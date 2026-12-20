@@ -152,8 +152,14 @@
   {% set selected_provider = llm_form.get('provider', chat_provider) if llm_form else chat_provider %}
   {% set selected_model = llm_form.get('model', chat_model)|trim if llm_form else chat_model %}
   {% macro llm_invalid(field) %}{% if llm_error == field %} aria-invalid="true" aria-describedby="page-notice-content"{% endif %}{% endmacro %}
+  {% macro runtime_summary(field, model) %}
+  {% set runtime = model_runtimes.get(model, {}) %}
+  <p class="muted"><a href="#llm-model-runtime">Shared runtime</a>:
+    <span data-runtime-summary="{{ field }}" data-saved-default="{{ chat_model }}" data-runtimes='{{ model_runtimes|tojson }}'>Context window: {{ runtime.get('num_ctx') or 'Automatic' }}; keep-alive: {{ runtime.get('keep_alive') or 'Automatic' }}</span></p>
+  {% endmacro %}
   <form method="post" action="{{ url_for('update_llm_settings') }}" class="chat-settings-form"{% if llm_error %} data-llm-settings-error{% endif %}>
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="model_runtime_settings" value="1">
     <label>Agent API<select name="provider" id="chat-provider"{{ llm_invalid('provider') }}>
       <option value="local_ollama" {% if selected_provider == 'local_ollama' %}selected{% endif %}>Ollama on this server</option>
       <option value="remote_ollama" {% if selected_provider == 'remote_ollama' %}selected{% endif %}>Ollama on another node</option>
@@ -162,7 +168,7 @@
     <label>Agent API address and port<input type="url" name="endpoint" id="chat-endpoint" value="{{ llm_form.get('endpoint', chat_endpoint) if llm_form else chat_endpoint }}" placeholder="http://192.168.1.50:11434" maxlength="255" autocomplete="off"{{ llm_invalid('endpoint') }}></label>
     <p class="muted">For a remote API, enter its origin, including http:// or https:// and the port. HTTP is accepted only for private LAN addresses; use HTTPS elsewhere. Leave the address empty for Ollama on this server. Set HOMEHUB_CHAT_API_KEY in the private service environment if the OpenAI-compatible API requires a bearer token.</p>
     <label>Default model<select name="model" id="chat-model"{{ llm_invalid('model') }}>
-      {% if selected_model and selected_model not in chat_models %}<option value="{{ selected_model }}" selected>{{ selected_model }} (not discovered)</option>{% endif %}
+      {% if selected_model and selected_model not in chat_models %}<option value="{{ selected_model }}" selected>{{ selected_model }} (unavailable)</option>{% endif %}
       {% if not chat_models or (llm_form and not selected_model) %}<option value="">Choose an installed model</option>{% endif %}
       {% for model_name in chat_models %}<option value="{{ model_name }}" {% if model_name == selected_model or (not selected_model and not llm_form and loop.first) %}selected{% endif %}>{{ model_name }}</option>{% endfor %}
     </select></label>
@@ -181,7 +187,7 @@
           <option value="1"{% if thinking == '1' %} selected{% endif %}>On</option>
           <option value="0"{% if thinking == '0' %} selected{% endif %}>Off</option>
         </select></label>
-        {% for option, (caption, minimum, maximum, step) in ollama_option_fields.items() %}
+        {% for option, (caption, minimum, maximum, step) in ollama_option_fields.items() if option not in ollama_shared_options %}
         {% set value = config.keep_alive if option == 'keep_alive' else config.options.get(option) %}
         {% set field = task ~ '_' ~ option %}
         {% set saved_value = value if value is not none else '' %}
@@ -196,24 +202,49 @@
     {% endmacro %}
     <input type="hidden" name="thinking_settings" value="1">
     {{ ollama_advanced('default', 'Default model') }}
-    <p class="muted" id="ollama-template-note"{% if selected_provider == 'openai_compatible' %} hidden{% endif %}>Tasks sharing an Ollama model share its context window and keep-warm time. Leave those task fields blank to inherit them. Set temperature, thinking, and the generation token limit separately if needed.</p>
+    <p class="muted" id="ollama-template-note"{% if selected_provider == 'openai_compatible' %} hidden{% endif %}>Tasks on the same Ollama model use its shared runtime settings. Set temperature, thinking, and the generation token limit separately if needed.</p>
     {% for field, label in task_model_labels.items() %}
     {% set selected_task_model = llm_form.get(field, task_models[field])|trim if llm_form else task_models[field] %}
     <label>{{ label }}<select name="{{ field }}" data-task-model{{ llm_invalid(field) }}>
       <option value="">Use App-wide default</option>
       {% if selected_task_model and selected_task_model not in chat_models %}
-      <option value="{{ selected_task_model }}" selected>{{ selected_task_model }} (not discovered)</option>
+      <option value="{{ selected_task_model }}" selected>{{ selected_task_model }} (unavailable)</option>
       {% endif %}
       {% for model_name in chat_models %}
       <option value="{{ model_name }}"{% if model_name == selected_task_model %} selected{% endif %}>{{ model_name }}</option>
       {% endfor %}
     </select></label>
+    {{ runtime_summary(field, selected_task_model or selected_model) }}
     {{ ollama_advanced(field.replace('_model', ''), label) }}
     {% endfor %}
+    <details id="llm-model-runtime" data-ollama-advanced{% if selected_provider == 'openai_compatible' %} hidden{% endif %}{% if llm_error and llm_error.startswith('model_runtime_') %} open{% endif %}>
+      <summary>Shared runtime settings</summary>
+      <fieldset{% if selected_provider == 'openai_compatible' %} disabled{% endif %}>
+        <legend>Context window and keep-alive by model</legend>
+        <p class="muted">Save a new model selection first to configure its runtime. Leave a field blank to use the automatic value.</p>
+        {% for model, runtime in model_runtimes.items() %}
+        <fieldset><legend>{{ model }}</legend>
+          {% for option in ollama_shared_options %}
+          {% set caption, minimum, maximum, step = ollama_option_fields[option] %}
+          {% set field = 'model_runtime_' ~ option ~ ':' ~ model %}
+          <label>{{ caption }}<input name="{{ field }}"{{ llm_invalid(field) }}
+            {% if llm_error == field %}type="text" inputmode="numeric"
+            {% else %}type="number" min="{{ minimum }}" max="{{ maximum }}" step="{{ step }}"{% endif %}
+            value="{{ llm_form.get(field, runtime[option]) if llm_form else runtime[option] }}" placeholder="Automatic"></label>
+          {% endfor %}
+        </fieldset>
+        {% endfor %}
+      </fieldset>
+    </details>
     <label>Maximum distinct models<input id="chat-model-limit" type="number" name="model_limit" min="1" max="4" value="{{ llm_form.get('model_limit', chat_model_limit) if llm_form else chat_model_limit }}" required{{ llm_invalid('model_limit') }}></label>
     <p class="muted">The limit counts the default model plus task overrides. It does not control how many models your inference server keeps in memory.</p>
     {% if llm_error and llm_error.startswith('vision_') %}<p><a href="#wizard-settings-section">Review Wizard vision settings</a></p>{% endif %}
     <button class="primary">Save App-wide model settings</button>
+  </form>
+  <form method="post" action="{{ url_for('reset_llm_settings') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <p id="llm-reset-scope" class="muted">Resets saved advanced options for all tasks, including Wizard vision. Keeps your model selections, connection, and Wizard prompts.</p>
+    <button type="submit" aria-describedby="llm-reset-scope">Reset all to defaults</button>
   </form>
   <script>
   (() => {
@@ -229,6 +260,7 @@
     const status = document.getElementById('chat-model-discovery-status');
     let pending;
     const discover = () => {
+      if (pending) pending.abort();
       const remote = provider.value !== 'local_ollama';
       endpoint.disabled = !remote;
       endpoint.required = remote;
@@ -237,29 +269,26 @@
         panel.hidden = panel.querySelector('fieldset').disabled = templateNote.hidden;
       }
       if (remote && !endpoint.value.trim()) {
-        model.replaceChildren(new Option('Enter an API address first', ''));
-        status.textContent = '';
+        status.textContent = 'Enter an API address to discover models.';
         return;
       }
-      if (pending) pending.abort();
-      pending = new AbortController();
+      const discovery = pending = new AbortController();
       status.textContent = 'Checking available models…';
       const query = new URLSearchParams({provider: provider.value, endpoint: endpoint.value.trim()});
-      fetch(`{{ url_for('discover_chat_models') }}?${query}`, {signal: pending.signal})
+      fetch(`{{ url_for('discover_chat_models') }}?${query}`, {signal: discovery.signal})
         .then(async response => {
           const data = await response.json();
           if (!response.ok) throw new Error(data.error || 'Model discovery failed.');
           return data.models;
         }).then(models => {
-          const selected = model.value;
-          model.replaceChildren(...models.map(name => new Option(name, name)));
-          if (models.includes(selected)) model.value = selected;
-          if (!models.length) model.replaceChildren(new Option('No models found', ''));
-          for (const taskModel of taskModels) {
-            const previous = taskModel.value;
-            taskModel.replaceChildren(new Option('Use App-wide default', ''),
-              ...models.map(name => new Option(name, name)));
-            if (models.includes(previous)) taskModel.value = previous;
+          if (discovery.signal.aborted) return;
+          for (const select of [model, ...taskModels]) {
+            const selected = select.value;
+            const empty = select === model ? 'Choose an installed model' : 'Use App-wide default';
+            select.replaceChildren(...modelDiscoveryChoices(models, selected, empty).map(
+              ([label, value]) => new Option(label, value)
+            ));
+            select.value = selected;
           }
           status.textContent = models.length ? `${models.length} model(s) available.` : 'No models available.';
         }).catch(error => {
@@ -334,6 +363,7 @@
   {% macro wizard_invalid(field) %}{% if wizard_error == field %} aria-invalid="true" aria-describedby="page-notice-content"{% endif %}{% endmacro %}
   <form method="post" action="{{ url_for('update_wizard_settings') }}"{% if wizard_error %} data-wizard-settings-error{% endif %}>
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="model_runtime_settings" value="1">
     <fieldset data-wizard-image-method>
       <legend>Photo analysis for the household</legend>
       <label class="radio-line">
@@ -369,7 +399,9 @@
       <p class="muted">Use an installed model that can read images, such as gemma4:e2b. Vision requires native Ollama and Pillow, but not Tesseract.</p>
       <details{% if wizard_error and wizard_error not in ('wizard_image_method', 'vision_model') %} open{% endif %}>
         <summary>Vision model options</summary>
-        <p class="muted">Wizard shares the selected model’s context window and keep-warm time. Leave those fields blank to inherit them.</p>
+        {% if inference_enabled and chat_provider != 'openai_compatible' %}
+        {{ runtime_summary('vision_model', selected_vision_model or chat_model) }}
+        {% endif %}
         {% set config = task_ollama.vision %}
         {% set saved_think = '' if config.think is none else ('1' if config.think else '0') %}
         {% set thinking = wizard_form.get('vision_think', saved_think) if wizard_form else saved_think %}
@@ -378,16 +410,11 @@
           <option value="1"{% if thinking == '1' %} selected{% endif %}>On</option>
           <option value="0"{% if thinking == '0' %} selected{% endif %}>Off</option>
         </select></label>
-        {% for option, (caption, minimum, maximum, step) in ollama_option_fields.items() %}
+        {% for option, (caption, minimum, maximum, step) in ollama_option_fields.items() if option not in ollama_shared_options %}
         {% set value = config.keep_alive if option == 'keep_alive' else config.options.get(option) %}
         {% set template = task_ollama.default %}
         {% set template_value = template.keep_alive if option == 'keep_alive' else template.options.get(option) %}
-        {% if option in ('num_ctx', 'keep_alive') %}
-          {% set template_value = 'Provider default' if template_value is none else template_value %}
-          {% set wizard_default = 'Shared default' %}
-        {% else %}
-          {% set wizard_default = vision_defaults.get(option, 'Default') %}
-        {% endif %}
+        {% set wizard_default = vision_defaults.get(option, 'Default') %}
         {% set inherits = chat_model and (not selected_vision_model or selected_vision_model == chat_model) %}
         {% set field = 'vision_' ~ option %}
         <label>{{ caption }}<input name="{{ field }}"{{ wizard_invalid(field) }}

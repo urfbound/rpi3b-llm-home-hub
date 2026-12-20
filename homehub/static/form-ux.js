@@ -126,6 +126,29 @@ function setupWizardModelHints(model) {
   });
 }
 
+function modelDiscoveryChoices(models, selected, emptyLabel) {
+  const choices = [[emptyLabel, ''], ...models.map(model => [model, model])];
+  if (selected && !models.includes(selected)) choices.push([`${selected} (unavailable)`, selected]);
+  return choices;
+}
+
+function setupRuntimeSummary(output) {
+  const form = output.closest('form');
+  const runtimes = JSON.parse(output.dataset.runtimes);
+  const update = () => {
+    const defaultModel = form.elements.namedItem('model')?.value ?? output.dataset.savedDefault;
+    const model = form.elements.namedItem(output.dataset.runtimeSummary).value || defaultModel;
+    const value = option => {
+      const field = form.elements.namedItem(`model_runtime_${option}:${model}`);
+      const setting = field?.value ?? (Object.hasOwn(runtimes, model) ? runtimes[model][option] : '');
+      return setting || 'Automatic';
+    };
+    output.textContent = `Context window: ${value('num_ctx')}; keep-alive: ${value('keep_alive')}`;
+  };
+  form.addEventListener('change', update);
+  form.addEventListener('input', update);
+}
+
 function setupVisionPromptEditor(form) {
   form.addEventListener('submit', event => {
     if (event.submitter?.name !== 'restore_prompt') return;
@@ -149,7 +172,7 @@ function revealRestoredVisionPrompt(target) {
 
 if (typeof module !== 'undefined') module.exports = {
   guardUnsavedForm, updatePeopleChoices, toggleListItem, setupRecipeRows, setupWizardImageOptions,
-  setupWizardModelHints, setupVisionPromptEditor, revealRestoredVisionPrompt,
+  setupWizardModelHints, modelDiscoveryChoices, setupVisionPromptEditor, revealRestoredVisionPrompt,
 };
 
 if (typeof document !== 'undefined') (() => {
@@ -162,6 +185,10 @@ if (typeof document !== 'undefined') (() => {
   document.querySelectorAll('[data-recipe-editor]').forEach(setupRecipeRows);
   document.querySelectorAll('[data-wizard-image-method]').forEach(setupWizardImageOptions);
   document.querySelectorAll('[data-wizard-vision-options] [data-default-model]').forEach(setupWizardModelHints);
+  document.querySelectorAll('[data-runtime-summary]').forEach(setupRuntimeSummary);
+  for (const link of document.querySelectorAll('a[href="#llm-model-runtime"]')) {
+    link.addEventListener('click', () => { document.getElementById('llm-model-runtime').open = true; });
+  }
   document.querySelectorAll('[data-vision-prompt-form]').forEach(setupVisionPromptEditor);
 
   const status = document.querySelector('[data-list-update-status]');

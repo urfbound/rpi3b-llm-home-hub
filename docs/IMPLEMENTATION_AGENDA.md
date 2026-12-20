@@ -606,10 +606,14 @@ with the Chat suite:
   The distinct-model limit defaults to one and permits up to four; reused
   models count once. It does not manage server-side model residency. For
   native Ollama, tasks on the same model share its context window and
-  keep-warm time. The App-wide template owns those settings for the default
-  model; tasks sharing a specialist model must agree on any explicit values.
+  keep-warm time. Edit those in one place per model in the App-wide template;
+  task forms show the shared values read-only. Model discovery preserves
+  unavailable selections until an admin explicitly changes them.
   Temperature, thinking, and generation token limits can be overridden per
-  task. Ollama replies stopped by the token limit are reported as incomplete.
+  task. The App-wide reset clears advanced options for all tasks, including
+  Wizard vision, without changing model selections or prompts. Keep-alive
+  accepts `-1` to keep the model loaded and `0` to unload after each request.
+  Ollama replies stopped by the token limit are reported as incomplete.
   OpenAI-compatible APIs are unchanged.
 - **F4 — Working-state bubbles (implemented locally):** Keep queue position
   separate. Show Working… until a stream reports reasoning (`🧠...`) or starts
