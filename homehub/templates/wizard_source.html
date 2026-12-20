@@ -1,5 +1,5 @@
-{% if validation_issues and not (saved and recipe_review is defined) %}
-  {% if recipe_review is defined and (recipe_review.title or recipe_review.ingredients or recipe_review.steps) %}
+{% if validation_issues and not (saved and recipe_needs_review is defined) %}
+  {% if recipe_needs_review %}
     <p>Check the highlighted entries and add any missing details from the source before saving.</p>
   {% elif poster.state == 'ready' %}<p>Some suggestions were left out. Check the source for missing details.</p>
   {% else %}<p>Wizard could not verify the draft.</p>{% endif %}

@@ -9,13 +9,17 @@
     {% elif edition_status == 'Expired' %}These offers won’t appear as current in comparisons.{% endif %}
   </p>
   <p>{{ excluded }} row{{ '' if excluded == 1 else 's' }} excluded.</p>
+  {% if intake_draft %}<p>Visibility: {{ 'Shared with the household' if visibility == 'shared' else 'Private' }}</p>{% endif %}
   {% if review %}<p>Rows to correct: {{ review|map(attribute='row')|join(', ') }}.</p>{% endif %}
   <ul>{% for offer in offers %}<li>{{ offer.title }} · {{ offer.advertised_price }}{% if offer.qualifier %} · {{ offer.qualifier }}{% endif %}{% if quick %}{% set unit_price = comparison_price(offer) %}{% if unit_price and unit_price != offer.advertised_price %} · {{ unit_price }}{% endif %}{% endif %}</li>{% else %}<li>No valid offers.</li>{% endfor %}</ul>
   {% if offers %}
   <form method="post">
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <input type="hidden" name="review" value="{{ token }}">
-    {% if intake_draft %}<input type="hidden" name="intake_draft" value="{{ intake_draft }}">{% endif %}
+    {% if intake_draft %}
+    <input type="hidden" name="intake_draft" value="{{ intake_draft }}">
+    <input type="hidden" name="visibility" value="{{ visibility }}">
+    {% endif %}
     {% if quick %}<input type="hidden" name="mode" value="quick">{% endif %}
     <input type="hidden" name="store_id" value="{{ store.id }}">
     <input type="hidden" name="source" value="{{ '' if paper else edition[0] }}">

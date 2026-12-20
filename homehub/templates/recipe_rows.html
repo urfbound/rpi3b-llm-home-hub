@@ -18,7 +18,7 @@
 {% set recipe_review = recipe_review|default({'ingredients': [], 'steps': []}) %}
 <div data-recipe-editor data-limit="{{ limits.RECIPE_INGREDIENTS_MAXIMUM }}">
   <h3>Ingredients</h3>
-  <div id="recipe-ingredients" data-recipe-rows role="group" aria-label="Ingredients"{{ field_error(form_error, 'ingredients') }}>
+  <div id="recipe-ingredients{{ recipe_rows_suffix|default('') }}" data-recipe-rows role="group" aria-label="Ingredients"{{ field_error(form_error, 'ingredients') }}>
     {% for ingredient in ingredients|default([{}]) %}{{ ingredient_row(ingredient, loop.index in recipe_review.ingredients) }}{% endfor %}
   </div>
   <template>{{ ingredient_row({}) }}</template>
@@ -26,7 +26,7 @@
 </div>
 <div data-recipe-editor data-limit="{{ limits.RECIPE_STEPS_MAXIMUM }}">
   <h3>Method</h3>
-  <div id="recipe-steps" data-recipe-rows role="group" aria-label="Method steps"{{ field_error(form_error, 'steps') }}>
+  <div id="recipe-steps{{ recipe_rows_suffix|default('') }}" data-recipe-rows role="group" aria-label="Method steps"{{ field_error(form_error, 'steps') }}>
     {% for step in steps|default([]) %}
       {{ step_row(step if step is string else step.text, loop.index in recipe_review.steps) }}
     {% else %}{{ step_row() }}{% endfor %}

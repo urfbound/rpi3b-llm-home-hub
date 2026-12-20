@@ -1,8 +1,20 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { guardUnsavedForm, updatePeopleChoices, toggleListItem, setupRecipeRows,
-  setupWizardImageOptions, setupWizardModelHints, setupVisionPromptEditor,
+  setupWizardImageOptions, setupWizardModelHints, modelDiscoveryChoices, setupVisionPromptEditor,
   revealRestoredVisionPrompt } = require('../homehub/static/form-ux.js');
+
+test('discovery preserves explicit unavailable choices and never silently chooses a default', () => {
+  assert.deepEqual(modelDiscoveryChoices(['new'], 'old', 'Choose an installed model'), [
+    ['Choose an installed model', ''], ['new', 'new'], ['old (unavailable)', 'old'],
+  ]);
+  assert.deepEqual(modelDiscoveryChoices([], 'rss', 'Use App-wide default'), [
+    ['Use App-wide default', ''], ['rss (unavailable)', 'rss'],
+  ]);
+  assert.deepEqual(modelDiscoveryChoices(['new'], '', 'Choose an installed model'), [
+    ['Choose an installed model', ''], ['new', 'new'],
+  ]);
+});
 
 test('restoring a vision prompt warns before discarding any unsaved prompt edits', () => {
   const answers = [];

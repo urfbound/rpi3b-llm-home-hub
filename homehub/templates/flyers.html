@@ -4,8 +4,19 @@
   {{ offer.advertised_price }}{% if offer.qualifier %} · {{ offer.qualifier }}{% endif %}
   <small>{{ offer.valid_from|friendly_date }} to {{ offer.valid_to|friendly_date }} · {% if offer.source == 'Paper flyer' %}Paper flyer{% else %}<a href="{{ offer.source }}" rel="noreferrer">Source</a>{% endif %}</small>
 {% endmacro %}
+{% macro edition_list(saved_editions, today) %}
+  <ul>{% for (source, start, end), offers in saved_editions.items() %}
+    <li><details>
+      <summary>{{ 'Upcoming' if start > today else 'Current' }} edition · {{ start|friendly_date }} to {{ end|friendly_date }} · {{ offers|length }} offers</summary>
+      <p>{% if source == 'Paper flyer' %}Paper flyer{% else %}<a href="{{ source }}" rel="noreferrer">Source flyer</a>{% endif %}</p>
+      <ul>{% for offer in offers %}
+        <li>{{ offer.title }} · {{ offer.advertised_price }}{% if offer.qualifier %} · {{ offer.qualifier }}{% endif %}</li>
+      {% endfor %}</ul>
+    </details></li>
+  {% endfor %}</ul>
+{% endmacro %}
 {% block content %}
-<div class="page-heading"><div><h1>Flyers</h1><p>Compare reviewed offers from your tracked stores.</p></div>
+<div class="page-heading"><div><h1>Flyers</h1><p>Compare offers from your stores and flyers shared with the household.</p></div>
   {% if stores and current_user.account_kind == 'person' %}<a class="button" href="{{ url_for('flyer_quick') }}">Log prices</a>{% endif %}
 </div>
 <section class="panel">
@@ -16,7 +27,7 @@
   </form>
   {% if query %}
   <ul>
-    {% for store in stores %}
+    {% for store in stores + shared_stores if store in stores or store.id in active or store.id in expired %}
     <li><strong>{{ store.name }}</strong>
       {% if store.id in active %}
       <ul>{% for offer in active[store.id] %}
@@ -42,6 +53,16 @@
       <small>{{ offer.valid_from|friendly_date }} to {{ offer.valid_to|friendly_date }}</small>
     </li>
   {% endfor %}</ul>
+</section>
+{% endif %}
+{% set shared_editions = shared_stores|selectattr('id', 'in', editions)|list %}
+{% if shared_editions %}
+<section class="panel">
+  <h2>Flyers shared with the household</h2>
+  {% for store in shared_editions %}
+  <h3>{{ store.name }}</h3>
+  {{ edition_list(editions[store.id], today) }}
+  {% endfor %}
 </section>
 {% endif %}
 <section class="panel" id="active-prices">
@@ -102,15 +123,7 @@
         <small>No current edition imported</small>
       {% endif %}
       {% if saved_editions %}
-      <ul>{% for (source, start, end), offers in editions[store.id].items() %}
-        <li><details>
-          <summary>{{ 'Upcoming' if start > today else 'Current' }} edition · {{ start|friendly_date }} to {{ end|friendly_date }} · {{ offers|length }} offers</summary>
-          <p>{% if source == 'Paper flyer' %}Paper flyer{% else %}<a href="{{ source }}" rel="noreferrer">Source flyer</a>{% endif %}</p>
-          <ul>{% for offer in offers %}
-            <li>{{ offer.title }} · {{ offer.advertised_price }}{% if offer.qualifier %} · {{ offer.qualifier }}{% endif %}</li>
-          {% endfor %}</ul>
-        </details></li>
-      {% endfor %}</ul>
+      {{ edition_list(saved_editions, today) }}
       {% else %}<small> · No current or upcoming edition imported</small>{% endif %}
       <details><summary>Edit official flyer link</summary>
         <form method="post" action="{{ url_for('flyer_update_store_link', store_id=store.id) }}">

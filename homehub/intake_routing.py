@@ -25,14 +25,20 @@ INGREDIENT_FIELDS = {
     'note': limits.RECIPE_INGREDIENT_NOTE_MAXIMUM,
 }
 QUANTITY_PREFIX = re.compile(r'[\w.,/⁄+−–—-]$|[0-9]\s*(?:[/⁄+−–—-]|to) $')
+MAX_RECIPE_DRAFTS = 5
+MAX_RECIPE_SOURCE_BYTES = 7200
+RECIPE_SCHEMA = object_schema({
+    'title': STRING,
+    'category': {'enum': ['', *limits.RECIPE_CATEGORIES]},
+    'ingredients': {'type': 'array', 'items': object_schema(dict.fromkeys(INGREDIENT_FIELDS, STRING)),
+                    'maxItems': limits.RECIPE_INGREDIENTS_MAXIMUM},
+    'steps': {'type': 'array', 'items': STRING, 'maxItems': limits.RECIPE_STEPS_MAXIMUM},
+})
 EXTRACTION_SCHEMAS = {
     'calendar': object_schema({'kind': {'const': 'calendar'}, 'events': poster_events.EVENT_SCHEMA}),
-    'recipe': object_schema({'kind': {'const': 'recipe'}, 'recipe': object_schema({
-        'title': STRING,
-        'ingredients': {'type': 'array', 'items': object_schema(dict.fromkeys(INGREDIENT_FIELDS, STRING)),
-                        'maxItems': limits.RECIPE_INGREDIENTS_MAXIMUM},
-        'steps': {'type': 'array', 'items': STRING, 'maxItems': limits.RECIPE_STEPS_MAXIMUM},
-    })}),
+    'recipe': object_schema({'kind': {'const': 'recipe'}, 'recipes': {
+        'type': 'array', 'items': RECIPE_SCHEMA, 'maxItems': MAX_RECIPE_DRAFTS,
+    }}),
     'flyer': object_schema({'kind': {'const': 'flyer'}, 'offers': {
         'type': 'array', 'maxItems': 20, 'items': object_schema({
             'title': STRING, 'price': STRING, 'qualifier': STRING,
@@ -63,7 +69,7 @@ VISION_PROMPT = (
 VISION_FOCUS = {
     'auto': 'Prioritize dated events, recipes, and shopping offers. Keep details for each distinct item.',
     'calendar': 'Prioritize event titles, printed dates, times, and locations. Keep each event together.',
-    'recipe': 'Prioritize the recipe title, ingredient quantities and units, and the complete method.',
+    'recipe': 'Copy each recipe separately in reading order, with its title, ingredients and complete method.',
     'flyer': 'Prioritize complete offers, including the product, price, unit, limits, and other conditions.',
 }
 
@@ -135,12 +141,13 @@ TEXT_INSTRUCTIONS = {
         'Return an empty events list if there are none.'
     ),
     'recipe': (
-        'Return {"kind":"recipe","recipe":{"title":"…","ingredients":[...],"steps":["…"]}}. '
-        'Copy the title and steps verbatim. Split each printed ingredient into quantity, unit, name, '
+        'Return {"kind":"recipe","recipes":[{"title":"…","ingredients":[...],"steps":["…"]}]}. '
+        f'Copy up to {MAX_RECIPE_DRAFTS} separate recipes in source order. Do not combine recipes. '
+        'Copy each title and its own steps verbatim. Split each printed ingredient into quantity, unit, name, '
         'and note strings, using empty strings for missing fields. Keep a printed amount before the '
         'ingredient name in quantity, even if it is not a number. Keep printed fractions and words '
         'like "of"; do not convert quantities or rewrite any words. '
-        'Return empty fields if there is no recipe.'
+        'Return an empty recipes list if there is no recipe.'
     ),
     'flyer': (
         'Return {"kind":"flyer","offers":[{"title":"…","price":"…","qualifier":"…"}]}. '
@@ -166,12 +173,77 @@ VISION_PROMPT_MAXIMUM = 4096
 
 def messages(source, route, *, vision_prompts=None):
     instructions = TEXT_INSTRUCTIONS[route] if vision_prompts is None else vision_prompts[f'text_{route}']
+    if route == 'recipe':
+        categories = ', '.join(limits.RECIPE_CATEGORIES)
+        instructions += (
+            f' For each recipe, include a category field. Suggest one of {categories} based on the '
+            'dish, or use an empty string if unclear. Only the category may be inferred; '
+            'keep the title, ingredients and method grounded in the source.'
+        )
     return [{'role': 'system', 'content': f'{TEXT_INPUT_RULE} {instructions}'},
             {'role': 'user', 'content': json.dumps({'poster_text': source}, ensure_ascii=False)}]
 
 
 def normalized(value):
     return ' '.join(value.split())
+
+
+REVIEW_WORD = re.compile(r"https?://\S+|(?:[A-Z]\.){2,}|\w+(?:[-'’]\w+)*", re.IGNORECASE)
+REVIEW_ACRONYMS = frozenset('BBQ PTA DIY DJ TV USB VIP RSVP LGBTQ NASA YMCA UK USA EU CAD USD'.split())
+TITLE_SMALL_WORDS = frozenset('a an and as at but by for in of on or the to via'.split())
+
+
+def review_case(value, style='sentence'):
+    """Tidy block capitals only; do not guess the intent of mixed-case text."""
+    if not value.isupper():
+        return value
+    words = list(REVIEW_WORD.finditer(value))
+    parts = []
+    end = 0
+    previous = ''
+    for index, match in enumerate(words):
+        gap = value[end:match.start()]
+        word = match[0]
+        lower = word.lower()
+        parts.append(gap)
+        if (word in REVIEW_ACRONYMS or word == 'I' or gap.endswith('°')
+                or any(character.isdigit() for character in word)
+                or '.' in word or '://' in word
+                or (word in ('AM', 'PM') and previous.isdigit())
+                or (previous in ('CODE', 'SKU') and not gap.strip(' :#'))):
+            parts.append(word)
+        else:
+            capitalize = (
+                style == 'title' and (index in (0, len(words) - 1) or ':' in gap or lower not in TITLE_SMALL_WORDS)
+                or style == 'sentence' and (index == 0 or re.search(r"[.!?][”\"')]*\s+$|\n\s*$", gap))
+            )
+            parts.append(lower[0].upper() + lower[1:] if capitalize else lower)
+        previous = word
+        end = match.end()
+    result = ''.join(parts) + value[end:]
+    return result if len(result) <= len(value) else value
+
+
+def event_for_review(event):
+    return {**event, 'title': review_case(event['title'], 'title'),
+            'description': review_case(event['description'])}
+
+
+def recipe_for_review(draft):
+    ingredients = [
+        {**item, 'name': review_case(item['name'], 'lower'), 'note': review_case(item['note'], 'lower')}
+        for item in draft['ingredients']
+    ]
+    return {**draft, 'title': review_case(draft['title'], 'title'), 'ingredients': ingredients,
+            'steps': [review_case(step) for step in draft['steps']]}
+
+
+def flyer_for_review(draft):
+    rows = []
+    for line in draft.splitlines():
+        title, price, *qualifier = line.split('\t')
+        rows.append('\t'.join((review_case(title), price, *(review_case(text) for text in qualifier))))
+    return '\n'.join(rows)
 
 
 def parse_response(response):
@@ -259,7 +331,7 @@ def draft_text(value):
 def recipe_draft(recipe, source, issues):
     if recipe == {'title': '', 'ingredients': [], 'steps': []}:
         return None
-    if not isinstance(recipe, dict) or not recipe or recipe.keys() - {'title', 'ingredients', 'steps'}:
+    if not isinstance(recipe, dict) or not recipe or recipe.keys() - {'title', 'ingredients', 'steps', 'category'}:
         issues.append('Recipe: Expected a title, ingredients and method steps.')
         return None
     source = '\n'.join(normalized(line) for line in source.splitlines())
@@ -314,7 +386,48 @@ def recipe_draft(recipe, source, issues):
 
     if not title_supported and len(steps) == len(review['steps']) and len(ingredients) == len(review['ingredients']):
         return None
-    return {'title': title, 'steps': steps, 'ingredients': ingredients, 'review': review}
+    draft = {'title': title, 'steps': steps, 'ingredients': ingredients, 'review': review}
+    category = recipe.get('category')
+    if category in limits.RECIPE_CATEGORIES:
+        draft['category'] = category
+    return draft
+
+
+def recipe_drafts(recipes, source, issues):
+    if len(recipes) > MAX_RECIPE_DRAFTS:
+        issues.append(f'Only the first {MAX_RECIPE_DRAFTS} recipes were checked.')
+    recipes = recipes[:MAX_RECIPE_DRAFTS]
+    if len(recipes) == 1:
+        draft = recipe_draft(recipes[0], source, issues)
+        return [draft] if draft else []
+
+    # Only a unique stand-alone title can establish a recipe boundary.
+    lines = source.splitlines()
+    headings = {}
+    for index, line in enumerate(lines):
+        headings.setdefault(normalized(line).casefold(), []).append(index)
+    starts = []
+    for recipe in recipes:
+        title = draft_text(recipe.get('title')) if isinstance(recipe, dict) else None
+        matches = headings.get(title.casefold(), []) if title else []
+        starts.append(matches[0] if len(matches) == 1 else None)
+    ordered = sorted({start for start in starts if start is not None})
+    scoped = len(ordered) == len(starts)
+    boundaries = dict(zip(ordered, ordered[1:] + [len(lines)]))
+
+    drafts = []
+    for number, (recipe, start) in enumerate(zip(recipes, starts), 1):
+        section = '\n'.join(lines[start:boundaries[start]]) if scoped and start is not None else source
+        problems = []
+        draft = recipe_draft(recipe, section, problems)
+        if draft:
+            if not scoped:
+                problems.append('Could not separate the recipes in the source. Check every entry.')
+                draft['review'] = {'title': True, 'ingredients': list(range(1, len(draft['ingredients']) + 1)),
+                                   'steps': list(range(1, len(draft['steps']) + 1))}
+            drafts.append({**draft, 'source_number': number})
+        issues.extend(f'Recipe {number}: {problem}' for problem in problems)
+    return drafts
 
 
 def flyer_draft(offers, source, issues):
@@ -377,9 +490,13 @@ def decode(response, source, *, truncated=False, issues=None):
     if truncated and kind in ('recipe', 'flyer'):
         source = source.rpartition('\n')[0]
     if kind == 'recipe' and draft.keys() == {'kind', 'recipe'}:
-        recipe = recipe_draft(draft['recipe'], source, issues)
-        if recipe:
-            return kind, recipe
+        recipes = recipe_drafts([draft['recipe']], source, issues)
+        if recipes:
+            return kind, recipes
+    elif kind == 'recipe' and draft.keys() == {'kind', 'recipes'} and isinstance(draft['recipes'], list):
+        recipes = recipe_drafts(draft['recipes'], source, issues)
+        if recipes:
+            return kind, recipes
     elif kind == 'flyer' and draft.keys() == {'kind', 'offers'} and isinstance(draft['offers'], list):
         rows = flyer_draft(draft['offers'], source, issues)
         if rows:

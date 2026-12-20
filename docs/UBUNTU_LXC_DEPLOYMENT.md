@@ -31,8 +31,11 @@ same container. No local model runtime is needed for the planned setup.
 optional model overrides for RSS summaries and digests, answers from document
 excerpts, and poster event proposals. Leave the override blank to reuse the
 default model. Ollama tasks sharing a model share its context window and
-keep-warm time. For the default model, set those in the App-wide template; for
-a specialist model, set them on one task and leave them blank elsewhere.
+keep-warm time. Save a model selection, then configure those values once per
+model in **Shared runtime settings** under the **App-wide model template**.
+Task forms display the inherited values. Set keep-alive to `-1` to keep the
+model loaded indefinitely, or `0` to unload it after each request. **Reset
+all to defaults** clears advanced model options without changing selections.
 Temperature, thinking, and generation token limits can be overridden per
 task. The distinct-model limit is one
 unless the admin raises it (up to four). Home Hub validates model availability

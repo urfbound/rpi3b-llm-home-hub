@@ -289,6 +289,13 @@ approves the completed change.
   immediately, with the Scale recipe button retained as a no-JavaScript
   fallback. Shopping-list confirmation and responsive recipe browsing still
   need visual review.
+- Recipe browsing now filters by Breakfast, Lunch, Dinner, Dessert, Drinks,
+  and Baking, with a tag cloud scoped to visible recipes. Search results open
+  an inline preview with a link to the full recipe. Creating or editing a
+  recipe requires a category and supports optional comma-separated custom
+  tags. Wizard review lets the user confirm or change a model suggestion
+  before saving. Schema v41 preserves older recipes under Needs category
+  until the owner classifies them.
 
 ### Calendar
 
@@ -606,10 +613,14 @@ with the Chat suite:
   The distinct-model limit defaults to one and permits up to four; reused
   models count once. It does not manage server-side model residency. For
   native Ollama, tasks on the same model share its context window and
-  keep-warm time. The App-wide template owns those settings for the default
-  model; tasks sharing a specialist model must agree on any explicit values.
+  keep-warm time. Edit those in one place per model in the App-wide template;
+  task forms show the shared values read-only. Model discovery preserves
+  unavailable selections until an admin explicitly changes them.
   Temperature, thinking, and generation token limits can be overridden per
-  task. Ollama replies stopped by the token limit are reported as incomplete.
+  task. The App-wide reset clears advanced options for all tasks, including
+  Wizard vision, without changing model selections or prompts. Keep-alive
+  accepts `-1` to keep the model loaded and `0` to unload after each request.
+  Ollama replies stopped by the token limit are reported as incomplete.
   OpenAI-compatible APIs are unchanged.
 - **F4 — Working-state bubbles (implemented locally):** Keep queue position
   separate. Show Working… until a stream reports reasoning (`🧠...`) or starts
@@ -806,7 +817,12 @@ with the Chat suite:
   source schedules analysis without requiring the search index.
   Drafts and unread notices survive restarts and expire with the source
   after 48 hours. The owner can mute notices, reopen the queue, or review
-  and save a draft once in its destination. Verify the camera/OCR and
+  and save a draft once in its destination. Events, recipes and flyers
+  default to private, with an explicit household-sharing choice before
+  saving. The source upload and draft review stay private. Schema v40
+  preserves existing flyer offers as private; shared offers appear in
+  household flyer comparisons without exposing store settings or retained
+  price history. Verify the camera/OCR and
   notification paths on the LXC. Recipe drafts copy ingredients and method
   from the source and require the owner to enter servings before saving.
   Flyer drafts preserve complete printed offer lines; the owner selects a
@@ -834,7 +850,14 @@ with the Chat suite:
   amounts (including ones returned as notes), Wizard checks the complete
   ingredient line rather than a list of descriptors. Partially verified recipe
   drafts show editable values and highlight uncertain titles, ingredients and
-  method steps. The owner must explicitly save the recipe. Flyer drafts keep
+  method steps. Wizard review formats all-caps titles and prose in the
+  prefill without changing source evidence, diagnostics, or measurements.
+  One report can contain up to five recipes, each with its own Save and Drop
+  actions. Recipe evidence is checked within that recipe's source section
+  when headings identify the boundaries; otherwise the entries are flagged
+  for review. The report and its temporary upload are removed when all
+  drafts have been saved or dropped.
+  The owner must explicitly save the recipe. Flyer drafts keep
   the complete printed offer and its price basis and conditions. Calendar
   validates dates and times against the source quote and does not treat a
   clipped quote as evidence that no year was printed.

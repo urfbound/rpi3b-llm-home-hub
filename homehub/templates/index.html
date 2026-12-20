@@ -434,8 +434,14 @@
   </section>
 
   {% endif %}
-  {% if page_mode == 'recipes' %}<section class="panel" id="recipes">
-    <div class="recipe-library" aria-label="Recipe library">
+  {% if page_mode == 'recipes' %}
+  {% macro library_url(category=recipe_category, tag=recipe_tag, preview=none) -%}
+    {%- set filters = {'q': recipe_query, 'scope': recipe_scope, 'category': category, 'tag': tag} -%}
+    {%- if preview is not none -%}{%- set _ = filters.update({'preview': preview}) -%}{%- endif -%}
+    /recipes?{{ filters|urlencode }}#{{ 'recipe-preview' if preview is not none else 'recipes' }}
+  {%- endmacro %}
+  <div class="recipe-library" id="recipes">
+    <section class="panel" aria-label="Recipe library">
       <h2>Recipe book</h2>
       <p><a href="{{ url_for('meal_ideas') }}">Find ideas from three ingredients</a></p>
       <form class="library-search" method="get" action="/recipes">
@@ -445,8 +451,31 @@
           <option value="shared"{% if recipe_scope == 'shared' %} selected{% endif %}>Shared with household</option>
           {% if current_user['account_kind'] != 'house' %}<option value="mine"{% if recipe_scope == 'mine' %} selected{% endif %}>My recipes</option>{% endif %}
         </select>
+        {% if recipe_category %}<input type="hidden" name="category" value="{{ recipe_category }}">{% endif %}
+        {% if recipe_tag %}<input type="hidden" name="tag" value="{{ recipe_tag }}">{% endif %}
         <button>Search</button>
       </form>
+      <div class="recipe-filters">
+        <h3>Categories</h3>
+        <nav class="list-tabs" aria-label="Recipe categories">
+          <a href="{{ library_url(category='') }}"{% if not recipe_category %} aria-current="true"{% endif %}>All categories</a>
+          {% for category in limits.RECIPE_CATEGORIES %}
+          <a href="{{ library_url(category=category) }}"{% if recipe_category == category %} aria-current="true"{% endif %}>{{ category }}</a>
+          {% endfor %}
+          {% if has_uncategorized or recipe_category == 'uncategorized' %}
+          <a href="{{ library_url(category='uncategorized') }}"{% if recipe_category == 'uncategorized' %} aria-current="true"{% endif %}>Needs category</a>
+          {% endif %}
+        </nav>
+        {% if recipe_tags or recipe_tag %}
+        <h3>Tags</h3>
+        <nav class="list-tabs recipe-tag-cloud" aria-label="Recipe tags">
+          {% if recipe_tag %}<a href="{{ library_url(tag='') }}">Clear tag: {{ recipe_tag }}</a>{% endif %}
+          {% for tag in recipe_tags %}
+          <a href="{{ library_url(tag=tag.name) }}"{% if recipe_tag.casefold() == tag.tag_key %} aria-current="true"{% endif %}>{{ tag.name }}</a>
+          {% endfor %}
+        </nav>
+        {% endif %}
+      </div>
     {% if current_user['account_kind'] != 'house' %}<details id="new-recipe" class="recipe-create-disclosure"{% if form_error %} open{% endif %}><summary class="button primary">New recipe</summary>
     {% set draft = recipe|default({}) %}
     <form method="post" action="{{ url_for('add_recipe') }}" class="recipe-create" data-unsaved-form{% if form_error %} data-unsaved-draft{% endif %}>
@@ -455,6 +484,9 @@
       {{ form_error_notice(form_error) }}
       <label>Name<input name="title" placeholder="Favourite dinner" maxlength="{{ limits.RECIPE_TITLE_MAXIMUM }}" value="{{ draft.get('title', '') }}"{{ field_error(form_error, 'title') }} required></label>
       <label>Description<input name="description" maxlength="{{ limits.RECIPE_DESCRIPTION_MAXIMUM }}" value="{{ draft.get('description', '') }}"{{ field_error(form_error, 'description') }}></label>
+      {% set selected_category = draft.get('category') %}
+      {% set selected_tags = draft.get('tags', '') %}
+      {% include 'recipe_classification_fields.html' %}
       <label>Default servings<input name="default_servings" type="number" min="{{ limits.RECIPE_SERVING_MINIMUM }}" max="{{ limits.RECIPE_SERVING_MAXIMUM }}" value="{{ draft.get('default_servings', '4') }}"{{ field_error(form_error, 'default_servings') }} required></label>
       <label>Sharing<select name="visibility"{{ field_error(form_error, 'visibility') }}><option value="shared">Shared with household</option><option value="private"{% if draft.get('visibility') == 'private' %} selected{% endif %}>Private</option></select></label>
       {{ people_choices('allowed_user_ids', 'Share a private recipe with', list_users, access_ids|default([]),
@@ -463,17 +495,41 @@
       <button class="primary">Save recipe</button>
     </form>
     </details>{% endif %}
+    </section>
+    {% if recipe_preview %}
+    <section class="panel recipe-preview" id="recipe-preview" tabindex="-1" aria-labelledby="recipe-preview-title">
+      <div class="recipe-preview-heading">
+        <h2 id="recipe-preview-title">{{ recipe_preview.title }}</h2>
+        <a href="{{ library_url() }}">Close preview</a>
+      </div>
+      <p class="muted">{{ recipe_preview.category or 'Needs category' }} · Serves {{ recipe_preview.default_servings }}</p>
+      {% if recipe_preview.description %}<p>{{ recipe_preview.description }}</p>{% endif %}
+      {% if preview_ingredients %}
+      <p><strong>Ingredients:</strong> {{ preview_ingredients[:5]|join(', ') }}{% if preview_ingredients|length > 5 %}, and more{% endif %}</p>
+      {% endif %}
+      {% if preview_tags %}<p class="muted"><strong>Tags:</strong> {{ preview_tags|join(', ') }}</p>{% endif %}
+      <a class="button primary" href="{{ url_for('recipe_detail', recipe_id=recipe_preview.id) }}">Open recipe</a>
+    </section>
+    {% endif %}
+    <div class="recipe-results">
       {% if recipes %}
-      <ul class="recipe-cards">{% for r in recipes %}<li><a href="{{ url_for('recipe_detail', recipe_id=r['id']) }}">{{ r['title'] }}</a></li>{% endfor %}</ul>
-      {% elif recipe_query or recipe_scope != 'all' %}
+      <ul class="recipe-cards">
+        {% for r in recipes %}
+        <li><a href="{{ library_url(preview=r.id) }}"{% if recipe_preview and recipe_preview.id == r.id %} aria-current="true"{% endif %}>{{ r.title }}</a><small class="muted">{{ r.category or 'Needs category' }}</small></li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      {% if recipe_query or recipe_scope != 'all' or recipe_category or recipe_tag %}
+      {% if not recipes %}
       <p>No recipes match that search. <a href="/recipes">Clear filters</a>.</p>
-      {% elif current_user['account_kind'] != 'house' %}
+      {% else %}<p><a href="/recipes">Clear filters</a></p>{% endif %}
+      {% elif not recipes and current_user['account_kind'] != 'house' %}
       <p>No recipes yet. Use <strong>New recipe</strong> to add a household favourite.</p>
-      {% else %}
+      {% elif not recipes %}
       <p>No shared recipes yet. <a href="{{ url_for('meal_ideas') }}">Find meal ideas</a>.</p>
       {% endif %}
     </div>
-  </section>{% endif %}
+  </div>{% endif %}
 </div>
 <script>
 document.querySelectorAll('[data-copy-url]').forEach((button) => {
