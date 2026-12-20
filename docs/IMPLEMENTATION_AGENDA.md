@@ -805,7 +805,12 @@ with the Chat suite:
   source schedules analysis without requiring the search index.
   Drafts and unread notices survive restarts and expire with the source
   after 48 hours. The owner can mute notices, reopen the queue, or review
-  and save a draft once in its destination. Verify the camera/OCR and
+  and save a draft once in its destination. Events, recipes and flyers
+  default to private, with an explicit household-sharing choice before
+  saving. The source upload and draft review stay private. Schema v40
+  preserves existing flyer offers as private; shared offers appear in
+  household flyer comparisons without exposing store settings or retained
+  price history. Verify the camera/OCR and
   notification paths on the LXC. Recipe drafts copy ingredients and method
   from the source and require the owner to enter servings before saving.
   Flyer drafts preserve complete printed offer lines; the owner selects a
@@ -833,7 +838,14 @@ with the Chat suite:
   amounts (including ones returned as notes), Wizard checks the complete
   ingredient line rather than a list of descriptors. Partially verified recipe
   drafts show editable values and highlight uncertain titles, ingredients and
-  method steps. The owner must explicitly save the recipe. Flyer drafts keep
+  method steps. Wizard review formats all-caps titles and prose in the
+  prefill without changing source evidence, diagnostics, or measurements.
+  One report can contain up to five recipes, each with its own Save and Drop
+  actions. Recipe evidence is checked within that recipe's source section
+  when headings identify the boundaries; otherwise the entries are flagged
+  for review. The report and its temporary upload are removed when all
+  drafts have been saved or dropped.
+  The owner must explicitly save the recipe. Flyer drafts keep
   the complete printed offer and its price basis and conditions. Calendar
   validates dates and times against the source quote and does not treat a
   clipped quote as evidence that no year was printed.

@@ -1065,6 +1065,9 @@ def initialize_database(db_path):
             if 'retain_history' not in flyer_columns:
                 db.execute('ALTER TABLE flyer_offers ADD COLUMN retain_history INTEGER NOT NULL '
                            'DEFAULT 0 CHECK(retain_history IN (0,1))')
+            if 'visibility' not in flyer_columns:
+                db.execute("ALTER TABLE flyer_offers ADD COLUMN visibility TEXT NOT NULL "
+                           "DEFAULT 'private' CHECK(visibility IN ('private','shared'))")
             if 'flyer_url' not in {row[1] for row in db.execute('PRAGMA table_info(flyer_stores)')}:
                 db.execute("ALTER TABLE flyer_stores ADD COLUMN flyer_url TEXT NOT NULL DEFAULT ''")
             sticky_notes.upgrade(db)
@@ -1273,7 +1276,8 @@ def recurrence_dates(start_text, frequency, until_text):
     return result
 
 def event_access_values(db, form):
-    visibility = form.get('visibility', 'shared').strip()
+    default = 'private' if 'intake_draft' in form else 'shared'
+    visibility = form.get('visibility', default).strip()
     if visibility not in ('shared', 'private'):
         abort(HTTPStatus.BAD_REQUEST, description='Choose whether this event is shared or private.')
     participant_ids = set()
@@ -1492,8 +1496,11 @@ def recipe_draft_values(form, error, recipe_id=None):
     keys = ('quantity', 'unit', 'name', 'note')
     columns = [form.getlist(f'ingredient_{key}')[:limits.RECIPE_INGREDIENTS_MAXIMUM]
                for key in keys]
+    recipe = {**form.to_dict(), 'id': recipe_id}
+    if 'intake_draft' in form:
+        recipe.setdefault('visibility', 'private')
     return dict(
-        recipe={**form.to_dict(), 'id': recipe_id},
+        recipe=recipe,
         ingredients=[dict(zip(keys, row)) for row in zip_longest(*columns, fillvalue='')] or [{}],
         steps=[{'text': step} for step in form.getlist('step')[:limits.RECIPE_STEPS_MAXIMUM]] or [{'text': ''}],
         access_ids=form.getlist('allowed_user_ids', type=int),
@@ -1502,7 +1509,8 @@ def recipe_draft_values(form, error, recipe_id=None):
 
 
 def recipe_sharing_values(db, form, owner_id):
-    visibility = form.get('visibility', 'shared')
+    default = 'private' if 'intake_draft' in form else 'shared'
+    visibility = form.get('visibility', default)
     if visibility not in ('shared', 'private'):
         raise FormError('visibility', 'Choose household sharing or private access.')
     user_ids = set()
@@ -1804,18 +1812,24 @@ def create_app(test_config=None):
                 else:
                     source = ''
                 encoded = source.encode('utf-8')
-                source = encoded[:poster_events.MAX_SOURCE_BYTES].decode('utf-8', errors='ignore')
+
+                def excerpt(limit):
+                    text = encoded[:limit].decode('utf-8', errors='ignore')
+                    if text.strip() and media_type != 'text/plain':
+                        preview_limit = document_vault.INDEX_LIMIT
+                        extraction_review.update(
+                            model_text=text,
+                            remaining_text=encoded[len(text.encode('utf-8')):preview_limit].decode('utf-8', errors='ignore'),
+                            preview_limited=len(encoded) > preview_limit,
+                        )
+                    return text
+
+                source_limit = (intake_routing.MAX_RECIPE_SOURCE_BYTES if route == 'recipe'
+                                else poster_events.MAX_SOURCE_BYTES)
+                source = excerpt(source_limit)
                 if not still_available():
                     return
                 if source.strip():
-                    if media_type != 'text/plain':
-                        excerpt_end = len(source.encode('utf-8'))
-                        preview_limit = document_vault.INDEX_LIMIT
-                        extraction_review = {
-                            'model_text': source,
-                            'remaining_text': encoded[excerpt_end:preview_limit].decode('utf-8', errors='ignore'),
-                            'preview_limited': len(encoded) > preview_limit,
-                        }
                     state = 'failed'
                     if route == 'auto':
                         response = complete('Classification',
@@ -1824,19 +1838,24 @@ def create_app(test_config=None):
                         route = intake_routing.classification(response)
                         if not still_available():
                             return
+                        if route == 'recipe':
+                            source_limit = intake_routing.MAX_RECIPE_SOURCE_BYTES
+                            source = excerpt(source_limit)
                     if route in intake_routing.EXTRACTION_SCHEMAS:
                         response = complete(f'{intake_routing.VISION_ROUTES[route]} draft',
                                             intake_routing.messages(source, route, vision_prompts=vision_prompts),
                                             intake_routing.EXTRACTION_SCHEMAS[route])
                         state = 'no_draft'
-                        truncated = len(encoded) > poster_events.MAX_SOURCE_BYTES
+                        truncated = len(encoded) > source_limit
                         kind, data = intake_routing.decode(
                             response, source, truncated=truncated, issues=validation_issues)
                         if kind == route == 'calendar':
                             proposals = calendar_drafts(
                                 job, intake_routing.normalized(source), json.dumps(data),
                                 allow_yearless=True, truncated=truncated, issues=validation_issues)
-                        elif kind == route and kind in ('recipe', 'flyer'):
+                        elif kind == route == 'recipe':
+                            proposals = [{'kind': kind, 'draft': recipe} for recipe in data]
+                        elif kind == route == 'flyer':
                             proposals = [{'kind': kind, 'draft': data}]
                         elif kind != 'manual':
                             validation_issues.append('Draft: The reply was for a different route.')
@@ -3897,6 +3916,11 @@ def create_app(test_config=None):
         owner = g.user['id']
         stores = db.execute('SELECT * FROM flyer_stores WHERE owner_id=? ORDER BY name',
                             (owner,)).fetchall()
+        shared_stores = db.execute(
+            "SELECT s.id,s.name FROM flyer_stores s WHERE s.owner_id<>? AND EXISTS "
+            "(SELECT 1 FROM flyer_offers o WHERE o.store_id=s.id AND o.visibility='shared') "
+            "ORDER BY s.name,s.id", (owner,),
+        ).fetchall()
         query = request.args.get('q', '').strip()
         item_id = request.args.get('item_id', type=int)
         if 'item_id' in request.args:
@@ -3957,7 +3981,8 @@ def create_app(test_config=None):
             shopping_lists=visible_lists(db, g.user, kind='shopping'), digest=digest,
             list_id=list_id, store_limit=flyers.STORE_LIMIT,
             editions=editions, catalog=catalog, today=today, history=history,
-            store_names={store['id']: store['name'] for store in stores},
+            shared_stores=shared_stores,
+            store_names={store['id']: store['name'] for store in (*stores, *shared_stores)},
             recipe_prices=recipe_prices, missing_recipes=missing_recipes,
         ))
         response.headers['Cache-Control'] = 'no-store'
@@ -4053,6 +4078,9 @@ def create_app(test_config=None):
         approval = request.form.get('review')
         intake_token = request.form.get('intake_draft')
         quick = request.form.get('mode') == 'quick'
+        visibility = request.form.get('visibility', 'private') if intake_token is not None and not quick else 'private'
+        if visibility not in ('private', 'shared'):
+            abort(HTTPStatus.BAD_REQUEST, description='Choose private or household sharing for the flyer.')
         retain_history = int(request.form.get('retain_history') == '1')
         household_date = household_today(db)
         cutoff = flyers.retention_cutoff(household_date)
@@ -4081,27 +4109,26 @@ def create_app(test_config=None):
 
             def signature(revision):
                 return login_key(app.config['SECRET_KEY'], 'flyer-import',
-                                 json.dumps([owner, store['id'], edition, rows, revision, quick, intake_token]))
+                                 json.dumps([owner, store['id'], edition, rows, revision, quick, intake_token,
+                                             visibility]))
 
             if approval:
                 revision, _, key = approval.partition('.')
                 if not hmac.compare_digest(key.encode(), signature(revision).encode()) or not offers:
                     abort(HTTPStatus.CONFLICT, description='Review this import again before saving.')
-                wanted = list(dict.fromkeys((row['title'], row['advertised_price'], row['qualifier'], retain_history)
-                                            for row in offers))
+                wanted = list(dict.fromkeys((row['title'], row['advertised_price'], row['qualifier'],
+                                             retain_history, visibility) for row in offers))
                 desired = hashlib.sha256(json.dumps(wanted).encode()).hexdigest()
                 if quick:
                     flyers.add_offers(db, store['id'], edition, offers, retain_history)
                 elif current != desired:
                     if revision != current:
                         abort(HTTPStatus.CONFLICT, description='This edition changed; review the import again.')
-                    flyers.replace_edition(db, store['id'], edition, offers, retain_history)
+                    flyers.replace_edition(db, store['id'], edition, offers, retain_history, visibility)
                 if db.execute('SELECT COUNT(*) FROM flyer_offers').fetchone()[0] > flyers.OFFER_LIMIT:
                     abort(HTTPStatus.CONFLICT, description='The flyer pilot cache has reached 5,000 offers.')
                 if intake_state:
-                    document_id, applied = intake_state
-                    db.execute('UPDATE temporary_intake SET applied=? WHERE document_id=?',
-                               (json.dumps(applied), document_id))
+                    finish_intake_draft(db, *intake_state)
                 if quick:
                     flash(f'Prices saved for {store["name"]}.')
                     return redirect(url_for('flyer_quick', store_id=store['id']))
@@ -4112,6 +4139,7 @@ def create_app(test_config=None):
             excluded=len(review), review=review, token=f'{current}.{signature(current)}',
             edition_status=flyers.edition_status(*edition[1:], household_date.isoformat()),
             quick=quick, comparison_price=flyers.comparison_price, intake_draft=intake_token, paper=paper,
+            visibility=visibility,
         ))
         response.headers['Cache-Control'] = 'no-store'
         return response
@@ -4201,11 +4229,33 @@ def create_app(test_config=None):
                 or not 0 <= index < len(proposals) or index in applied
                 or proposals[index].get('kind', 'calendar') != kind):
             abort(HTTPStatus.CONFLICT, description='This draft is no longer available to save.')
-        return document_id, applied + [index]
+        return document_id, applied + [index], len(proposals)
+
+    def finish_intake_draft(db, document_id, resolved, total):
+        if len(resolved) == total:
+            # The report, input and any extra photos share the temporary document's lifetime.
+            db.execute('DELETE FROM vault_documents WHERE id=? AND ephemeral=1', (document_id,))
+            return False
+        db.execute('UPDATE temporary_intake SET applied=? WHERE document_id=?',
+                   (json.dumps(resolved), document_id))
+        return True
+
+    @app.post('/documents/intake/drop-recipe')
+    @login_required
+    def drop_intake_recipe():
+        db = get_db()
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            state = validate_intake_draft(db, request.form.get('intake_draft', ''), 'recipe')
+            remaining = finish_intake_draft(db, *state)
+        return redirect(url_for('review_intake', document_id=state[0]) if remaining else url_for('wizard'))
 
     @app.get('/documents/intake/<int:document_id>')
     @login_required
     def review_intake(document_id):
+        return render_intake(document_id)
+
+    def render_intake(document_id, *, recipe_retry_index=None, recipe_retry=None):
         db = get_db()
         row = intake_review_row(db, document_id)
         if row['state'] != 'queued' and not row['seen']:
@@ -4222,14 +4272,20 @@ def create_app(test_config=None):
         validation_issues = review_data.get('validation_issues', [])
         extraction_review = review_data if show_diagnostics else {}
         intake_available = bool(wizard_vision_settings(db) if row['vision_allowed'] else wizard_model(db))
-        status = {'status': row['state'], 'result': {'proposals': proposals}}
+        applied = json.loads(row['applied'])
         if kind in ('recipe', 'flyer'):
+            recipes = [
+                (index, intake_routing.recipe_for_review(proposal['draft']))
+                for index, proposal in enumerate(proposals) if index not in applied
+            ] if kind == 'recipe' else []
             stores = db.execute('SELECT id,name FROM flyer_stores WHERE owner_id=? ORDER BY name',
                                 (g.user['id'],)).fetchall() if kind == 'flyer' else ()
             response = make_response(render_template(
-                'intake_routed.html', poster=row, kind=kind, draft=proposals[0]['draft'],
-                stores=stores, token=f'{document_id}:{row["revision"]}:0',
-                saved=bool(json.loads(row['applied'])), photo_pages=photo_pages,
+                'intake_routed.html', poster=row, kind=kind, recipes=recipes, multiple=len(proposals) > 1,
+                draft=intake_routing.flyer_for_review(proposals[0]['draft']) if kind == 'flyer' else None,
+                stores=stores, token_prefix=f'{document_id}:{row["revision"]}:',
+                recipe_retry_index=recipe_retry_index, recipe_retry=recipe_retry,
+                saved=len(applied) == len(proposals), photo_pages=photo_pages,
                 intake_available=intake_available,
                 analysis_metrics=analysis_metrics,
                 extraction_review=extraction_review,
@@ -4237,8 +4293,11 @@ def create_app(test_config=None):
             ))
             response.headers['Cache-Control'] = 'no-store'
             return response
+        status = {'status': row['state'], 'result': {
+            'proposals': [intake_routing.event_for_review(event) for event in proposals],
+        }}
         response = make_response(render_template('poster_events.html', poster=row, status=status,
-                                                 intake=True, applied=json.loads(row['applied']),
+                                                 intake=True, applied=applied,
                                                  analysis_metrics=analysis_metrics,
                                                  extraction_review=extraction_review,
                                                  validation_issues=validation_issues,
@@ -5785,23 +5844,29 @@ def create_app(test_config=None):
     @login_required
     def add_recipe():
         db = get_db()
+        intake_token = request.form.get('intake_draft')
+
+        def rejected_recipe(error, status=None):
+            draft = recipe_draft_values(request.form, error)
+            if intake_token is None:
+                return index(draft), status or error.code
+            document_id, resolved, _ = validate_intake_draft(db, intake_token, 'recipe')
+            return render_intake(document_id, recipe_retry_index=resolved[-1], recipe_retry=draft), status or error.code
+
         try:
             values = recipe_form_values(request.form)
             visibility, allowed_ids = recipe_sharing_values(db, request.form, g.user['id'])
         except FormError as error:
-            return index(recipe_draft_values(request.form, error)), error.code
+            return rejected_recipe(error)
         title, description, servings, _, _ = values
-        count = db.execute('SELECT COUNT(*) FROM recipes WHERE created_by=?',
-                           (g.user['id'],)).fetchone()[0]
-        if count >= limits.RECIPE_MAXIMUM:
-            error = FormError(None, f'Your recipe book is full ({limits.RECIPE_MAXIMUM} recipes).')
-            return index(recipe_draft_values(request.form, error)), HTTPStatus.CONFLICT
         with db:
-            if 'intake_draft' in request.form:
-                db.execute('BEGIN IMMEDIATE')
-                document_id, applied = validate_intake_draft(db, request.form['intake_draft'], 'recipe')
-                db.execute('UPDATE temporary_intake SET applied=? WHERE document_id=?',
-                           (json.dumps(applied), document_id))
+            db.execute('BEGIN IMMEDIATE')
+            intake_state = validate_intake_draft(db, intake_token, 'recipe') if intake_token is not None else None
+            count = db.execute('SELECT COUNT(*) FROM recipes WHERE created_by=?',
+                               (g.user['id'],)).fetchone()[0]
+            if count >= limits.RECIPE_MAXIMUM:
+                return rejected_recipe(FormError(None, f'Your recipe book is full ({limits.RECIPE_MAXIMUM} recipes).'),
+                                       HTTPStatus.CONFLICT)
             cursor = db.execute(
                 'INSERT INTO recipes(title,description,default_servings,created_by,visibility) '
                 'VALUES(?,?,?,?,?)', (title, description, servings, g.user['id'], visibility)
@@ -5811,6 +5876,9 @@ def create_app(test_config=None):
             if visibility == 'private':
                 db.executemany('INSERT INTO recipe_access(recipe_id,user_id) VALUES(?,?)',
                                [(recipe_id, user_id) for user_id in allowed_ids])
+            if intake_state and finish_intake_draft(db, *intake_state):
+                flash('Recipe saved.')
+                return redirect(url_for('review_intake', document_id=intake_state[0]))
         return redirect('/recipes#recipes')
 
     @app.get('/recipes/<int:recipe_id>')
@@ -6049,7 +6117,8 @@ def create_app(test_config=None):
                 abort(HTTPStatus.NOT_FOUND)
             if candidate in json.loads(row['applied']):
                 abort(HTTPStatus.CONFLICT)
-            event.update(proposals[candidate], visibility='private', recipe_id=None,
+            event.update(intake_routing.event_for_review(proposals[candidate]),
+                         visibility='private', recipe_id=None,
                          recipe_servings=None, meal_prep=0, meal_slot=None, recipe_title_auto=0)
             intake_draft = f'{document_id}:{row["revision"]}:{candidate}'
         if from_poster:
@@ -6095,6 +6164,8 @@ def create_app(test_config=None):
         form = request.form
         recipes = visible_recipes(db, g.user)
         draft = form.to_dict()
+        if 'intake_draft' in form:
+            draft.setdefault('visibility', 'private')
         draft.update(
             id=existing['id'] if existing else None,
             series_id=existing['series_id'] if existing else None,
@@ -6131,15 +6202,13 @@ def create_app(test_config=None):
             return rejected_event(db, error)
         with db:
             db.execute('BEGIN IMMEDIATE')
+            intake_state = None
             if 'intake_draft' in request.form:
-                document_id, applied = validate_intake_draft(db, request.form['intake_draft'], 'calendar')
+                intake_state = validate_intake_draft(db, request.form['intake_draft'], 'calendar')
             try:
                 enforce_event_budget(db, g.user['id'], occurrence_dates)
             except BadRequest as error:
                 return rejected_event(db, error)
-            if 'intake_draft' in request.form:
-                db.execute('UPDATE temporary_intake SET applied=? WHERE document_id=?',
-                           (json.dumps(applied), document_id))
             first_id = None
             occurrence_ids = []
             for occurrence_date in occurrence_dates:
@@ -6160,6 +6229,8 @@ def create_app(test_config=None):
             if frequency:
                 db.executemany('UPDATE events SET series_id=? WHERE id=?',
                                [(first_id, occurrence_id) for occurrence_id in occurrence_ids])
+            if intake_state:
+                finish_intake_draft(db, *intake_state)
         return redirect(url_for('event_detail', event_id=first_id))
 
     @app.get('/events/<int:event_id>')

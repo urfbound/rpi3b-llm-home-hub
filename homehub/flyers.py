@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS flyer_offers (
     qualifier TEXT NOT NULL,
     advertised_price TEXT NOT NULL,
     retain_history INTEGER NOT NULL DEFAULT 0 CHECK(retain_history IN (0,1)),
+    visibility TEXT NOT NULL DEFAULT 'private' CHECK(visibility IN ('private','shared')),
     UNIQUE(store_id,source,valid_from,valid_to,title,advertised_price,qualifier)
 );
 CREATE INDEX IF NOT EXISTS flyer_offers_lookup ON flyer_offers(store_id,title_key,valid_to);
@@ -115,29 +116,29 @@ def parse_import(form, *, quick=False, paper=False):
 
 def editions_revision(db, store_id, edition):
     rows = db.execute(
-        'SELECT title,advertised_price,qualifier,retain_history FROM flyer_offers '
+        'SELECT title,advertised_price,qualifier,retain_history,visibility FROM flyer_offers '
         'WHERE store_id=? AND source=? AND valid_from=? AND valid_to=? ORDER BY id',
         (store_id, *edition),
     )
     return hashlib.sha256(json.dumps([tuple(row) for row in rows]).encode()).hexdigest()
 
 
-def replace_edition(db, store_id, edition, offers, retain_history):
+def replace_edition(db, store_id, edition, offers, retain_history, visibility):
     db.execute(
         'DELETE FROM flyer_offers WHERE store_id=? AND source=? AND valid_from=? AND valid_to=?',
         (store_id, *edition),
     )
-    add_offers(db, store_id, edition, offers, retain_history)
+    add_offers(db, store_id, edition, offers, retain_history, visibility=visibility)
 
 
-def add_offers(db, store_id, edition, offers, retain_history):
+def add_offers(db, store_id, edition, offers, retain_history, *, visibility='private'):
     db.executemany(
         'INSERT OR IGNORE INTO flyer_offers(store_id,source,valid_from,valid_to,title,title_key,'
-        'price_cents,offer_quantity,basis_quantity,basis_unit,qualifier,advertised_price,retain_history) '
-        'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        'price_cents,offer_quantity,basis_quantity,basis_unit,qualifier,advertised_price,retain_history,visibility) '
+        'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         ((store_id, *edition, row['title'], title_key(row['title']), row['price_cents'],
           row['offer_quantity'], row['basis_quantity'], row['basis_unit'], row['qualifier'],
-          row['advertised_price'], retain_history) for row in offers),
+          row['advertised_price'], retain_history, visibility) for row in offers),
     )
 
 
@@ -146,8 +147,8 @@ def retention_cutoff(today):
 
 
 def prune_editions(db, owner, cutoff):
-    expired = ('FROM flyer_offers WHERE valid_to<? AND store_id IN '
-               '(SELECT id FROM flyer_stores WHERE owner_id=?)')
+    expired = ("FROM flyer_offers WHERE valid_to<? AND (visibility='shared' OR store_id IN "
+               "(SELECT id FROM flyer_stores WHERE owner_id=?))")
     params = cutoff, owner
     if db.execute('SELECT 1 ' + expired + ' LIMIT 1', params).fetchone() is None:
         return
@@ -264,7 +265,7 @@ def comparison(db, user_id, title, today, *, keywords=False):
         params.append(title_key(title))
     rows = db.execute(
         'SELECT o.* FROM flyer_offers o JOIN flyer_stores s ON s.id=o.store_id '
-        'WHERE s.owner_id=? AND o.valid_from<=? ' + title_filter +
+        "WHERE (s.owner_id=? OR o.visibility='shared') AND o.valid_from<=? " + title_filter +
         'ORDER BY o.store_id,o.valid_to DESC,o.id DESC',
         params,
     )
@@ -284,7 +285,7 @@ def tracked_editions(db, user_id, today):
     for row in db.execute(
         'SELECT o.* '
         'FROM flyer_offers o JOIN flyer_stores s ON s.id=o.store_id '
-        'WHERE s.owner_id=? AND o.valid_to>=? '
+        "WHERE (s.owner_id=? OR o.visibility='shared') AND o.valid_to>=? "
         'ORDER BY o.valid_from,o.valid_to,o.source,o.title_key,o.id',
         (user_id, today),
     ):

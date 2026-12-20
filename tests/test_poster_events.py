@@ -240,7 +240,8 @@ def test_wizard_asks_for_a_route_when_auto_returns_mixed(app):
 
 
 @pytest.mark.usefixtures('wizard_diagnostics')
-def test_wizard_suggests_yearless_calendar_events_without_guessing_or_saving(app, monkeypatch):
+@pytest.mark.parametrize('visibility', ['private', 'shared'])
+def test_wizard_suggests_yearless_calendar_events_without_guessing_or_saving(app, monkeypatch, visibility):
     app.config.update(POSTER_EVENTS_ENABLED=True, IMAGE_OCR_ENABLED=True)
     source = ('Christmas Eve December 24th at 7 PM\nWorship Meeting Sunday, January 10th at 11:15 AM\n'
               'Science Fair on March 15, 2027 at 6 PM')
@@ -273,15 +274,31 @@ def test_wizard_suggests_yearless_calendar_events_without_guessing_or_saving(app
     assert bob.get(editor_url).status_code == HTTPStatus.NOT_FOUND
     editor = alice.get(editor_url).data
     assert b'name="event_date" value=""' in editor and b'Worship Meeting Sunday, January 10th' in editor
+    assert b'<select name="visibility">' in editor and b'Shared with the household' in editor
     token = re.search(rb'name="intake_draft" value="([^"]+)"', editor)[1].decode()
     form = {'_csrf': csrf(alice), 'intake_draft': token, 'title': 'Worship Meeting',
-            'event_date': '', 'start_time': '11:15', 'visibility': 'private'}
+            'event_date': '', 'start_time': '11:15'}
+    if visibility == 'shared':
+        form['visibility'] = visibility
     with sqlite3.connect(app.config['DATABASE']) as db:
         assert db.execute('SELECT COUNT(*) FROM events').fetchone() == (0,)
     assert alice.post('/events', data=form).status_code == HTTPStatus.BAD_REQUEST
     assert alice.post('/events', data={**form, 'event_date': '2027-01-10'}).status_code == HTTPStatus.FOUND
     with sqlite3.connect(app.config['DATABASE']) as db:
-        assert db.execute('SELECT event_date,visibility FROM events').fetchall() == [('2027-01-10', 'private')]
+        event_id, event_date, saved_visibility = db.execute('SELECT id,event_date,visibility FROM events').fetchone()
+        assert (event_date, saved_visibility) == ('2027-01-10', visibility)
+    detail = bob.get(f'/events/{event_id}')
+    assert detail.status_code == HTTPStatus.OK
+    assert (b'Worship Meeting' in detail.data) == (visibility == 'shared')
+    if visibility == 'private':
+        assert b'Busy' in detail.data
+    assert bob.get(upload.location).status_code == HTTPStatus.NOT_FOUND
+    assert b'Christmas Eve' in alice.get(upload.location).data
+    other_editor = alice.get(f'/events/new?intake={document_id}&candidate=0').data
+    other_token = re.search(rb'name="intake_draft" value="([^"]+)"', other_editor)[1].decode()
+    assert alice.post('/events', data={**form, 'intake_draft': other_token, 'title': 'Christmas Eve',
+                                       'event_date': '2027-12-24'}).status_code == HTTPStatus.FOUND
+    assert alice.get(upload.location).status_code == HTTPStatus.NOT_FOUND
 
 
 @pytest.mark.parametrize(('extraction', 'completion', 'status'), [
@@ -325,6 +342,55 @@ def test_wizard_review_reports_when_analysis_never_ran(app):
     queue = alice.get(upload.location).data
     review_url = re.search(rb'href="(/documents/intake/\d+)"', queue)[1].decode()
     assert b'Automatic analysis did not run for this upload.' in alice.get(review_url).data
+
+
+@pytest.mark.usefixtures('wizard_diagnostics')
+@pytest.mark.parametrize('route', ['calendar', 'recipe', 'flyer'])
+def test_wizard_normalizes_caps_in_the_prefill_but_preserves_source_and_evidence(app, route):
+    app.config['POSTER_EVENTS_ENABLED'] = True
+    if route == 'calendar':
+        source = 'PTA NIGHT AT THE LIBRARY — MARCH 15, 2027 AT 6 PM'
+        reply = {'kind': route, 'events': [candidate(
+            title='PTA NIGHT AT THE LIBRARY', evidence=source,
+            description='JOIN US AT 6 PM. BRING A BOOK. SEE HTTPS://EXAMPLE.TEST/FAQ',
+        )]}
+        expected = [b'value="PTA Night at the Library"', b'Join us at 6 PM. Bring a book. See HTTPS://EXAMPLE.TEST/FAQ',
+                    b'name="event_date" value="2027-03-15"', b'name="start_time" value="18:00"']
+    elif route == 'recipe':
+        source = 'WARTIME BBQ CARROTS\n2 OZ CARROTS GRATED\nMIX WELL. BAKE AT 350°F.\nLet stand.'
+        reply = {'kind': route, 'recipe': {
+            'title': 'WARTIME BBQ CARROTS',
+            'ingredients': [{'quantity': '2', 'unit': 'OZ', 'name': 'CARROTS', 'note': 'GRATED'}],
+            'steps': ['MIX WELL. BAKE AT 350°F.', 'Let stand.', 'SERVE WARM.'],
+        }}
+        expected = [b'value="Wartime BBQ Carrots"', b'name="ingredient_quantity" value="2"',
+                    b'name="ingredient_unit" value="OZ"', b'value="carrots"', b'value="grated"',
+                    'Mix well. Bake at 350°F.'.encode(), b'Let stand.', b'Serve warm.',
+                    b'recipe-step-row callout']
+    else:
+        source = 'VANILLA ICE CREAM $2.99/LB LIMIT 2 WITH CODE FRESH'
+        reply = {'kind': route, 'offers': [
+            {'title': 'VANILLA ICE CREAM', 'price': '$2.99/LB', 'qualifier': 'LIMIT 2 WITH CODE FRESH'},
+        ]}
+        expected = [b'Vanilla ice cream\t$2.99/LB\tLimit 2 with code FRESH']
+        with sqlite3.connect(app.config['DATABASE']) as db:
+            db.execute("INSERT INTO flyer_stores(owner_id,name) VALUES(2,'Market')")
+    app.config['CHAT_COMPLETION'] = lambda *_: json.dumps(reply)
+    alice = sign_in(app, 'alice', 'alice chat password')
+    upload = alice.post('/documents/upload', data={
+        '_csrf': csrf(alice), 'temporary': '1', 'route_hint': route, 'pasted_text': source,
+    })
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    review = alice.get(upload.location).data
+    assert b'<summary>Model output and thinking</summary>' in review
+    assert (b'VANILLA ICE CREAM' if route == 'flyer' else source.splitlines()[0].encode()) in review
+    assert alice.get('/documents/' + upload.location.rsplit('/', 1)[1] + '/download').data == source.encode()
+    if route == 'calendar':
+        assert b'<strong>PTA Night at the Library</strong>' in review
+        editor_url = re.search(rb'href="(/events/new\?intake=[^"]+)"', review)[1].decode().replace('&amp;', '&')
+        review = alice.get(editor_url).data
+    for text in expected:
+        assert text in review
 
 
 @pytest.mark.parametrize('legacy', [False, True], ids=['current-schema', 'v35-calendar-draft'])
@@ -374,10 +440,7 @@ def test_temporary_text_opens_a_durable_owner_only_review(app, legacy):
             'visibility': 'private', 'start_time': '18:00'}
     assert bob.post('/events', data={**form, '_csrf': csrf(bob)}).status_code == HTTPStatus.NOT_FOUND
     assert alice.post('/events', data={**form, '_csrf': csrf(alice)}).status_code == HTTPStatus.FOUND
-    assert alice.post('/events', data={**form, '_csrf': csrf(alice)}).status_code == HTTPStatus.CONFLICT
-    with sqlite3.connect(app.config['DATABASE']) as db:
-        db.execute("UPDATE temporary_intake SET expires_at='2000-01-01 00:00:00'")
-    app.extensions['homehub_intake_tick']()
+    assert alice.post('/events', data={**form, '_csrf': csrf(alice)}).status_code == HTTPStatus.NOT_FOUND
     assert alice.get(response.location).status_code == HTTPStatus.NOT_FOUND
     with sqlite3.connect(app.config['DATABASE']) as db:
         assert db.execute('SELECT COUNT(*) FROM events').fetchone() == (1,)
@@ -432,7 +495,8 @@ def test_queued_camera_intake_recovers_after_restart_without_sending_the_image(
     assert calls == [{'poster_text': POSTER}]
 
 
-def test_intake_routes_recipe_and_requires_a_single_explicit_save(app):
+@pytest.mark.parametrize('visibility', ['private', 'shared'])
+def test_intake_routes_recipe_and_requires_a_single_explicit_save(app, visibility):
     app.config['POSTER_EVENTS_ENABLED'] = True
     app.config['CHAT_COMPLETION'] = lambda *_: json.dumps({
         'kind': 'recipe', 'recipe': {'title': 'Toast', 'ingredients': [
@@ -447,21 +511,114 @@ def test_intake_routes_recipe_and_requires_a_single_explicit_save(app):
     assert app.extensions['homehub_chat_queue'].wait_idle(5)
     review = alice.get(response.location)
     assert b'Review recipe' in review.data
+    assert b'<select name="visibility">' in review.data
+    assert b'<option value="private" selected' in review.data
     draft = re.search(rb'name="intake_draft" value="([^"]+)"', review.data)[1].decode()
     form = {'_csrf': csrf(alice), 'intake_draft': draft, 'title': 'Toast', 'default_servings': '1',
             'ingredient_quantity': '1', 'ingredient_unit': 'slice', 'ingredient_name': 'bread',
-            'ingredient_note': '', 'step': 'Toast the bread.', 'visibility': 'private'}
+            'ingredient_note': '', 'step': 'Toast the bread.'}
+    if visibility == 'shared':
+        form['visibility'] = visibility
     with sqlite3.connect(app.config['DATABASE']) as db:
         assert db.execute('SELECT COUNT(*) FROM recipes').fetchone() == (0,)
     assert alice.post('/recipes', data=form).status_code == HTTPStatus.FOUND
+    assert alice.post('/recipes', data=form).status_code == HTTPStatus.NOT_FOUND
+    assert alice.get(response.location).status_code == HTTPStatus.NOT_FOUND
+    bob = sign_in(app, 'bob', 'bob chat password')
+    assert bob.get(response.location).status_code == HTTPStatus.NOT_FOUND
+    assert (b'Toast' in bob.get('/recipes').data) == (visibility == 'shared')
+
+
+@pytest.mark.parametrize('last_action', ['save', 'drop'])
+def test_wizard_reviews_multiple_photographed_recipes_independently(app, monkeypatch, last_action):
+    app.config.update(POSTER_EVENTS_ENABLED=True, IMAGE_OCR_ENABLED=True)
+    recipes = [
+        {'title': 'Toast', 'ingredients': [{'quantity': '1', 'unit': 'slice', 'name': 'bread', 'note': ''}],
+         'steps': ['Toast the bread.']},
+        {'title': 'Tea', 'ingredients': [{'quantity': '1', 'unit': 'bag', 'name': 'tea', 'note': ''}],
+         'steps': ['Pour boiling water.']},
+        {'title': 'Pudding', 'ingredients': [{'quantity': '1', 'unit': 'cup', 'name': 'milk', 'note': ''}],
+         'steps': ['Toast the bread.']},
+    ]
+    first, second = png(), png((128, 128))
+    pages = {first: 'Toast\n1 slice bread\nToast the bread.\n' + (' ' * 2400) + '\n',
+             second: 'Tea\n1 bag tea\nPour boiling water.\nPudding\n1 cup milk\nMix well.'}
+    monkeypatch.setattr(document_vault, 'extract_document',
+                        lambda content, *args, **kwargs: ([(None, pages[content])], 'ready'))
+    app.config.pop('CHAT_COMPLETION')
+    hint = 'auto' if last_action == 'save' else 'recipe'
+    calls = []
+
+    def respond(request, **kwargs):
+        payload = json.loads(request.data)
+        fields = payload['format']['required']
+        calls.append(fields)
+        reply = {'kind': 'recipe'}
+        if fields != ['kind']:
+            assert fields == ['kind', 'recipes']
+            assert 'Pudding' in json.loads(payload['messages'][-1]['content'])['poster_text']
+            reply['recipes'] = recipes
+        content = json.dumps(reply)
+        return BytesIO(json.dumps({'message': {'content': content}}).encode())
+
+    monkeypatch.setattr('homehub.chat.urlopen', respond)
+    alice = sign_in(app, 'alice', 'alice chat password')
+    bob = sign_in(app, 'bob', 'bob chat password')
+    upload = alice.post('/wizard/upload', data={
+        '_csrf': csrf(alice), 'temporary': '1', 'wizard': 'wizard', 'route_hint': hint,
+        'file': [(BytesIO(first), 'recipes.png'), (BytesIO(second), 'more.png')],
+    })
+    assert upload.status_code == HTTPStatus.FOUND
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    assert calls == ([['kind']] if hint == 'auto' else []) + [['kind', 'recipes']]
+    page = alice.get(upload.location).data
+    assert page.index(b'value="Toast"') < page.index(b'value="Tea"') < page.index(b'value="Pudding"')
+    assert page.count(b'recipe-step-row callout') == 1  # The Toast method cannot verify Pudding.
+    assert b'Recipe 3:' in page
+    tokens = list(dict.fromkeys(re.findall(rb'name="intake_draft" value="([^"]+)"', page)))
+    assert len(tokens) == 3
+    drop_url = re.search(rb'action="([^"]+/drop-recipe)"', page)[1].decode()
+    assert bob.post(drop_url, data={'_csrf': csrf(bob), 'intake_draft': tokens[1].decode()}).status_code == 404
+    assert alice.post(drop_url, data={'intake_draft': tokens[1].decode()}).status_code == 400
+    form = {'_csrf': csrf(alice), 'intake_draft': tokens[1].decode(), 'title': 'Tea', 'default_servings': '1',
+            'ingredient_quantity': '1', 'ingredient_unit': 'bag', 'ingredient_name': 'tea',
+            'ingredient_note': '', 'step': 'Pour boiling water.', 'visibility': 'private'}
+    invalid = alice.post('/recipes', data={**form, 'default_servings': '', 'title': 'Evening tea'})
+    assert invalid.status_code == HTTPStatus.BAD_REQUEST
+    assert b'value="Evening tea"' in invalid.data and b'value="Pudding"' in invalid.data
+    assert alice.post(drop_url, data=form).location == upload.location
     assert alice.post('/recipes', data=form).status_code == HTTPStatus.CONFLICT
+    form.update(intake_draft=tokens[0].decode(), title='Toast', ingredient_name='bread',
+                ingredient_unit='slice', step='Toast the bread.')
+    assert alice.post('/recipes', data=form).location == upload.location
+    assert alice.post('/recipes', data=form).status_code == HTTPStatus.CONFLICT
+    page = alice.get(upload.location).data
+    assert b'value="Pudding"' in page and b'value="Tea"' not in page and b'value="Toast"' not in page
+    assert alice.get(upload.location + '/photos/2').status_code == HTTPStatus.OK
+    form.update(intake_draft=tokens[2].decode(), title='Pudding', ingredient_name='milk',
+                ingredient_unit='cup', step='Mix well.')
+    assert alice.post('/recipes' if last_action == 'save' else drop_url, data=form).status_code == 302
+    assert alice.get(upload.location).status_code == HTTPStatus.NOT_FOUND
+    assert alice.get(upload.location + '/photos/2').status_code == HTTPStatus.NOT_FOUND
+    document_id = upload.location.rsplit('/', 1)[1]
+    assert alice.get(f'/documents/{document_id}/download').status_code == HTTPStatus.NOT_FOUND
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        expected = [('Toast',), ('Pudding',)] if last_action == 'save' else [('Toast',)]
+        assert db.execute('SELECT title FROM recipes ORDER BY id').fetchall() == expected
+        assert db.execute('SELECT COUNT(*) FROM temporary_intake').fetchone() == (0,)
+        assert db.execute('SELECT COUNT(*) FROM temporary_intake_photos').fetchone() == (0,)
 
 
 @pytest.mark.parametrize('paper', [False, True])
-def test_intake_routes_only_verbatim_flyer_rows_to_import_review(app, monkeypatch, paper):
+@pytest.mark.parametrize('visibility', ['private', 'shared'])
+def test_intake_routes_only_verbatim_flyer_rows_to_import_review(app, monkeypatch, paper, visibility):
     monkeypatch.setattr('homehub.app.household_today', lambda db=None: date(2026, 12, 16))
     with sqlite3.connect(app.config['DATABASE']) as db:
-        db.execute("INSERT INTO flyer_stores(owner_id,name) VALUES(2,'Market')")
+        db.execute("INSERT INTO flyer_stores(owner_id,name,flyer_url) VALUES(2,'Market','https://private.test')")
+        db.execute("""INSERT INTO flyer_offers(store_id,source,valid_from,valid_to,title,title_key,
+                    price_cents,offer_quantity,basis_quantity,basis_unit,qualifier,advertised_price)
+                   VALUES(1,'https://private.test','2026-12-16','2026-12-20','Hidden beans','hidden beans',
+                    100,1,1,'each','','$1.00')""")
     app.config['POSTER_EVENTS_ENABLED'] = True
     app.config['CHAT_COMPLETION'] = lambda *_: json.dumps({
         'kind': 'flyer', 'offers': [
@@ -485,22 +642,64 @@ def test_intake_routes_only_verbatim_flyer_rows_to_import_review(app, monkeypatc
     draft_rows = re.search(rb'<textarea\b[^>]*\bname="rows"[^>]*>(.*?)</textarea>', review, re.S)[1]
     assert b'Apples' in draft_rows and b'Bananas' not in draft_rows and b'Pears' not in draft_rows
     assert b'name="store_id"' in review and b'name="valid_from"' in review
+    assert b'<select name="visibility">' in review and b'<option value="private" selected' in review
     draft = re.search(rb'name="intake_draft" value="([^"]+)"', review)[1].decode()
     fields = {'_csrf': csrf(alice), 'intake_draft': draft, 'store_id': '1',
               'source': '' if paper else 'https://example.test/flyer', 'valid_from': '2026-12-16',
               'valid_to': '2026-12-20', 'rows': 'Apples\t$2.99/lb\tMember price'}
+    if visibility == 'shared':
+        fields['visibility'] = visibility
+    assert alice.post('/flyers/import', data={**fields, 'visibility': 'public'}).status_code == HTTPStatus.BAD_REQUEST
     preview = alice.post('/flyers/import', data=fields)
     assert preview.status_code == HTTPStatus.OK
     with sqlite3.connect(app.config['DATABASE']) as db:
-        assert db.execute('SELECT COUNT(*) FROM flyer_offers').fetchone() == (0,)
+        assert db.execute("SELECT COUNT(*) FROM flyer_offers WHERE title='Apples'").fetchone() == (0,)
+    assert f'name="visibility" value="{visibility}"'.encode() in preview.data
     signature = re.search(rb'name="review" value="([^"]+)"', preview.data)[1].decode()
-    approved = {**fields, 'review': signature}
+    approved = {**fields, 'review': signature, 'retain_history': '1'}
+    swapped = 'private' if visibility == 'shared' else 'shared'
+    assert alice.post('/flyers/import', data={**approved, 'visibility': swapped}).status_code == HTTPStatus.CONFLICT
+    bob = sign_in(app, 'bob', 'bob chat password')
+    assert bob.get(response.location).status_code == HTTPStatus.NOT_FOUND
+    document_id = response.location.rsplit('/', 1)[1]
+    assert bob.get(f'/documents/{document_id}/download').status_code == HTTPStatus.NOT_FOUND
+    assert bob.post('/flyers/import', data={**approved, '_csrf': csrf(bob)}).status_code == HTTPStatus.NOT_FOUND
     assert alice.post('/flyers/import', data=approved).status_code == HTTPStatus.FOUND
-    assert alice.post('/flyers/import', data=approved).status_code == HTTPStatus.CONFLICT
+    assert alice.post('/flyers/import', data=approved).status_code == HTTPStatus.NOT_FOUND
+    assert alice.get(response.location).status_code == HTTPStatus.NOT_FOUND
     if paper:
         with sqlite3.connect(app.config['DATABASE']) as db:
-            assert db.execute('SELECT source FROM flyer_offers').fetchall() == [('Paper flyer',)]
+            assert db.execute("SELECT source FROM flyer_offers WHERE title='Apples'").fetchall() == [('Paper flyer',)]
         assert b'href="Paper flyer"' not in alice.get('/flyers').data
+    other = bob.get('/flyers?q=Apples').data
+    assert (b'Member price' in other) == (visibility == 'shared')
+    assert b'Hidden beans' not in other and b'https://private.test' not in other
+    assert bob.get('/flyers/quick?store_id=1').status_code == HTTPStatus.NOT_FOUND
+    if visibility == 'shared':
+        monkeypatch.setattr('homehub.app.household_today', lambda db=None: date(2027, 1, 4))
+        assert b'Only expired offers' not in bob.get('/flyers?q=Apples').data
+        assert b'Price history' not in bob.get('/flyers?q=Apples').data
+        assert b'Price history' in alice.get('/flyers?q=Apples').data
+
+
+def test_existing_flyer_offers_remain_private_after_upgrade(app, monkeypatch):
+    monkeypatch.setattr('homehub.app.household_today', lambda db=None: date(2026, 12, 16))
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        if 'visibility' in {column[1] for column in db.execute('PRAGMA table_info(flyer_offers)')}:
+            db.execute('ALTER TABLE flyer_offers DROP COLUMN visibility')
+        db.execute('PRAGMA user_version=39')
+        db.execute("INSERT INTO flyer_stores(owner_id,name) VALUES(2,'Market')")
+        db.execute("""INSERT INTO flyer_offers(store_id,source,valid_from,valid_to,title,title_key,
+                    price_cents,offer_quantity,basis_quantity,basis_unit,qualifier,advertised_price)
+                   VALUES(1,'https://example.test','2026-12-16','2026-12-20','Legacy carrots','legacy carrots',
+                    100,1,1,'each','','$1.00')""")
+    upgraded = create_app(app.config)
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT visibility FROM flyer_offers').fetchone() == ('private',)
+    alice = sign_in(upgraded, 'alice', 'alice chat password')
+    bob = sign_in(upgraded, 'bob', 'bob chat password')
+    assert b'Legacy carrots' in alice.get('/flyers').data
+    assert b'Legacy carrots' not in bob.get('/flyers').data
 
 
 def test_intake_does_not_accept_a_clipped_flyer_line_or_mixed_classification():
@@ -568,8 +767,9 @@ def test_wizard_verifies_printed_nonnumeric_amounts(printed, name, note, expecte
     response = json.dumps({'kind': 'recipe', 'recipe': {'title': 'Pudding', 'ingredients': [
         {'quantity': '', 'unit': '', 'name': name, 'note': note}], 'steps': ['Mix well.']}})
     issues = []
-    kind, draft = intake_routing.decode(response, f'Pudding\n{printed}\nMix well.', issues=issues)
+    kind, drafts = intake_routing.decode(response, f'Pudding\n{printed}\nMix well.', issues=issues)
     assert kind == 'recipe'
+    draft, = drafts
     assert issues == []
     assert draft['ingredients'] == [
         {'quantity': expected_quantity, 'unit': '', 'name': name, 'note': expected_note},
@@ -612,7 +812,7 @@ def test_wizard_keeps_partial_recipe_editable_and_private_until_explicit_save(ap
         assert db.execute('SELECT COUNT(*) FROM recipes').fetchone() == (0,)
     form['_csrf'] = csrf(alice)
     assert alice.post('/recipes', data=form).status_code == HTTPStatus.FOUND
-    assert alice.post('/recipes', data=form).status_code == HTTPStatus.CONFLICT
+    assert alice.post('/recipes', data=form).status_code == HTTPStatus.NOT_FOUND
     with sqlite3.connect(app.config['DATABASE']) as db:
         assert db.execute('SELECT title,visibility FROM recipes').fetchall() == [('Pudding', 'private')]
         assert db.execute('SELECT quantity FROM recipe_ingredients WHERE name=?', ('sugar',)).fetchall() == [('2',)]
@@ -623,8 +823,9 @@ def test_wizard_keeps_recipe_fields_when_model_omits_the_method():
         {'quantity': '1', 'unit': 'cup', 'name': 'milk', 'note': ''},
     ]}})
     issues = []
-    kind, draft = intake_routing.decode(response, 'Pudding\n1 cup milk\nMix well.', issues=issues)
+    kind, drafts = intake_routing.decode(response, 'Pudding\n1 cup milk\nMix well.', issues=issues)
     assert kind == 'recipe'
+    draft, = drafts
     assert draft['title'] == 'Pudding' and draft['ingredients'][0]['name'] == 'milk'
     assert draft['steps'] == ['']
     assert draft['review']['steps'] == [1]
@@ -636,9 +837,10 @@ def test_wizard_marks_an_ingredient_on_a_clipped_source_line_for_review():
         {'quantity': '', 'unit': '', 'name': 'salt', 'note': 'pinch of'},
     ], 'steps': ['Mix well.']}})
     issues = []
-    kind, draft = intake_routing.decode(response, 'Pudding\nMix well.\npinch of salt',
+    kind, drafts = intake_routing.decode(response, 'Pudding\nMix well.\npinch of salt',
                                         truncated=True, issues=issues)
     assert kind == 'recipe'
+    draft, = drafts
     assert draft['ingredients'][0]['name'] == 'salt'
     assert draft['review']['ingredients'] == [1]
     assert any('Ingredient 1: Not found in the source' in issue for issue in issues)

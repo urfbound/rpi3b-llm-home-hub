@@ -1,35 +1,66 @@
 {% extends 'base.html' %}
+{% from 'form_controls.html' import field_error, form_error_notice %}
 {% block page_title %}Document review · {% endblock %}
+{% macro visibility_choice(visibility='private') %}
+  <label>Visibility<select name="visibility">
+    <option value="private"{% if visibility != 'shared' %} selected{% endif %}>Private</option>
+    <option value="shared"{% if visibility == 'shared' %} selected{% endif %}>Shared with the household</option>
+  </select></label>
+{% endmacro %}
 {% block content %}
 <section class="panel">
-  <h1>{{ 'Review recipe' if kind == 'recipe' else 'Review flyer' }}</h1>
+  <h1>{{ ('Review recipes' if multiple else 'Review recipe') if kind == 'recipe' else 'Review flyer' }}</h1>
   <p><a href="{{ url_for('download_document', document_id=poster.id) }}">Open source: {{ poster.filename }}</a></p>
   {% if kind == 'recipe' %}
-    {% set recipe_review = draft.review|default({'title': false, 'ingredients': [], 'steps': []}) %}
+    {% set uncertain = namespace(found=false) %}
+    {% for _, recipe in recipes if recipe.review is defined %}
+      {% if recipe.review.title or recipe.review.ingredients or recipe.review.steps %}{% set uncertain.found = true %}{% endif %}
+    {% endfor %}
+    {% set recipe_needs_review = uncertain.found %}
   {% endif %}
   {% include 'wizard_source.html' %}
   {% if saved %}
   <p>This draft was saved.</p>
   {% elif kind == 'recipe' %}
-  <p>Check the extracted recipe against the source. Fill in the serving count and adjust ingredients or steps before saving.</p>
-  <form class="recipe-create" method="post" action="{{ url_for('add_recipe') }}" data-unsaved-form>
+  <p>{{ 'Save or drop each recipe separately.' if multiple else 'Check the recipe against the source.' }} Enter the serving count before saving.</p>
+  {% for candidate_index, draft in recipes %}
+  {% set retry = recipe_retry if candidate_index == recipe_retry_index else none %}
+  {% set values = retry.recipe if retry else draft %}
+  {% set form_error = retry.form_error if retry else none %}
+  {% if multiple %}
+  <details{% if retry or (not recipe_retry and loop.first) %} open{% endif %}>
+    <summary>Recipe {{ draft.source_number|default(candidate_index + 1) }}{% if draft.title %}: {{ draft.title }}{% endif %}</summary>
+  {% endif %}
+  {% set recipe_review = draft.review|default({'title': false, 'ingredients': [], 'steps': []}) %}
+  {% set recipe_rows_suffix = '-' ~ candidate_index %}
+  {% set token = token_prefix ~ candidate_index %}
+  <form class="recipe-create" method="post" action="{{ url_for('add_recipe') }}" data-unsaved-form{% if retry %} data-unsaved-draft{% endif %}>
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
     <input type="hidden" name="intake_draft" value="{{ token }}">
-    <input type="hidden" name="visibility" value="private">
-    <label{% if recipe_review.title %} class="callout"{% endif %}>Name{% if recipe_review.title %} (check source){% endif %}<input name="title" value="{{ draft.title }}" maxlength="{{ limits.RECIPE_TITLE_MAXIMUM }}" required></label>
-    <label>Description<input name="description" maxlength="{{ limits.RECIPE_DESCRIPTION_MAXIMUM }}"></label>
-    <label>Servings<input type="number" name="default_servings" min="{{ limits.RECIPE_SERVING_MINIMUM }}" max="{{ limits.RECIPE_SERVING_MAXIMUM }}" required></label>
-    {% set ingredients = draft.ingredients %}
-    {% set steps = draft.steps %}
+    {{ form_error_notice(form_error) }}
+    {{ visibility_choice(values.visibility|default('private')) }}
+    <label{% if recipe_review.title %} class="callout"{% endif %}>Name{% if recipe_review.title %} (check source){% endif %}<input name="title" value="{{ values.title|default('') }}" maxlength="{{ limits.RECIPE_TITLE_MAXIMUM }}"{{ field_error(form_error, 'title') }} required></label>
+    <label>Description<input name="description" value="{{ values.description|default('') }}" maxlength="{{ limits.RECIPE_DESCRIPTION_MAXIMUM }}"{{ field_error(form_error, 'description') }}></label>
+    <label>Servings<input type="number" name="default_servings" value="{{ values.default_servings|default('') }}" min="{{ limits.RECIPE_SERVING_MINIMUM }}" max="{{ limits.RECIPE_SERVING_MAXIMUM }}"{{ field_error(form_error, 'default_servings') }} required></label>
+    {% set ingredients = retry.ingredients if retry else draft.ingredients %}
+    {% set steps = retry.steps if retry else draft.steps %}
     {% include 'recipe_rows.html' %}
-    <button class="primary">Save private recipe</button>
+    <button class="primary">Save recipe</button>
   </form>
+  <form method="post" action="{{ url_for('drop_intake_recipe') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="intake_draft" value="{{ token }}">
+    <button type="submit">Drop recipe</button>
+  </form>
+  {% if multiple %}</details>{% endif %}
+  {% endfor %}
   {% else %}
   <p>Choose the tracked store and enter the printed edition dates. Check the offers and restrictions against the source.</p>
   {% if not stores %}<p><a href="{{ url_for('flyers_page') }}">Add a tracked store in Flyers</a> before continuing.</p>{% endif %}
   <form method="post" action="{{ url_for('flyer_import') }}" data-unsaved-form>
     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-    <input type="hidden" name="intake_draft" value="{{ token }}">
+    <input type="hidden" name="intake_draft" value="{{ token_prefix }}0">
+    {{ visibility_choice() }}
     <label>Store<select name="store_id" required>
       <option value="">Choose a tracked store</option>
       {% for store in stores %}<option value="{{ store.id }}">{{ store.name }}</option>{% endfor %}
