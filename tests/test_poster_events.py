@@ -357,14 +357,19 @@ def test_wizard_normalizes_caps_in_the_prefill_but_preserves_source_and_evidence
         expected = [b'value="PTA Night at the Library"', b'Join us at 6 PM. Bring a book. See HTTPS://EXAMPLE.TEST/FAQ',
                     b'name="event_date" value="2027-03-15"', b'name="start_time" value="18:00"']
     elif route == 'recipe':
-        source = 'WARTIME BBQ CARROTS\n2 OZ CARROTS GRATED\nMIX WELL. BAKE AT 350°F.\nLet stand.'
+        source = ('WARTIME BBQ Carrots\n2 OZ CARROTS finely GRATED\n'
+                  'MIX well. BAKE AT 350°F.\nLet stand.\nPINCH OF SALT')
         reply = {'kind': route, 'recipe': {
-            'title': 'WARTIME BBQ CARROTS',
-            'ingredients': [{'quantity': '2', 'unit': 'OZ', 'name': 'CARROTS', 'note': 'GRATED'}],
-            'steps': ['MIX WELL. BAKE AT 350°F.', 'Let stand.', 'SERVE WARM.'],
+            'title': 'WARTIME BBQ Carrots',
+            'ingredients': [
+                {'quantity': '2', 'unit': 'OZ', 'name': 'CARROTS', 'note': 'finely GRATED'},
+                {'quantity': 'PINCH OF', 'unit': '', 'name': 'SALT', 'note': ''},
+            ],
+            'steps': ['MIX well. BAKE AT 350°F.', 'Let stand.', 'SERVE WARM.'],
         }}
         expected = [b'value="Wartime BBQ Carrots"', b'name="ingredient_quantity" value="2"',
-                    b'name="ingredient_unit" value="OZ"', b'value="carrots"', b'value="grated"',
+                    b'name="ingredient_unit" value="oz"', b'value="carrots"', b'value="finely grated"',
+                    b'name="ingredient_quantity" value="pinch of"',
                     'Mix well. Bake at 350°F.'.encode(), b'Let stand.', b'Serve warm.',
                     b'recipe-step-row callout']
     else:
@@ -526,7 +531,7 @@ def test_intake_routes_recipe_and_requires_a_single_explicit_save(app, visibilit
     assert alice.post('/recipes', data=form).status_code == HTTPStatus.BAD_REQUEST
     form.update(category='Lunch', tags='Quick, On toast')
     assert alice.post('/recipes', data=form).status_code == HTTPStatus.FOUND
-    assert b'>Toast</a>' in alice.get('/recipes?category=Lunch&tag=on+toast').data
+    assert b' Toast</a>' in alice.get('/recipes?category=Lunch&tag=on+toast').data
     assert alice.post('/recipes', data=form).status_code == HTTPStatus.NOT_FOUND
     assert alice.get(response.location).status_code == HTTPStatus.NOT_FOUND
     bob = sign_in(app, 'bob', 'bob chat password')
@@ -717,6 +722,12 @@ def test_intake_does_not_accept_a_clipped_flyer_line_or_mixed_classification():
 
 
 @pytest.mark.parametrize(('printed', 'quantity', 'unit', 'name', 'expected'), [
+    ('1 1/2 cups sugar', '1 1/2 cups', '', 'sugar', ('1 1/2', 'cups')),
+    ('1½ fluid ounces milk', '1½ fluid', 'ounces', 'milk', ('1½', 'fluid ounces')),
+    ('2.5 tsp salt', '2.5 tsp', '', 'salt', ('2.5', 'tsp')),
+    ('2cups sugar', '2cups', '', 'sugar', ('2', 'cups')),
+    ('1 to 2 cups sugar', '1 to 2 cups', '', 'sugar', ('1 to 2 cups', '')),
+    ('1 cup sugar', '2 cups', '', 'sugar', None),
     ('1 1/2 white sugar', '1.5', '', 'white sugar', ('1 1/2', '')),
     ('½ pint milk', '0.5', 'pint', 'milk', ('½', 'pint')),
     ('pinch of salt', 'pinch', '', 'salt', ('pinch of', '')),

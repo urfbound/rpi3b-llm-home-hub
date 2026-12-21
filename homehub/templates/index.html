@@ -1,5 +1,6 @@
 {% extends 'base.html' %}
 {% from 'form_controls.html' import confirm_delete, field_error, form_error_notice, people_choices %}
+{% from 'recipe_visibility.html' import visibility_icon, visibility_symbol %}
 {% macro agenda_events(entries) %}
   <ul class="calendar-agenda-events">
     {% for event in entries %}
@@ -7,7 +8,7 @@
     {% endfor %}
   </ul>
 {% endmacro %}
-{% block page_title %}{{ selected_date|friendly_date if page_mode == 'calendar' and selected_date else
+{% block page_title %}{% if recipe_preview %}{{ visibility_symbol(recipe_preview.visibility) }} {{ recipe_preview.title }} · {% endif %}{{ selected_date|friendly_date if page_mode == 'calendar' and selected_date else
   {'home': 'Today at home', 'calendar': 'Calendar', 'recipes': 'Recipes', 'lists': 'Lists'}[page_mode] }} · {% endblock %}
 {% block content %}
 {% set new_event_url = url_for('new_event', date=selected_date if page_mode == 'calendar' else none) %}
@@ -499,7 +500,7 @@
     {% if recipe_preview %}
     <section class="panel recipe-preview" id="recipe-preview" tabindex="-1" aria-labelledby="recipe-preview-title">
       <div class="recipe-preview-heading">
-        <h2 id="recipe-preview-title">{{ recipe_preview.title }}</h2>
+        <h2 id="recipe-preview-title">{{ visibility_icon(recipe_preview.visibility) }} {{ recipe_preview.title }}</h2>
         <a href="{{ library_url() }}">Close preview</a>
       </div>
       <p class="muted">{{ recipe_preview.category or 'Needs category' }} · Serves {{ recipe_preview.default_servings }}</p>
@@ -515,7 +516,7 @@
       {% if recipes %}
       <ul class="recipe-cards">
         {% for r in recipes %}
-        <li><a href="{{ library_url(preview=r.id) }}"{% if recipe_preview and recipe_preview.id == r.id %} aria-current="true"{% endif %}>{{ r.title }}</a><small class="muted">{{ r.category or 'Needs category' }}</small></li>
+        <li><a href="{{ library_url(preview=r.id) }}"{% if recipe_preview and recipe_preview.id == r.id %} aria-current="true"{% endif %}>{{ visibility_icon(r.visibility) }} {{ r.title }}</a><small class="muted">{{ r.category or 'Needs category' }}</small></li>
         {% endfor %}
       </ul>
       {% endif %}

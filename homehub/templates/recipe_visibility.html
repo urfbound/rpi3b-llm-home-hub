@@ -1,0 +1,8 @@
+{% macro visibility_symbol(visibility) -%}
+  {{ '🔒' if visibility == 'private' else '👥' }}
+{%- endmacro %}
+
+{% macro visibility_icon(visibility) -%}
+  {% set label = 'Private' if visibility == 'private' else 'Shared with household' -%}
+  <span role="img" aria-label="{{ label }}" title="{{ label }}">{{ visibility_symbol(visibility) }}</span>
+{%- endmacro %}

@@ -1,5 +1,6 @@
 {% extends 'base.html' %}
-{% block page_title %}{{ recipe['title'] }} · {% endblock %}
+{% from 'recipe_visibility.html' import visibility_icon, visibility_symbol %}
+{% block page_title %}{{ visibility_symbol(recipe['visibility']) }} {{ recipe['title'] }} · {% endblock %}
 {% block content %}
 <section class="panel recipe-detail">
   <div class="recipe-detail-actions">
@@ -8,7 +9,7 @@
     {% if can_delete %}<button type="button" class="danger" onclick="document.getElementById('delete-recipe-dialog').showModal()">Delete recipe</button>{% endif %}
   </div>
   <p class="eyebrow">{{ recipe['category'] or 'Needs category' }}</p>
-  <h1>{{ recipe['title'] }}</h1>
+  <h1>{{ visibility_icon(recipe['visibility']) }} {{ recipe['title'] }}</h1>
   {% if recipe['description'] %}<p class="muted">{{ recipe['description'] }}</p>{% endif %}
   {% if recipe_tags %}<p class="muted"><strong>Tags:</strong> {{ recipe_tags|join(', ') }}</p>{% endif %}
   <p class="recipe-servings">Default recipe makes <strong>{{ recipe['default_servings'] }}</strong> servings.</p>

@@ -296,6 +296,10 @@ approves the completed change.
   tags. Wizard review lets the user confirm or change a model suggestion
   before saving. Schema v41 preserves older recipes under Needs category
   until the owner classifies them.
+- Wizard recipe review separates units from leading numeric amounts and
+  normalizes block capitals across pre-filled text fields. Recipe titles in
+  the library, previews, and detail pages indicate household sharing or
+  private access, including private recipes with an allowlist.
 
 ### Calendar
 
