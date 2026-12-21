@@ -85,7 +85,7 @@ def test_recipe_creation_is_easy_to_find_even_with_existing_recipes(client):
     sign_in(client)
     client.post('/recipes', data=recipe_form(client))
     page = client.get('/recipes').data
-    assert page.index(b'New recipe') < page.index(b'>Lemon pasta</a>')
+    assert page.index(b'New recipe') < page.index(b' Lemon pasta</a>')
     assert b'<label>Ingredient' in page
     assert b'<a class="skip-link" href="#main-content">Skip to content</a>' in page
     assert '<title>Recipes · Home Hub</title>'.encode() in page
@@ -102,7 +102,7 @@ def test_recipe_requires_one_known_category(client, category):
     assert response.status_code == HTTPStatus.BAD_REQUEST
     assert b'Choose a recipe category' in response.data
     assert b'value="Quick, Easy"' in response.data
-    assert b'>Lemon pasta</a>' not in client.get('/recipes').data
+    assert b'Lemon pasta' not in client.get('/recipes').data
 
 
 @pytest.mark.parametrize('tags', ['x' * 33, ', '.join(f'Tag {i}' for i in range(13))])
@@ -110,7 +110,7 @@ def test_recipe_rejects_tags_over_the_limit(client, tags):
     sign_in(client)
     response = client.post('/recipes', data=recipe_form(client, tags=tags))
     assert response.status_code == HTTPStatus.BAD_REQUEST
-    assert b'>Lemon pasta</a>' not in client.get('/recipes').data
+    assert b'Lemon pasta' not in client.get('/recipes').data
 
 
 def test_recipe_category_and_tag_filters_compose_and_results_open_a_preview(client):
@@ -131,12 +131,12 @@ def test_recipe_category_and_tag_filters_compose_and_results_open_a_preview(clie
     assert library.count(b'>Quick</a>') == 1
     page = client.get('/recipes?q=lemon&category=Breakfast&tag=quick').data
     assert b'preview=1#recipe-preview' in page
-    assert b'>Lemon oats</a>' in page
+    assert b' Lemon oats</a>' in page
     for title in (b'Lemon pie', b'Lemon pancakes', b'Berry oats'):
         assert title not in page
     preview = client.get('/recipes?q=lemon&category=Breakfast&tag=quick&preview=1').data
     assert preview.index(b'class="library-search"') < preview.index(b'id="recipe-preview"')
-    assert b'<h2 id="recipe-preview-title">Lemon oats</h2>' in preview
+    assert b' Lemon oats</h2>' in preview
     assert b'href="/recipes/1">Open recipe</a>' in preview
     detail = client.get('/recipes/1').data
     assert b'Breakfast' in detail and b'Quick' in detail and b'EASY' in detail
@@ -156,12 +156,12 @@ def test_existing_recipe_stays_viewable_and_can_be_classified_after_upgrade(clie
     upgraded = create_app(client.application.config).test_client()
     sign_in(upgraded)
     assert b'>Needs category</a>' in upgraded.get('/recipes').data
-    assert b'>Old tea</a>' in upgraded.get('/recipes?category=uncategorized').data
+    assert b' Old tea</a>' in upgraded.get('/recipes?category=uncategorized').data
     assert b'Boil water.' in upgraded.get('/recipes/1').data
     assert upgraded.post('/recipes/1/edit', data=recipe_form(
         upgraded, title='Old tea', category='Drinks',
     )).status_code == HTTPStatus.FOUND
-    assert b'>Old tea</a>' in upgraded.get('/recipes?category=Drinks').data
+    assert b' Old tea</a>' in upgraded.get('/recipes?category=Drinks').data
     assert b'>Needs category</a>' not in upgraded.get('/recipes').data
 
 

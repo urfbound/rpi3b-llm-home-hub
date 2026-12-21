@@ -80,9 +80,14 @@ def test_private_recipe_is_visible_only_to_owner_allowlist_and_admin(app):
     house = sign_in(app, 'house')
     admin = sign_in(app, 'alex')
 
-    assert bob.get(f'/recipes/{recipe_id}').status_code == HTTPStatus.OK
+    detail = bob.get(f'/recipes/{recipe_id}')
+    assert detail.status_code == HTTPStatus.OK
+    assert '<title>🔒 House soup · Home Hub</title>'.encode() in detail.data
+    assert 'title="Private">🔒</span>'.encode() in detail.data
     assert b'House soup' in bob.get('/recipes').data
-    assert carol.get(f'/recipes/{recipe_id}').status_code == HTTPStatus.NOT_FOUND
+    denied = carol.get(f'/recipes/{recipe_id}')
+    assert denied.status_code == HTTPStatus.NOT_FOUND
+    assert b'House soup' not in denied.data
     assert carol.get(f'/recipes/{recipe_id}?servings=8').status_code == HTTPStatus.NOT_FOUND
     assert b'House soup' not in carol.get('/recipes').data
     assert carol.post(f'/recipes/{recipe_id}/notes', data={
@@ -90,6 +95,18 @@ def test_private_recipe_is_visible_only_to_owner_allowlist_and_admin(app):
     }).status_code == HTTPStatus.NOT_FOUND
     assert house.get(f'/recipes/{recipe_id}').status_code == HTTPStatus.NOT_FOUND
     assert admin.get(f'/recipes/{recipe_id}').status_code == HTTPStatus.OK
+
+
+def test_recipe_visibility_is_shown_in_shared_and_private_titles(app):
+    shared = seed_recipe(app)
+    private = seed_recipe(app, visibility='private')
+    alex = sign_in(app, 'alex')
+    for recipe_id, icon, label in ((shared, '👥', 'Shared with household'), (private, '🔒', 'Private')):
+        detail = alex.get(f'/recipes/{recipe_id}').data
+        assert f'<title>{icon} House soup · Home Hub</title>'.encode() in detail
+        library = alex.get(f'/recipes?preview={recipe_id}').data
+        assert f'<title>{icon} House soup · Recipes · Home Hub</title>'.encode() in library
+        assert library.count(f'title="{label}">{icon}</span>'.encode()) == 2
 
 
 def test_recipe_tag_cloud_and_preview_follow_recipe_access(app):
@@ -103,7 +120,7 @@ def test_recipe_tag_cloud_and_preview_follow_recipe_access(app):
     assert bob.post('/recipes/1/edit', data=recipe_edit_payload(
         bob, category='Lunch', tags='New secret', allowed_user_ids=[],
     )).status_code == HTTPStatus.FOUND
-    assert b'>House soup</a>' in bob.get('/recipes?category=Lunch&tag=new+secret').data
+    assert b' House soup</a>' in bob.get('/recipes?category=Lunch&tag=new+secret').data
     assert b'Secret family tag' not in bob.get('/recipes').data
     page = carol.get('/recipes?preview=1').data
     assert b'House soup' not in page

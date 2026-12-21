@@ -193,9 +193,10 @@ REVIEW_ACRONYMS = frozenset('BBQ PTA DIY DJ TV USB VIP RSVP LGBTQ NASA YMCA UK U
 TITLE_SMALL_WORDS = frozenset('a an and as at but by for in of on or the to via'.split())
 
 
-def review_case(value, style='sentence'):
+def review_case(value, style='sentence', *, word_by_word=False):
     """Tidy block capitals only; do not guess the intent of mixed-case text."""
-    if not value.isupper():
+    block_caps = value.isupper()
+    if not word_by_word and not block_caps:
         return value
     words = list(REVIEW_WORD.finditer(value))
     parts = []
@@ -206,7 +207,8 @@ def review_case(value, style='sentence'):
         word = match[0]
         lower = word.lower()
         parts.append(gap)
-        if (word in REVIEW_ACRONYMS or word == 'I' or gap.endswith('°')
+        if (not word.isupper() or word in REVIEW_ACRONYMS or word == 'I' or gap.endswith('°')
+                or (index == 0 and word == 'A' and not block_caps)
                 or any(character.isdigit() for character in word)
                 or '.' in word or '://' in word
                 or (word in ('AM', 'PM') and previous.isdigit())
@@ -231,11 +233,12 @@ def event_for_review(event):
 
 def recipe_for_review(draft):
     ingredients = [
-        {**item, 'name': review_case(item['name'], 'lower'), 'note': review_case(item['note'], 'lower')}
+        {field: review_case(value, 'lower', word_by_word=True) for field, value in item.items()}
         for item in draft['ingredients']
     ]
-    return {**draft, 'title': review_case(draft['title'], 'title'), 'ingredients': ingredients,
-            'steps': [review_case(step) for step in draft['steps']]}
+    return {**draft, 'title': review_case(draft['title'], 'title', word_by_word=True),
+            'ingredients': ingredients,
+            'steps': [review_case(step, word_by_word=True) for step in draft['steps']]}
 
 
 def flyer_for_review(draft):
@@ -266,7 +269,7 @@ def source_phrase(phrase, evidence):
     return re.search(rf'(?<!\w){re.escape(phrase)}(?!\w)', evidence) is not None
 
 
-def printed_quantity(amount, suffix, source):
+def printed_quantity(amount, suffix, source, *, has_unit):
     # Read whole quantities before comparing values. A substring such as 1/2
     # inside 1 1/2 is not evidence for a half portion.
     quantities = []
@@ -276,7 +279,7 @@ def printed_quantity(amount, suffix, source):
             if QUANTITY_PREFIX.search(line[0][:start]) or parse_recipe_amount(token[0]) != amount:
                 continue
             after = source[line.start() + end:]
-            if (after and after[0].isspace() and
+            if (after and (after[0].isspace() or (has_unit and after[0].isalpha())) and
                     re.match(rf'{re.escape(suffix)}(?!\w)', normalized(after)) and
                     token[0] not in quantities):
                 quantities.append(token[0])
@@ -303,23 +306,32 @@ def nonnumeric_ingredient(item, source):
 
 def reconcile_ingredient(item, source):
     quantity, unit, name, note = item.values()
+    number = QUANTITY_NUMBER.match(quantity)
+    if number:
+        trailing = quantity[number.end():].lstrip()
+        # Do not split ranges or other amounts that contain another number.
+        if (trailing and trailing[0].isalpha()
+                and not any(character.isnumeric() for character in trailing)):
+            quantity = number[0]
+            unit = ' '.join(filter(None, (trailing, unit)))
+
     amount = parse_recipe_amount(quantity)
     if amount is None:
         return nonnumeric_ingredient(item, source)
 
     suffix = ' '.join(filter(None, (unit, name, note)))
-    quantities = printed_quantity(amount, suffix, source)
+    quantities = printed_quantity(amount, suffix, source, has_unit=bool(unit))
     if quantity not in quantities:
         if len(quantities) != 1:
-            return item, False
-        item['quantity'] = quantities[0]
+            return {**item, 'quantity': quantity, 'unit': unit}, False
+        quantity = quantities[0]
 
     if len(unit) > INGREDIENT_FIELDS['unit']:
         modifier, _, rest = unit.partition(' ')
         if modifier.casefold() in {'heaped', 'heaping', 'level', 'rounded', 'scant'}:
-            item['quantity'] += f' {modifier}'
-            item['unit'] = rest
-    return item, True
+            quantity += f' {modifier}'
+            unit = rest
+    return {**item, 'quantity': quantity, 'unit': unit}, True
 
 
 def draft_text(value):
