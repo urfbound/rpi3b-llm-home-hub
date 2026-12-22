@@ -370,5 +370,36 @@
     global.addEventListener('load', () => global.navigator.serviceWorker.register('/service-worker.js').catch(() => {}));
   }
   bindLogoutPrivacyControl();
-  if (!bindOfflinePage()) startListPage();
+  if (global.document.querySelector('[data-away-offline]')) {
+    // A phone can move from cellular to the LAN without an online event.
+    let checking = false;
+    async function reconnect() {
+      if (checking || global.document.hidden) return;
+      checking = true;
+      const target = '/lists?kind=shopping';
+      try {
+        const response = await global.fetch(target, {
+          method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(10000),
+        });
+        if (response.ok && !global.document.hidden) {
+          const path = new URL(response.url).pathname;
+          if (path === '/login' || path === '/lists') {
+            global.location.replace(path === '/login' ? path : target);
+          }
+        }
+      } catch (_) {
+        // Leave the saved list available until the hub responds.
+      } finally {
+        checking = false;
+      }
+    }
+    global.addEventListener('online', reconnect);
+    global.addEventListener('focus', reconnect);
+    global.addEventListener('pageshow', event => { if (event.persisted) reconnect(); });
+    global.document.addEventListener('visibilitychange', reconnect);
+    global.setInterval(reconnect, 30000);
+    bindOfflinePage();
+  } else {
+    startListPage();
+  }
 })(typeof window === 'undefined' ? globalThis : window);

@@ -274,8 +274,10 @@ approves the completed change.
    implemented and merged: pending changes persist across reconnects, while
    sync rechecks login and list permissions and reports concurrent edits and
    deleted items for review. The offline shell now initializes its saved-list
-   state and refreshes its cached copy after deployment. Browser QA remains for
-   the service-worker/offline flow on an HTTPS phone browser.
+   state and refreshes its cached copy after deployment. It checks for LAN
+   recovery on resume, reconnect and every 30 seconds while visible. Verify
+   on HTTPS phones with both valid and expired sessions after leaving Wi-Fi
+   and returning with pending checkbox changes.
 
 ### Recipes
 

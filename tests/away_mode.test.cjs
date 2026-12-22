@@ -2,6 +2,42 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const away = require('../homehub/static/away-mode.js');
 
+test('offline shell retries on wake and returns through login without a saved list', async () => {
+  const events = {};
+  const destinations = [];
+  const page = {querySelector: () => ({})};
+  let reachable = false;
+  const window = {
+    document: {
+      querySelector: selector => selector === '[data-away-offline]' ? page : null,
+      addEventListener(name, fn) { events[name] = fn; },
+    },
+    localStorage: {getItem: () => null},
+    navigator: {},
+    addEventListener(name, fn) { events[name] = fn; },
+    setInterval(fn) { events.retry = fn; },
+    async fetch(url, options) {
+      assert.equal(options.cache, 'no-store');
+      assert.equal(options.method, 'HEAD');
+      if (!reachable) throw Error('LAN unavailable');
+      return {ok: true, url: 'https://hub.test/login'};
+    },
+    location: {replace(url) { destinations.push(url); }},
+  };
+  require('node:vm').runInNewContext(require('node:fs').readFileSync(
+    require.resolve('../homehub/static/away-mode.js'), 'utf8'), {window, AbortSignal, URL});
+  await events.online();
+  await events.retry();
+  assert.deepEqual(destinations, []);
+  reachable = true;
+  window.document.hidden = true;
+  await events.retry();
+  assert.deepEqual(destinations, []);
+  window.document.hidden = false;
+  await events.visibilitychange();
+  assert.deepEqual(destinations, ['/login']);
+});
+
 test('offline state is separated per user and list', () => {
   assert.notEqual(away.storageKey(1, 5), away.storageKey(2, 5));
   assert.notEqual(away.storageKey(1, 5), away.storageKey(1, 6));
