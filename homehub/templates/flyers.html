@@ -4,6 +4,21 @@
   {{ offer.advertised_price }}{% if offer.qualifier %} · {{ offer.qualifier }}{% endif %}
   <small>{{ offer.valid_from|friendly_date }} to {{ offer.valid_to|friendly_date }} · {% if offer.source == 'Paper flyer' %}Paper flyer{% else %}<a href="{{ offer.source }}" rel="noreferrer">Source</a>{% endif %}</small>
 {% endmacro %}
+{% macro ingredient_form(offer) %}
+  <details>
+    <summary>{{ 'Recipe ingredient: ' ~ offer.ingredient_name if offer.ingredient_name else 'Confirm recipe ingredient' }}</summary>
+    <form method="post" action="{{ url_for('flyer_confirm_ingredient', offer_id=offer.id) }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <input type="hidden" name="store_id" value="{{ offer.store_id }}">
+      <input type="hidden" name="title_key" value="{{ offer.title_key }}">
+      <label>Confirm ingredient for {{ offer.title }}
+        <input name="ingredient" value="{{ offer.ingredient_name or '' }}" maxlength="{{ limits.RECIPE_INGREDIENT_NAME_MAXIMUM }}">
+      </label>
+      <button type="submit">Save ingredient</button>
+      {% if offer.ingredient_name %}<small>Leave blank to clear.</small>{% endif %}
+    </form>
+  </details>
+{% endmacro %}
 {% macro edition_list(saved_editions, today) %}
   <ul>{% for (source, start, end), offers in saved_editions.items() %}
     <li><details>
@@ -74,7 +89,9 @@
     <li><details>
       <summary>{{ title }}</summary>
       <ul>{% for offer in offers %}
-        <li><strong>{{ store_names[offer.store_id] }}</strong> · {{ offer_line(offer) }}{% if offer.id in winners %} · Lowest comparable unit price{% endif %}</li>
+        <li><strong>{{ store_names[offer.store_id] }}</strong> · {{ offer_line(offer) }}{% if offer.id in winners %} · Lowest comparable unit price{% endif %}
+          {% if current_user.account_kind == 'person' and offer.store_id in owned_store_ids %}{{ ingredient_form(offer) }}{% endif %}
+        </li>
       {% endfor %}</ul>
     </details></li>
     {% endfor %}
@@ -106,27 +123,34 @@
   <h2>Low-cost recipes</h2>
   <p><a href="{{ url_for('flyers_page', recipes='1') }}">Estimate recipes from current offers</a></p>
   {% if recipe_prices is not none %}
-  <p class="muted">Estimated cost of the ingredients used, per serving. Full packages can cost more; prices may come from different stores.</p>
-  <ol>{% for cost, title in recipe_prices %}<li>{{ title }} · ${{ cost }} per serving</li>
-    {% else %}<li>No recipes have a complete comparable estimate.</li>{% endfor %}</ol>
-  {% if missing_recipes %}<p>{{ missing_recipes }} recipes left unranked because a price or compatible quantity was missing.</p>{% endif %}
-  {% if partial_recipe_deals %}
-  <h3>Recipes with flyer deals</h3>
-  <ul>{% for priced, recipe, deals in partial_recipe_deals %}
+  <h3 id="recipe-deals">Recipes with flyer deals</h3>
+  {% if recipe_deals %}
+  {% if recipe_deal_count > recipe_deals|length %}<p class="muted">Showing {{ recipe_deals|length }} of {{ recipe_deal_count }} recipes with matches.</p>{% endif %}
+  <ul>{% for confirmed, priced, possible, recipe, deals in recipe_deals %}
     <li><details>
-      <summary>{{ recipe.title }} · {{ priced }} of {{ deals|length }} ingredients priced</summary>
+      <summary>{{ recipe.title }} · {{ confirmed }} confirmed{% if possible %}, {{ possible }} possible{% endif %} · {{ priced }} of {{ deals|length }} ingredients priced</summary>
       <p><a href="{{ url_for('recipe_detail', recipe_id=recipe.id) }}">Open recipe</a></p>
       <ul>{% for deal in deals %}
         <li><strong>{{ deal.name }}</strong> ·
           {% if deal.cents is not none %}${{ '%.2f'|format(deal.cents / 100) }} for recipe quantity
           {% else %}{{ deal.status }}{% endif %}
           {% if deal.offer %}<br><span>{{ deal.offer.title }}</span> · {{ store_names[deal.offer.store_id] }}
-            · {{ offer_line(deal.offer) }}{% endif %}
+            · {{ offer_line(deal.offer) }}
+            {% if (not deal.confirmed or deal.offer.ingredient_name) and deal.offer.store_id in owned_store_ids %}
+              {{ ingredient_form(deal.offer) }}
+            {% endif %}
+          {% endif %}
         </li>
       {% endfor %}</ul>
     </details></li>
   {% endfor %}</ul>
+  {% else %}<p>No recipe ingredients matched current offers.</p>
   {% endif %}
+  <h3>Complete per-serving estimates</h3>
+  <p class="muted">Estimated cost of the ingredients used, per serving. Full packages can cost more; prices may come from different stores.</p>
+  <ol>{% for cost, title in recipe_prices %}<li>{{ title }} · ${{ cost }} per serving</li>
+    {% else %}<li>No recipes have a complete comparable estimate.</li>{% endfor %}</ol>
+  {% if missing_recipes %}<p>{{ missing_recipes }} recipes left unranked because a price or compatible quantity was missing.</p>{% endif %}
   {% endif %}
 </section>
 <section class="panel" id="tracked-stores">

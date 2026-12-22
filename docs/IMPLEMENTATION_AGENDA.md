@@ -1229,8 +1229,14 @@ workflow is validated. Nothing contacts retailers or an agent from this tab.
   unambiguous sizes in existing offer titles without rewriting them. It
   recognizes explicitly labeled brand text (for example, an optional
   `(brand: …)` in a product title) without relying on a brand catalog.
-  Unverified name matches, incompatible units, and missing prices are shown
-  under Recipes with flyer deals without counting them toward ranked totals.
+  Deal discovery leads with recipes that use confirmed offers and separates
+  possible matches, missing package information, and incompatible measures
+  from complete per-serving estimates. Preparation words and reviewed food
+  variants improve matching without treating neighboring products as the
+  same ingredient. Store owners can confirm or clear a recipe ingredient
+  for an exact published title; it is reused for that store in later
+  editions and follows the visibility of each offer. The v42 upgrade
+  preserves existing flyer offers and adds this store-scoped mapping.
 - **Quick manual entry is available.** Open a tracked store's saved official
   flyer link in a separate tab, then log a price from a shopping-list item
   or enter up to five offers at once. A store's latest unexpired edition

@@ -4019,7 +4019,7 @@ def create_app(test_config=None):
         editions, catalog = flyers.tracked_editions(db, owner, today)
         digest = None
         recipe_prices = None
-        partial_recipe_deals = []
+        recipe_deals = []
         if list_id:
             shopping_list = visible_list(db, g.user, list_id)
             if shopping_list['kind'] != 'shopping':
@@ -4034,7 +4034,7 @@ def create_app(test_config=None):
                 rows = [row for offers in results.values() for row in offers]
                 featured = flyers.best_prices(rows)
                 digest.append((item['text'], [row for row in rows if row['id'] in featured]))
-        if request.args.get('recipes') == '1':
+        if request.args.get('recipes') == '1' and g.user['account_kind'] == 'person':
             recipe_prices = []
             missing_recipes = 0
             exact_offers, offers_by_word = recipe_offer_index(catalog)
@@ -4045,16 +4045,20 @@ def create_app(test_config=None):
                 )
                 deals = [ingredient_deal(row, exact_offers, offers_by_word) for row in ingredients]
                 priced = sum(deal.cents is not None for deal in deals)
+                confirmed = sum(deal.confirmed for deal in deals)
+                possible = sum(deal.offer is not None and not deal.confirmed for deal in deals)
                 if deals and priced == len(deals):
                     total = sum(deal.cents for deal in deals)
                     recipe_prices.append((total / recipe['default_servings'], recipe['title']))
                 else:
                     missing_recipes += 1
-                    if any(deal.offer is not None for deal in deals):
-                        partial_recipe_deals.append((priced, recipe, deals))
+                if confirmed or possible:
+                    recipe_deals.append((confirmed, priced, possible, recipe, deals))
             recipe_prices.sort()
             recipe_prices = [(f'{float(cents / 100):.2f}', title) for cents, title in recipe_prices[:10]]
-            partial_recipe_deals.sort(key=lambda entry: (-entry[0], entry[1]['title'].casefold(), entry[1]['id']))
+            recipe_deals.sort(
+                key=lambda entry: (-entry[0], -entry[1], -entry[2], entry[3]['title'].casefold(), entry[3]['id']),
+            )
         else:
             missing_recipes = 0
         response = make_response(render_template(
@@ -4065,10 +4069,46 @@ def create_app(test_config=None):
             shared_stores=shared_stores,
             store_names={store['id']: store['name'] for store in (*stores, *shared_stores)},
             recipe_prices=recipe_prices, missing_recipes=missing_recipes,
-            partial_recipe_deals=partial_recipe_deals[:10],
+            recipe_deals=recipe_deals[:10], recipe_deal_count=len(recipe_deals),
+            owned_store_ids={store['id'] for store in stores},
         ))
         response.headers['Cache-Control'] = 'no-store'
         return response
+
+    @app.post('/flyers/offers/<int:offer_id>/ingredient')
+    @login_required
+    def flyer_confirm_ingredient(offer_id):
+        if g.user['account_kind'] != 'person':
+            abort(HTTPStatus.FORBIDDEN)
+        if 'ingredient' not in request.form:
+            abort(HTTPStatus.BAD_REQUEST)
+        ingredient = ' '.join(request.form['ingredient'].split())
+        if len(ingredient) > limits.RECIPE_INGREDIENT_NAME_MAXIMUM or (
+                ingredient and not any(letter.isalpha() for letter in ingredient)):
+            abort(HTTPStatus.BAD_REQUEST, description='Enter an ingredient name, or leave it blank to clear it.')
+        db = get_db()
+        today = household_today(db).isoformat()
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            offer = db.execute(
+                'SELECT o.store_id,o.title_key FROM flyer_offers o JOIN flyer_stores s ON s.id=o.store_id '
+                'WHERE o.id=? AND s.owner_id=? AND o.valid_from<=? AND o.valid_to>=?',
+                (offer_id, g.user['id'], today, today),
+            ).fetchone()
+            if not offer:
+                abort(HTTPStatus.NOT_FOUND)
+            if (request.form.get('store_id', type=int) != offer['store_id']
+                    or request.form.get('title_key') != offer['title_key']):
+                abort(HTTPStatus.CONFLICT, description='The offer changed. Refresh Flyers before confirming it.')
+            if ingredient:
+                db.execute(
+                    'INSERT INTO flyer_product_ingredients(store_id,title_key,ingredient_name) VALUES(?,?,?) '
+                    'ON CONFLICT(store_id,title_key) DO UPDATE SET ingredient_name=excluded.ingredient_name',
+                    (*offer, ingredient),
+                )
+            else:
+                db.execute('DELETE FROM flyer_product_ingredients WHERE store_id=? AND title_key=?', tuple(offer))
+        return redirect(url_for('flyers_page', recipes='1', _anchor='recipe-deals'))
 
     @app.post('/flyers/stores')
     @login_required
