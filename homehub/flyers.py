@@ -203,26 +203,6 @@ def comparison_winners(active):
     return {winner for rows in groups.values() for winner in best_prices(rows, minimum=2)}
 
 
-def recipe_cost(ingredients, offers_by_title):
-    total, missing = Fraction(0), []
-    for name, quantity, unit in ingredients:
-        measure = BASE_UNITS.get(unit)
-        if not measure or quantity is None or quantity <= 0:
-            missing.append(name)
-            continue
-        dimension, factor = measure
-        rates = []
-        for row in offers_by_title.get(title_key(name), ()):
-            offered_dimension, rate = unit_price(row)
-            if offered_dimension == dimension and not row['qualifier'] and row['offer_quantity'] == 1:
-                rates.append(rate)
-        if rates:
-            total += min(rates) * quantity * factor
-        else:
-            missing.append(name)
-    return total, missing
-
-
 def keyword_variants(title):
     variants = []
     for term in set(title_words(title)):

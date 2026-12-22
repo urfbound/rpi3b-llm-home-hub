@@ -110,6 +110,23 @@
   <ol>{% for cost, title in recipe_prices %}<li>{{ title }} · ${{ cost }} per serving</li>
     {% else %}<li>No recipes have a complete comparable estimate.</li>{% endfor %}</ol>
   {% if missing_recipes %}<p>{{ missing_recipes }} recipes left unranked because a price or compatible quantity was missing.</p>{% endif %}
+  {% if partial_recipe_deals %}
+  <h3>Recipes with flyer deals</h3>
+  <ul>{% for priced, recipe, deals in partial_recipe_deals %}
+    <li><details>
+      <summary>{{ recipe.title }} · {{ priced }} of {{ deals|length }} ingredients priced</summary>
+      <p><a href="{{ url_for('recipe_detail', recipe_id=recipe.id) }}">Open recipe</a></p>
+      <ul>{% for deal in deals %}
+        <li><strong>{{ deal.name }}</strong> ·
+          {% if deal.cents is not none %}${{ '%.2f'|format(deal.cents / 100) }} for recipe quantity
+          {% else %}{{ deal.status }}{% endif %}
+          {% if deal.offer %}<br><span>{{ deal.offer.title }}</span> · {{ store_names[deal.offer.store_id] }}
+            · {{ offer_line(deal.offer) }}{% endif %}
+        </li>
+      {% endfor %}</ul>
+    </details></li>
+  {% endfor %}</ul>
+  {% endif %}
   {% endif %}
 </section>
 <section class="panel" id="tracked-stores">

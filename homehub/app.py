@@ -29,6 +29,7 @@ from argon2.exceptions import VerifyMismatchError, VerificationError
 from . import constants as limits
 from . import document_vault, intake_routing, poster_events, sticky_notes
 from . import flyers
+from .flyer_recipes import ingredient_deal, recipe_offer_index
 from .recipe_amounts import QUANTITY_NUMBER, parse_recipe_amount
 from .chat import (ChatAlreadyPending, ChatProviderError, ChatQueueFull, ChatRequestQueue,
                    OllamaProvider, OpenAICompatibleProvider, list_ollama_models,
@@ -4018,6 +4019,7 @@ def create_app(test_config=None):
         editions, catalog = flyers.tracked_editions(db, owner, today)
         digest = None
         recipe_prices = None
+        partial_recipe_deals = []
         if list_id:
             shopping_list = visible_list(db, g.user, list_id)
             if shopping_list['kind'] != 'shopping':
@@ -4035,26 +4037,24 @@ def create_app(test_config=None):
         if request.args.get('recipes') == '1':
             recipe_prices = []
             missing_recipes = 0
-            prices_by_title = {}
+            exact_offers, offers_by_word = recipe_offer_index(catalog)
             for recipe in visible_recipes(db, g.user):
-                ingredients = []
-                for row in db.execute(
+                ingredients = db.execute(
                     'SELECT name,quantity,unit FROM recipe_ingredients WHERE recipe_id=? ORDER BY position',
                     (recipe['id'],),
-                ):
-                    unit = row['unit'].strip().lower() or 'each'
-                    key = flyers.title_key(row['name'])
-                    if key not in prices_by_title:
-                        results, _ = flyers.comparison(db, owner, row['name'], today)
-                        prices_by_title[key] = [offer for offers in results.values() for offer in offers]
-                    ingredients.append((row['name'], parse_recipe_amount(row['quantity']), unit))
-                total, missing = flyers.recipe_cost(ingredients, prices_by_title)
-                if ingredients and not missing:
+                )
+                deals = [ingredient_deal(row, exact_offers, offers_by_word) for row in ingredients]
+                priced = sum(deal.cents is not None for deal in deals)
+                if deals and priced == len(deals):
+                    total = sum(deal.cents for deal in deals)
                     recipe_prices.append((total / recipe['default_servings'], recipe['title']))
                 else:
                     missing_recipes += 1
+                    if any(deal.offer is not None for deal in deals):
+                        partial_recipe_deals.append((priced, recipe, deals))
             recipe_prices.sort()
             recipe_prices = [(f'{float(cents / 100):.2f}', title) for cents, title in recipe_prices[:10]]
+            partial_recipe_deals.sort(key=lambda entry: (-entry[0], entry[1]['title'].casefold(), entry[1]['id']))
         else:
             missing_recipes = 0
         response = make_response(render_template(
@@ -4065,6 +4065,7 @@ def create_app(test_config=None):
             shared_stores=shared_stores,
             store_names={store['id']: store['name'] for store in (*stores, *shared_stores)},
             recipe_prices=recipe_prices, missing_recipes=missing_recipes,
+            partial_recipe_deals=partial_recipe_deals[:10],
         ))
         response.headers['Cache-Control'] = 'no-store'
         return response

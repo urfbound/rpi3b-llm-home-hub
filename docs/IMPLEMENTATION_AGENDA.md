@@ -1223,6 +1223,12 @@ workflow is validated. Nothing contacts retailers or an agent from this tab.
   packages; label missing prices and don't treat them as zero. The agent
   explains the suggestions without changing recipes or lists. Keep reports
   private to their requester and use permission-filtered, bounded inputs.
+  The on-demand Flyers estimator matches normalized food names and uses
+  unambiguous sizes in existing offer titles without rewriting them. It
+  recognizes explicitly labeled brand text (for example, an optional
+  `(brand: …)` in a product title) without relying on a brand catalog.
+  Unverified name matches, incompatible units, and missing prices are shown
+  under Recipes with flyer deals without counting them toward ranked totals.
 - **Quick manual entry is available.** Open a tracked store's saved official
   flyer link in a separate tab, then log a price from a shopping-list item
   or enter up to five offers at once. A store's latest unexpired edition

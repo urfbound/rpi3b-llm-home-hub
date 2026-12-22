@@ -215,12 +215,111 @@ def test_comparable_offers_do_not_mix_conditions_or_dimensions():
     assert best_prices(rows) == {200, 150}
 
 
-def test_recipe_estimate_uses_compatible_units_and_exposes_missing_prices():
-    from fractions import Fraction
-    from homehub.flyers import recipe_cost
+def add_priced_recipe(app, title, ingredients, *, owner=2, visibility='shared'):
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        recipe_id = db.execute(
+            'INSERT INTO recipes(title,default_servings,created_by,visibility) VALUES(?,2,?,?)',
+            (title, owner, visibility),
+        ).lastrowid
+        db.executemany(
+            'INSERT INTO recipe_ingredients(recipe_id,position,name,quantity,unit) VALUES(?,?,?,?,?)',
+            ((recipe_id, position, *ingredient) for position, ingredient in enumerate(ingredients)),
+        )
 
-    offer = dict(price_cents=200, basis_unit='kg', basis_quantity=1,
-                 qualifier='', offer_quantity=1)
-    ingredients = [('Apples', Fraction(250), 'g'), ('Butter', Fraction(50), 'g')]
-    assert recipe_cost(ingredients, {'apples': [offer]}) == (50, ['Butter'])
-    assert recipe_cost(ingredients[:1], {'apples': [dict(offer, basis_unit='each')]}) == (0, ['Apples'])
+
+def recipe_section(client):
+    page = client.get('/flyers?recipes=1')
+    assert page.status_code == 200
+    return page.get_data(as_text=True).split('<h2>Low-cost recipes</h2>', 1)[1].split('</section>', 1)[0]
+
+
+def test_recipe_deals_use_normalized_names_and_package_prices(app, monkeypatch):
+    monkeypatch.setattr('homehub.app.household_today', lambda db: date(2026, 12, 16))
+    alice = sign_in(app, 'alice', 'alice chat password')
+    assert post(alice, '/flyers/stores', name='Market').status_code == 302
+    import_edition(
+        alice, 1, '2026-12-16', '2026-12-22',
+        'Carrots 2 lb bag\t$0.97 / ea\nGreen Onions\t$1/kg\n'
+        'Eggs 12-pack\t$3 / ea\nOlive Oil 1 L\t$10 / ea\n'
+        'Unsalted Butter (brand: Example Market) 454 g\t$4.54 / ea\n'
+        'Salted Butter 454 g\t$0.99 / ea\n'
+        'Carrots\t$0.10/kg\tMembers only\nCarrots 1 kg\t2 for $0.20',
+    )
+    add_priced_recipe(app, 'Roasted carrots', [('Carrot, chopped', '1', 'pound')])
+    add_priced_recipe(app, 'Eggs and scallions', [('egg', '2', ''), ('scallions', '100', 'grams')])
+    add_priced_recipe(app, 'Oil dressing', [('olive oil', '2', 'tablespoons')])
+    add_priced_recipe(app, 'Butter tasting', [('unsalted butter', '200', 'g')])
+    section = recipe_section(alice)
+    assert 'Roasted carrots · $0.24 per serving' in section
+    assert 'Eggs and scallions · $0.30 per serving' in section
+    assert 'Oil dressing · $0.15 per serving' in section
+    assert 'Butter tasting · $1.00 per serving' in section
+    assert '$0.97 / ea' in alice.get('/flyers').get_data(as_text=True)
+
+
+def test_recipe_deals_explain_partial_matches_without_inventing_prices(app, monkeypatch):
+    monkeypatch.setattr('homehub.app.household_today', lambda db: date(2026, 12, 16))
+    alice = sign_in(app, 'alice', 'alice chat password')
+    assert post(alice, '/flyers/stores', name='Market').status_code == 302
+    import_edition(
+        alice, 1, '2026-12-16', '2026-12-22',
+        'Yellow Onions 2 lb bag\t$0.97 / ea\nGreen Cabbage\t$0.49/lb\n'
+        'Example Market Pasta\t$1.99 / ea\nPotato Chips 177–235 g\t$2.66 / ea\n'
+        'Broth 2 x 500 mL\t$2 / ea\nPlain Yogurt 500 g or 750 g\t$3 / ea\n'
+        'Olive Oil 1 L\t$3 / ea\tMembers only\nGreen Onion\t$0.20 / ea',
+    )
+    add_priced_recipe(app, 'Soup', [
+        ('Yellow Onion', '1', ''), ('green cabbage', '4', 'cups'), ('broth', '500', 'ml'),
+        ('olive oil', '1', 'tbsp'), ('salt', '', ''),
+    ])
+    add_priced_recipe(app, 'Pasta snack', [('Spaghetti', '250', 'g'), ('Potato Chips', '100', 'g')])
+    add_priced_recipe(app, 'Yogurt bowl', [('Plain Yogurt', '100', 'g')])
+    section = recipe_section(alice)
+    assert 'No recipes have a complete comparable estimate' in section
+    details = section.split('Recipes with flyer deals', 1)[1]
+    for phrase in ('Soup', 'Yellow Onions 2 lb bag', 'Green Cabbage', 'No compatible price unit',
+                   'Broth 2 x 500 mL', '$1.00', 'Members only', 'No current offer',
+                   'Pasta snack', 'Example Market Pasta', 'Possible match', 'Potato Chips 177–235 g',
+                   'Plain Yogurt 500 g or 750 g'):
+        assert phrase in details
+    assert '>Green Onion<' not in details
+
+
+def test_recipe_deals_only_use_current_offers_and_visible_recipes(app, monkeypatch):
+    monkeypatch.setattr('homehub.app.household_today', lambda db: date(2026, 12, 16))
+    alice = sign_in(app, 'alice', 'alice chat password')
+    bob = sign_in(app, 'bob', 'bob chat password')
+    assert post(alice, '/flyers/stores', name='Market').status_code == 302
+    import_edition(alice, 1, '2026-12-16', '2026-12-22', 'Carrots 1 kg\t$2 / ea')
+    import_edition(alice, 1, '2026-12-17', '2026-12-23', 'Carrots 1 kg\t$0.10 / ea')
+    import_edition(alice, 1, '2026-12-09', '2026-12-15', 'Carrots 1 kg\t$0.11 / ea')
+    add_priced_recipe(app, 'Shared carrots', [('carrot', '1', 'kg')])
+    add_priced_recipe(app, 'Private carrots', [('carrot', '1', 'kg')], visibility='private')
+    assert 'Shared carrots · $1.00 per serving' in recipe_section(alice)
+    assert 'Shared carrots' not in recipe_section(bob)
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.execute("UPDATE flyer_offers SET visibility='shared' WHERE price_cents=200")
+    section = recipe_section(bob)
+    assert 'Shared carrots · $1.00 per serving' in section
+    assert 'Private carrots' not in section
+
+
+def test_recipe_deals_keep_recipe_and_offer_package_sizes_separate(app, monkeypatch):
+    monkeypatch.setattr('homehub.app.household_today', lambda db: date(2026, 12, 16))
+    alice = sign_in(app, 'alice', 'alice chat password')
+    assert post(alice, '/flyers/stores', name='Market').status_code == 302
+    import_edition(
+        alice, 1, '2026-12-16', '2026-12-22',
+        'Cream Cheese (500 g)\t$5 / ea\nCarrots 2 lb bag\t$2/kg\n'
+        'Plain Yogurt (500–750 g)\t$3 / ea\nCooking Oil 1,500 mL\t$0.10 / ea',
+    )
+    add_priced_recipe(app, 'Cream cheese spread', [('Cream Cheese (250 g)', '2', 'pkg')])
+    add_priced_recipe(app, 'Carrot sticks', [('Carrots', '1', 'kg')])
+    add_priced_recipe(app, 'Yogurt dip', [('Plain Yogurt', '200', 'g')])
+    add_priced_recipe(app, 'Oil marinade', [('Cooking Oil', '200', 'ml')])
+    section = recipe_section(alice)
+    assert 'Cream cheese spread · $2.50 per serving' in section
+    assert 'Carrot sticks · $1.00 per serving' in section
+    details = section.split('Recipes with flyer deals', 1)[1]
+    assert 'Yogurt dip' in details and 'Oil marinade' in details
+    assert details.count('No compatible price unit') == 2
