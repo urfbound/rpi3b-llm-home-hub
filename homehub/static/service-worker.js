@@ -1,4 +1,4 @@
-const CACHE_NAME = 'homehub-away-v6';
+const CACHE_NAME = 'homehub-away-v7';
 const SHELL_FILES = [
   '/offline.html',
   '/static/style.css',
