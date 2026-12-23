@@ -1751,13 +1751,15 @@ def create_app(test_config=None):
             options['on_reply'] = on_reply
         return provider.complete(job['model'], messages, **options)
 
-    def calendar_drafts(job, source, response=None, *, allow_yearless=False, truncated=False, issues=None):
+    def calendar_drafts(job, source, response=None, *, allow_yearless=False, truncated=False,
+                        before='', after='', issues=None):
         if response is None:
             response = intake_completion(job, poster_events.messages(source), poster_events.EVENT_SCHEMA)
         issues = [] if issues is None else issues
         proposals = []
         for index, candidate, span in poster_events.candidates(
-                response, source, allow_yearless=allow_yearless, truncated=truncated, issues=issues):
+                response, source, allow_yearless=allow_yearless, truncated=truncated,
+                following=after, issues=issues):
             if candidate['end_time'] and not candidate['start_time']:
                 issues.append(f'Event {index}: An end time requires a start time.')
                 continue
@@ -1769,7 +1771,8 @@ def create_app(test_config=None):
                 issues.append(f'Event {index}: {exc.description}')
                 continue
             if allow_yearless and not poster_events.times_in_evidence(
-                    event['start_time'], event['end_time'], source, span):
+                    event['start_time'], event['end_time'], before + source + after,
+                    tuple(offset + len(before) for offset in span)):
                 issues.append(f'Event {index}: Time does not match a start or range in the source quote.')
                 continue
             event['evidence'] = source[span[0]:span[1]]
@@ -1870,53 +1873,40 @@ def create_app(test_config=None):
                     source = ''
                 encoded = source.encode('utf-8')
 
-                def excerpt(limit):
-                    text = encoded[:limit].decode('utf-8', errors='ignore')
-                    if text.strip() and media_type != 'text/plain':
-                        preview_limit = document_vault.INDEX_LIMIT
-                        extraction_review.update(
-                            model_text=text,
-                            remaining_text=encoded[len(text.encode('utf-8')):preview_limit].decode('utf-8', errors='ignore'),
-                            preview_limited=len(encoded) > preview_limit,
-                        )
-                    return text
+                sent_end = 0
 
-                source_limit = (intake_routing.MAX_RECIPE_SOURCE_BYTES if route == 'recipe'
-                                else poster_events.MAX_SOURCE_BYTES)
-                source = excerpt(source_limit)
+                def record_excerpt(end):
+                    nonlocal sent_end
+                    if media_type == 'text/plain' or end <= sent_end:
+                        return
+                    sent_end = end
+                    ceiling = document_vault.INDEX_LIMIT
+                    extraction_review.update(
+                        model_text=encoded[:min(end, ceiling)].decode('utf-8', errors='ignore'),
+                        remaining_text=encoded[end:ceiling].decode('utf-8', errors='ignore'),
+                        preview_limited=len(encoded) > ceiling,
+                    )
+
                 if not still_available():
                     return
                 if source.strip():
                     state = 'failed'
                     if route == 'auto':
+                        excerpt = encoded[:poster_events.MAX_SOURCE_BYTES].decode('utf-8', errors='ignore')
+                        record_excerpt(len(excerpt.encode('utf-8')))
                         response = complete('Classification',
-                                            intake_routing.messages(source, route, vision_prompts=vision_prompts),
+                                            intake_routing.messages(excerpt, route, vision_prompts=vision_prompts),
                                             intake_routing.CLASSIFICATION_SCHEMA)
                         route = intake_routing.classification(response)
-                        if not still_available():
-                            return
-                        if route == 'recipe':
-                            source_limit = intake_routing.MAX_RECIPE_SOURCE_BYTES
-                            source = excerpt(source_limit)
                     if route in intake_routing.EXTRACTION_SCHEMAS:
-                        response = complete(f'{intake_routing.VISION_ROUTES[route]} draft',
-                                            intake_routing.messages(source, route, vision_prompts=vision_prompts),
-                                            intake_routing.EXTRACTION_SCHEMAS[route])
-                        state = 'no_draft'
-                        truncated = len(encoded) > source_limit
-                        kind, data = intake_routing.decode(
-                            response, source, truncated=truncated, issues=validation_issues)
-                        if kind == route == 'calendar':
-                            proposals = calendar_drafts(
-                                job, intake_routing.normalized(source), json.dumps(data),
-                                allow_yearless=True, truncated=truncated, issues=validation_issues)
-                        elif kind == route == 'recipe':
-                            proposals = [{'kind': kind, 'draft': recipe} for recipe in data]
-                        elif kind == route == 'flyer':
-                            proposals = [{'kind': kind, 'draft': data}]
-                        elif kind != 'manual':
-                            validation_issues.append('Draft: The reply was for a different route.')
-                    state = 'ready' if proposals else 'mixed' if route == 'mixed' else 'no_draft'
+                        result = wizard_batches(
+                            job, route, encoded, complete, still_available, record_excerpt, vision_prompts,
+                            validation_issues, model_responses)
+                        if result is None:
+                            return
+                        proposals, state = result
+                    else:
+                        state = 'mixed' if route == 'mixed' else 'no_draft'
                 elif state != 'vision_off':
                     state = ('ocr_off' if media_type.startswith('image/') and not image_ocr
                              and not row['vision_allowed'] else 'no_text')
@@ -1939,6 +1929,81 @@ def create_app(test_config=None):
                   AND EXISTS (SELECT 1 FROM vault_documents d WHERE d.id=? AND d.revision=?)
             """, (json.dumps(proposals), state, json.dumps(metrics), json.dumps(extraction_review, ensure_ascii=False),
                   document_id, revision, document_id, revision))
+
+    def wizard_batches(job, route, encoded, complete, still_available, record_excerpt, prompts, issues, replies):
+        drafts = []
+        state = 'no_draft'
+        processed = 0
+        maximum = intake_routing.DRAFT_LIMITS[route]
+        flyer_bytes = 0
+        for batch, (start, end, source, clipped) in enumerate(intake_routing.source_batches(encoded, route), 1):
+            if not still_available():
+                return None
+            record_excerpt(end)
+            stage = f'{intake_routing.VISION_ROUTES[route]} draft'
+            if batch > 1:
+                stage += f' (batch {batch})'
+            problems = []
+            state = 'failed'
+            try:
+                response = complete(stage, intake_routing.messages(source, route, vision_prompts=prompts),
+                                    intake_routing.EXTRACTION_SCHEMAS[route])
+                state = 'no_draft'
+                kind, data = intake_routing.decode(response, source, truncated=clipped, issues=problems)
+                if kind == route == 'calendar':
+                    # Neighbouring text can rule out an incomplete date or time range,
+                    # but every proposed quote must be inside the excerpt sent.
+                    before = intake_routing.normalized(
+                        encoded[max(0, start - 256):start].decode('utf-8', errors='ignore'))
+                    after = intake_routing.normalized(
+                        encoded[end:end + 256].decode('utf-8', errors='ignore')) if not clipped else ''
+                    data = calendar_drafts(
+                        job, intake_routing.normalized(source), json.dumps(data, ensure_ascii=False),
+                        allow_yearless=True, truncated=end < len(encoded), issues=problems,
+                        before=before + ' ' if before else '', after=' ' + after if after else '')
+                elif kind == route == 'flyer':
+                    data = data.splitlines()
+                elif kind == route == 'recipe' and (start or end < len(encoded)):
+                    data = [{**draft, 'batch_number': batch} for draft in data]
+                elif kind != route:
+                    if kind != 'manual':
+                        problems.append('Draft: The reply was for a different route.')
+                    data = []
+            except ChatProviderError as exc:
+                replies[-1]['error'] = intake_routing.model_preview(str(exc))[0]
+                if state == 'no_draft':
+                    problems.append('Draft: The reply could not be read as structured data.')
+                issues.extend(f'Batch {batch}: {problem}' for problem in problems)
+                issues.append(f'Batch {batch}: This part could not be analyzed.')
+                break
+
+            if start or end < len(encoded):
+                problems = [f'Batch {batch}: {problem}' for problem in problems]
+            issues.extend(problems)
+            processed = end
+            for draft in data:
+                if route != 'recipe' and draft in drafts:
+                    continue
+                if route == 'flyer':
+                    flyer_bytes += len(draft.encode('utf-8')) + bool(drafts)
+                    if flyer_bytes > flyers.MAX_IMPORT_BYTES:
+                        break
+                drafts.append(draft)
+                if len(drafts) == maximum:
+                    break
+            if len(drafts) == maximum or flyer_bytes > flyers.MAX_IMPORT_BYTES:
+                issues.append('The draft reached its review limit. Check the source for additional items.')
+                break
+
+        if encoded[processed:].strip():
+            issues.append('Some source text was not analyzed. Check the source for missing items.')
+        if not drafts:
+            return [], state
+        if route == 'flyer':
+            return [{'kind': route, 'draft': '\n'.join(drafts)}], 'ready'
+        if route == 'recipe':
+            return [{'kind': route, 'draft': draft} for draft in drafts], 'ready'
+        return drafts, 'ready'
 
     def process_chat_job(job):
         if job['chat_key'][0] == 'intake':

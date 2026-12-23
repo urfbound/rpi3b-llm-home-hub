@@ -4,6 +4,7 @@ from base64 import b64encode
 from io import BytesIO
 import json
 import re
+from textwrap import wrap
 
 from . import constants as limits, poster_events
 from .chat import ChatProviderError
@@ -25,8 +26,15 @@ INGREDIENT_FIELDS = {
     'note': limits.RECIPE_INGREDIENT_NOTE_MAXIMUM,
 }
 QUANTITY_PREFIX = re.compile(r'[\w.,/⁄+−–—-]$|[0-9]\s*(?:[/⁄+−–—-]|to) $')
-MAX_RECIPE_DRAFTS = 5
+MAX_RECIPE_DRAFTS = 10
+MAX_FLYER_DRAFTS = 50
 MAX_RECIPE_SOURCE_BYTES = 7200
+MAX_SOURCE_BATCHES = 6
+DRAFT_LIMITS = {
+    'calendar': poster_events.MAX_WIZARD_EVENTS,
+    'recipe': MAX_RECIPE_DRAFTS,
+    'flyer': MAX_FLYER_DRAFTS,
+}
 RECIPE_SCHEMA = object_schema({
     'title': STRING,
     'category': {'enum': ['', *limits.RECIPE_CATEGORIES]},
@@ -35,12 +43,14 @@ RECIPE_SCHEMA = object_schema({
     'steps': {'type': 'array', 'items': STRING, 'maxItems': limits.RECIPE_STEPS_MAXIMUM},
 })
 EXTRACTION_SCHEMAS = {
-    'calendar': object_schema({'kind': {'const': 'calendar'}, 'events': poster_events.EVENT_SCHEMA}),
+    'calendar': object_schema({'kind': {'const': 'calendar'}, 'events': {
+        **poster_events.EVENT_SCHEMA, 'maxItems': DRAFT_LIMITS['calendar'],
+    }}),
     'recipe': object_schema({'kind': {'const': 'recipe'}, 'recipes': {
         'type': 'array', 'items': RECIPE_SCHEMA, 'maxItems': MAX_RECIPE_DRAFTS,
     }}),
     'flyer': object_schema({'kind': {'const': 'flyer'}, 'offers': {
-        'type': 'array', 'maxItems': 20, 'items': object_schema({
+        'type': 'array', 'maxItems': MAX_FLYER_DRAFTS, 'items': object_schema({
             'title': STRING, 'price': STRING, 'qualifier': STRING,
         }),
     }}),
@@ -130,7 +140,7 @@ TEXT_INSTRUCTIONS = {
         'content and none is clearly primary; use unknown if none is supported.'
     ),
     'calendar': (
-        'Return {"kind":"calendar","events":[...]} with up to five distinct events. '
+        f'Return {{"kind":"calendar","events":[...]}} with up to {DRAFT_LIMITS["calendar"]} distinct events. '
         'Look for individual events under each heading, even in a newsletter. '
         'Do not treat general opening hours as an event. Each event has string fields '
         'title, date (YYYY-MM-DD when a year is printed, otherwise MM-DD), '
@@ -143,7 +153,11 @@ TEXT_INSTRUCTIONS = {
     'recipe': (
         'Return {"kind":"recipe","recipes":[{"title":"…","ingredients":[...],"steps":["…"]}]}. '
         f'Copy up to {MAX_RECIPE_DRAFTS} separate recipes in source order. Do not combine recipes. '
-        'Copy each title and its own steps verbatim. Split each printed ingredient into quantity, unit, name, '
+        'Copy each title and its own steps verbatim. Split method paragraphs into one action per step, '
+        f'in source order, with at most {limits.RECIPE_STEP_TEXT_MAXIMUM} characters per step. '
+        'Do not paraphrase or add instructions. Leave historical commentary out of the method, '
+        'but keep qualifications such as suggested temperatures and times. '
+        'Split each printed ingredient into quantity, unit, name, '
         'and note strings, using empty strings for missing fields. Keep a printed amount before the '
         'ingredient name in quantity, even if it is not a number. Keep printed fractions and words '
         'like "of"; do not convert quantities or rewrite any words. '
@@ -151,7 +165,7 @@ TEXT_INSTRUCTIONS = {
     ),
     'flyer': (
         'Return {"kind":"flyer","offers":[{"title":"…","price":"…","qualifier":"…"}]}. '
-        'Copy up to 20 complete lines, only when each line is title, price with any unit, '
+        f'Copy up to {MAX_FLYER_DRAFTS} complete lines, only when each line is title, price with any unit, '
         'then all printed conditions; use an empty qualifier only if there are none. '
         'Do not infer store, dates, units, quantities or prices. Return an empty list if there are no offers.'
     ),
@@ -186,6 +200,57 @@ def messages(source, route, *, vision_prompts=None):
 
 def normalized(value):
     return ' '.join(value.split())
+
+
+RECIPE_BREAK = re.compile(r'(?m)^[ \t]*(?:={3,}|-{3,})[ \t]*\r?$|'
+                          r'\n[ \t]*\r?\n(?=[ \t]*(?:\d+[.)]|#{1,6})[ \t]+)')
+MONTH_NAMES = '|'.join(f'{month}|{month[:3]}' for month in poster_events.MONTHS)
+DATED_LINE = re.compile(
+    rf'(?im)^[^\r\n]*\b(?:[0-9]{{4}}[-/][0-9]{{2}}[-/][0-9]{{2}}|'
+    rf'(?:{MONTH_NAMES})\.?[ \t]+[0-9]{{1,2}}(?:st|nd|rd|th)?|'
+    rf'[0-9]{{1,2}}(?:st|nd|rd|th)?[ \t]+(?:{MONTH_NAMES}))\b')
+SOURCE_BATCH_BREAKS = {
+    'recipe': (RECIPE_BREAK, 5),
+    'flyer': (re.compile(r'(?m)^[ \t]*\S'), 20),
+    'calendar': (DATED_LINE, 15),
+}
+
+
+def source_batches(encoded, route):
+    """Yield consecutive source excerpts, preferring complete recipes and lines."""
+    limit = MAX_RECIPE_SOURCE_BYTES if route == 'recipe' else poster_events.MAX_SOURCE_BYTES
+    item_boundary, target = SOURCE_BATCH_BREAKS[route]
+    start = 0
+    for _ in range(MAX_SOURCE_BATCHES):
+        window = encoded[start:start + limit].decode('utf-8', errors='ignore')
+        if not window.strip():
+            return
+        end = start + len(window.encode('utf-8'))
+        leading_space = len(window) - len(window.lstrip())
+        # Cut before the next recognizable item, even when dense text fits the byte limit.
+        breaks = [match.start() for match in item_boundary.finditer(window) if match.start() > leading_space]
+        if len(breaks) >= target:
+            boundary = breaks[target - 1]
+        elif end == len(encoded):
+            yield start, end, window, False
+            return
+        else:
+            # Look at the next byte so a complete line exactly at the limit is usable.
+            following_newline = encoded[end:end + 1] in (b'\n', b'\r')
+            boundary = len(window) if following_newline else window.rfind('\n')
+            if route == 'recipe' and breaks:
+                boundary = breaks[-1]
+            elif route == 'calendar' and boundary < len(window) // 2:
+                sentence = max((m.start() for m in re.finditer(r'(?<=[.!?])\s+', window)), default=-1)
+                boundary = max(boundary, sentence)
+        if boundary > 0 and window[:boundary].strip():
+            window = window[:boundary]
+            end = start + len(window.encode('utf-8'))
+            yield start, end, window, False
+            start = end
+        else:
+            yield start, end, window, True
+            return
 
 
 REVIEW_WORD = re.compile(r"https?://\S+|(?:[A-Z]\.){2,}|\w+(?:[-'’]\w+)*", re.IGNORECASE)
@@ -250,7 +315,7 @@ def flyer_for_review(draft):
 
 
 def parse_response(response):
-    if not isinstance(response, str) or len(response) > 12000:
+    if not isinstance(response, str) or len(response) > poster_events.MAX_WIZARD_REPLY_CHARS:
         raise ChatProviderError('Invalid intake result.')
     try:
         return json.loads(response)
@@ -340,6 +405,19 @@ def draft_text(value):
     return normalized(value)
 
 
+def split_method(text, limit):
+    parts = [
+        part
+        for sentence in re.split(r'(?<=[.!?;])\s+', text)
+        for part in wrap(sentence, limit, break_long_words=False, break_on_hyphens=False)
+    ]
+    return parts if all(len(part) <= limit for part in parts) else []
+
+
+def recipe_heading(text):
+    return re.sub(r'^\d+[.)] ', '', normalized(text)).casefold()
+
+
 def recipe_draft(recipe, source, issues):
     if recipe == {'title': '', 'ingredients': [], 'steps': []}:
         return None
@@ -348,6 +426,7 @@ def recipe_draft(recipe, source, issues):
         return None
     source = '\n'.join(normalized(line) for line in source.splitlines())
     evidence = normalized(source)
+    ingredient_source = re.sub(r'^[-*•] ', '', source, flags=re.MULTILINE)
 
     def check_text(label, value, limit):
         value = draft_text(value)
@@ -368,10 +447,20 @@ def recipe_draft(recipe, source, issues):
     title, title_supported = check_text('Recipe title', recipe.get('title'), limits.RECIPE_TITLE_MAXIMUM)
     review = {'title': not title_supported, 'steps': [], 'ingredients': []}
     steps = []
-    for index, step in enumerate(entries('steps', 'method steps', limits.RECIPE_STEPS_MAXIMUM), 1):
-        text, supported = check_text(f'Step {index}', step, limits.RECIPE_STEP_TEXT_MAXIMUM)
+    method = entries('steps', 'method steps', limits.RECIPE_STEPS_MAXIMUM)
+    step_limit = limits.RECIPE_STEP_TEXT_MAXIMUM
+    for index, step in enumerate(method):
+        text = draft_text(step)
+        if text and len(text) > step_limit and source_phrase(text, evidence):
+            parts = split_method(text, step_limit)
+            remaining = len(method) - index - 1
+            if parts and len(steps) + len(parts) + remaining <= limits.RECIPE_STEPS_MAXIMUM:
+                steps.extend(parts)
+                continue
+        number = len(steps) + 1
+        text, supported = check_text(f'Step {number}', step, step_limit)
         if not supported:
-            review['steps'].append(index)
+            review['steps'].append(number)
         steps.append(text)
 
     ingredients = []
@@ -383,7 +472,7 @@ def recipe_draft(recipe, source, issues):
         if raw.keys() != INGREDIENT_FIELDS.keys() or None in item.values() or not item['name']:
             issues.append(f'{label}: Expected a name and text fields for quantity, unit and note.')
         else:
-            item, supported = reconcile_ingredient(item, source)
+            item, supported = reconcile_ingredient(item, ingredient_source)
             if not supported:
                 issues.append(f'{label}: Not found in the source with the same quantity, unit and note.')
         for field, limit in INGREDIENT_FIELDS.items():
@@ -413,15 +502,15 @@ def recipe_drafts(recipes, source, issues):
         draft = recipe_draft(recipes[0], source, issues)
         return [draft] if draft else []
 
-    # Only a unique stand-alone title can establish a recipe boundary.
+    # Only a unique stand-alone title, optionally numbered, establishes a boundary.
     lines = source.splitlines()
     headings = {}
     for index, line in enumerate(lines):
-        headings.setdefault(normalized(line).casefold(), []).append(index)
+        headings.setdefault(recipe_heading(line), []).append(index)
     starts = []
     for recipe in recipes:
         title = draft_text(recipe.get('title')) if isinstance(recipe, dict) else None
-        matches = headings.get(title.casefold(), []) if title else []
+        matches = headings.get(recipe_heading(title), []) if title else []
         starts.append(matches[0] if len(matches) == 1 else None)
     ordered = sorted({start for start in starts if start is not None})
     scoped = len(ordered) == len(starts)
@@ -448,7 +537,7 @@ def flyer_draft(offers, source, issues):
     lines = list(dict.fromkeys(map(normalized, source.splitlines())))
     rows = []
     price_fields = ('price_cents', 'offer_quantity', 'basis_quantity', 'basis_unit')
-    for index, offer in enumerate(offers[:20], 1):
+    for index, offer in enumerate(offers[:MAX_FLYER_DRAFTS], 1):
         label = f'Offer {index}'
         keys = ('title', 'price', 'qualifier')
         if (not isinstance(offer, dict) or offer.keys() != set(keys)
@@ -473,8 +562,8 @@ def flyer_draft(offers, source, issues):
                 break
         else:
             issues.append(f'{label}: No complete source line confirms the product, price, basis and conditions.')
-    if len(offers) > 20:
-        issues.append('Flyer: Only the first 20 offers were checked.')
+    if len(offers) > MAX_FLYER_DRAFTS:
+        issues.append(f'Flyer: Only the first {MAX_FLYER_DRAFTS} offers were checked.')
     return '\n'.join(rows)
 
 

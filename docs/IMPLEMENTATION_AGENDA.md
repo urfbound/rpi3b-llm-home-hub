@@ -858,10 +858,17 @@ with the Chat suite:
   drafts show editable values and highlight uncertain titles, ingredients and
   method steps. Wizard review formats all-caps titles and prose in the
   prefill without changing source evidence, diagnostics, or measurements.
-  One report can contain up to five recipes, each with its own Save and Drop
-  actions. Recipe evidence is checked within that recipe's source section
-  when headings identify the boundaries; otherwise the entries are flagged
-  for review. The report and its temporary upload are removed when all
+  One Wizard report can contain up to 10 recipes, 50 flyer offers, or
+  50 calendar events. Longer sources are analyzed in up to six bounded
+  batches. Review keeps earlier verified items after a later failure and
+  reports when part of a source was not analyzed. Measure completeness,
+  analysis time, and shared queue impact on the deployed model with larger
+  batches; the existing one-call permanent-poster flow is unchanged.
+  Each recipe has its own Save and Drop actions. Unique numbered headings
+  identify recipe boundaries, bullet markers do not change ingredient
+  evidence, and verbatim overlong method paragraphs can be split into
+  editable steps without rewriting them. Uncertain fields still require
+  review. The report and its temporary upload are removed when all recipe
   drafts have been saved or dropped.
   The owner must explicitly save the recipe. Flyer drafts keep
   the complete printed offer and its price basis and conditions. Calendar

@@ -8,6 +8,8 @@ from .chat import ChatProviderError
 
 
 MAX_EVENTS = 5
+MAX_WIZARD_EVENTS = 50
+MAX_WIZARD_REPLY_CHARS = 32 * 1024
 EVENT_FIELDS = ('title', 'date', 'start_time', 'end_time', 'description', 'evidence')
 EVENT_SCHEMA = {
     'type': 'array',
@@ -124,9 +126,10 @@ def times_in_evidence(start, end, source, span):
     return False
 
 
-def candidates(response, source, *, allow_yearless=False, truncated=False, issues=None):
+def candidates(response, source, *, allow_yearless=False, truncated=False, following='', issues=None):
     issues = [] if issues is None else issues
-    if not isinstance(response, str) or len(response) > 12000:
+    reply_limit = MAX_WIZARD_REPLY_CHARS if allow_yearless else 12000
+    if not isinstance(response, str) or len(response) > reply_limit:
         raise ChatProviderError('The model did not return valid calendar proposals.')
     fenced = re.fullmatch(r'```(?:json)?\s*(.*?)\s*```', response.strip(), re.DOTALL)
     try:
@@ -138,7 +141,9 @@ def candidates(response, source, *, allow_yearless=False, truncated=False, issue
 
     fields = set(EVENT_FIELDS)
     searchable = quote_key(source)
-    for index, row in enumerate(rows[:MAX_EVENTS], 1):
+    following = quote_key(following)
+    maximum = MAX_WIZARD_EVENTS if allow_yearless else MAX_EVENTS
+    for index, row in enumerate(rows[:maximum], 1):
         if (not isinstance(row, dict) or row.keys() != fields
                 or not all(isinstance(value, str) and not re.search(r'[\x00\ud800-\udfff]', value)
                            for value in row.values())):
@@ -151,17 +156,17 @@ def candidates(response, source, *, allow_yearless=False, truncated=False, issue
             continue
         value = row['date']
         for match in re.finditer(re.escape(key), searchable):
-            following = searchable[match.end():match.end() + 12]
-            if date_in_evidence(value, key, following=following):
+            adjacent = (searchable[match.end():match.end() + 12] + following)[:12]
+            if date_in_evidence(value, key, following=adjacent):
                 yield index, row, match.span()
                 break
-            if (allow_yearless and (not truncated or len(following) == 12)
+            if (allow_yearless and (not truncated or len(adjacent) == 12)
                     and re.fullmatch(r'(?:[0-9]{4}-)?[0-9]{2}-[0-9]{2}', value)
-                    and date_in_evidence(value[-5:], key, without_year=True, following=following)):
+                    and date_in_evidence(value[-5:], key, without_year=True, following=adjacent)):
                 # Don't copy a guessed year, or let a clipped quote hide a printed year.
                 yield index, {**row, 'date': ''}, match.span()
                 break
         else:
             issues.append(f'Event {index}: Date does not match a date in the source quote.')
-    if len(rows) > MAX_EVENTS:
-        issues.append(f'Calendar: Only the first {MAX_EVENTS} events were checked.')
+    if len(rows) > maximum:
+        issues.append(f'Calendar: Only the first {maximum} events were checked.')
