@@ -119,12 +119,42 @@ header .toolbar{order:2;margin-left:auto}header .site-nav{order:3;flex:1 0 100%;
   margin-top: 0;
 }
 .recipe-cards li {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   overflow-wrap: anywhere;
   background: var(--panel);
 }
 .recipe-cards small {
   display: block;
+}
+.recipe-card-footer {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: .5rem;
+  margin-top: auto;
+}
+.recipe-card-visibility {
+  margin-inline-start: auto;
+}
+.recipe-star, .recipe-star-summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .35rem;
+  min-inline-size: 2.75rem;
+  min-block-size: 2.75rem;
+  padding: .25rem .5rem;
+  font-size: 1.3rem;
+  line-height: 1;
+}
+.recipe-star-count {
+  font-size: .9rem;
+  font-variant-numeric: tabular-nums;
+}
+.recipe-star[value="0"] {
+  color: var(--accent);
 }
 .recipe-cards li:has([aria-current="true"]) {
   border-color: var(--accent);

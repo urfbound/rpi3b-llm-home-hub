@@ -643,7 +643,7 @@ def test_intake_routes_recipe_and_requires_a_single_explicit_save(app, visibilit
     assert alice.post('/recipes', data=form).status_code == HTTPStatus.BAD_REQUEST
     form.update(category='Lunch', tags='Quick, On toast')
     assert alice.post('/recipes', data=form).status_code == HTTPStatus.FOUND
-    assert b' Toast</a>' in alice.get('/recipes?category=Lunch&tag=on+toast').data
+    assert b'>Toast</a>' in alice.get('/recipes?category=Lunch&tag=on+toast').data
     assert alice.post('/recipes', data=form).status_code == HTTPStatus.NOT_FOUND
     assert alice.get(response.location).status_code == HTTPStatus.NOT_FOUND
     bob = sign_in(app, 'bob', 'bob chat password')

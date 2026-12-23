@@ -1,0 +1,21 @@
+{% macro star_badge(total, starred) -%}
+  <span aria-hidden="true">{{ '★' if starred else '☆' }}</span>
+  <span class="recipe-star-count">{{ total }}</span>
+{%- endmacro %}
+
+{% macro recipe_star(action, title, stars, csrf_token) %}
+  {% set starred = stars and stars['starred'] %}
+  {% set total = stars['total'] if stars else 0 %}
+  {% set count_label = total ~ (' star' if total == 1 else ' stars') %}
+  {% set label = 'Remove ' ~ title ~ ' from favourites' if starred else 'Add ' ~ title ~ ' to favourites' %}
+  {% if action %}
+  <form class="recipe-star-form" method="post" action="{{ action }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+    <button class="recipe-star" name="favorite" value="{{ '0' if starred else '1' }}" aria-label="{{ label }} ({{ count_label }})" title="{{ label }} ({{ count_label }})">
+      {{ star_badge(total, starred) }}
+    </button>
+  </form>
+  {% else %}
+  <span class="recipe-star-summary" role="img" aria-label="{{ count_label }}">{{ star_badge(total, false) }}</span>
+  {% endif %}
+{% endmacro %}

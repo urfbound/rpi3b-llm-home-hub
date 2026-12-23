@@ -9,7 +9,7 @@ HTTP_DEFAULT_PORT = 80
 HTTPS_DEFAULT_PORT = 443
 
 # Schema version is referenced in paths and SQL statements as text at runtime.
-LATEST_SCHEMA_VERSION = 41
+LATEST_SCHEMA_VERSION = 42
 
 # Account limits and input sizes.
 USER_MAXIMUM = 32
@@ -57,6 +57,7 @@ SESSION_ABSOLUTE_DAYS_MAXIMUM = 30
 
 # Recipe limits.
 RECIPE_MAXIMUM = 128
+RECIPE_FAVOURITES_MAXIMUM = 64
 RECIPE_CATEGORIES = ('Breakfast', 'Lunch', 'Dinner', 'Dessert', 'Drinks', 'Baking')
 RECIPE_TAGS_MAXIMUM = 12
 RECIPE_TAG_NAME_MAXIMUM = 32

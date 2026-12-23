@@ -1,6 +1,7 @@
 {% extends 'base.html' %}
 {% from 'form_controls.html' import confirm_delete, field_error, form_error_notice, people_choices %}
 {% from 'recipe_visibility.html' import visibility_icon, visibility_symbol %}
+{% from 'recipe_favourite.html' import recipe_star %}
 {% macro agenda_events(entries) %}
   <ul class="calendar-agenda-events">
     {% for event in entries %}
@@ -450,7 +451,10 @@
         <select name="scope" aria-label="Filter recipes">
           <option value="all">All recipes</option>
           <option value="shared"{% if recipe_scope == 'shared' %} selected{% endif %}>Shared with household</option>
-          {% if current_user['account_kind'] != 'house' %}<option value="mine"{% if recipe_scope == 'mine' %} selected{% endif %}>My recipes</option>{% endif %}
+          {% if current_user['account_kind'] != 'house' %}
+          <option value="mine"{% if recipe_scope == 'mine' %} selected{% endif %}>My recipes</option>
+          <option value="favourites"{% if recipe_scope == 'favourites' %} selected{% endif %}>Favourites</option>
+          {% endif %}
         </select>
         {% if recipe_category %}<input type="hidden" name="category" value="{{ recipe_category }}">{% endif %}
         {% if recipe_tag %}<input type="hidden" name="tag" value="{{ recipe_tag }}">{% endif %}
@@ -516,11 +520,24 @@
       {% if recipes %}
       <ul class="recipe-cards">
         {% for r in recipes %}
-        <li><a href="{{ library_url(preview=r.id) }}"{% if recipe_preview and recipe_preview.id == r.id %} aria-current="true"{% endif %}>{{ visibility_icon(r.visibility) }} {{ r.title }}</a><small class="muted">{{ r.category or 'Needs category' }}</small></li>
+        <li>
+          <a href="{{ library_url(preview=r.id) }}"{% if recipe_preview and recipe_preview.id == r.id %} aria-current="true"{% endif %}>{{ r.title }}</a>
+          <small class="muted">{{ r.category or 'Needs category' }}</small>
+          <div class="recipe-card-footer">
+            {% set star_action = url_for('favorite_recipe', recipe_id=r.id, q=recipe_query, scope=recipe_scope,
+                                          category=recipe_category, tag=recipe_tag,
+                                          preview=recipe_preview.id if recipe_preview else none)
+                                 if current_user['account_kind'] != 'house' else none %}
+            {{ recipe_star(star_action, r.title, recipe_stars.get(r.id), csrf_token) }}
+            <span class="recipe-card-visibility">{{ visibility_icon(r.visibility) }}</span>
+          </div>
+        </li>
         {% endfor %}
       </ul>
       {% endif %}
-      {% if recipe_query or recipe_scope != 'all' or recipe_category or recipe_tag %}
+      {% if recipe_scope == 'favourites' and not recipes and not (recipe_query or recipe_category or recipe_tag) %}
+      <p>No favourites yet. <a href="/recipes">Browse recipes</a> and star the ones you want to keep handy.</p>
+      {% elif recipe_query or recipe_scope != 'all' or recipe_category or recipe_tag %}
       {% if not recipes %}
       <p>No recipes match that search. <a href="/recipes">Clear filters</a>.</p>
       {% else %}<p><a href="/recipes">Clear filters</a></p>{% endif %}

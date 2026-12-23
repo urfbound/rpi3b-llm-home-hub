@@ -299,9 +299,14 @@ approves the completed change.
   before saving. Schema v41 preserves older recipes under Needs category
   until the owner classifies them.
 - Wizard recipe review separates units from leading numeric amounts and
-  normalizes block capitals across pre-filled text fields. Recipe titles in
-  the library, previews, and detail pages indicate household sharing or
-  private access, including private recipes with an allowlist.
+  normalizes block capitals across pre-filled text fields. Library cards show
+  household sharing or private access in their bottom-right corner; previews
+  and detail pages show it in their headings.
+- Recipe favourites are personal (up to 64 per person). The Recipe book has
+  a Favourites filter and stars are available both in the library and on
+  recipe detail. Both show the recipe's total stars without revealing who
+  starred it. Favourites never grant recipe access. Schema v42 adds favourite
+  storage without changing existing recipes.
 
 ### Calendar
 
