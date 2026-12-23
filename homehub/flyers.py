@@ -99,6 +99,7 @@ def quick_rows(form):
 
 
 PAPER_SOURCE = 'Paper flyer'
+MAX_IMPORT_BYTES = 32 * 1024
 
 
 def parse_import(form, *, quick=False, paper=False):
@@ -108,7 +109,7 @@ def parse_import(form, *, quick=False, paper=False):
     end = date.fromisoformat(form.get('valid_to', ''))
     if end < start or (end - start).days > 90:
         raise ValueError('Choose an offer window of at most 91 days.')
-    if len(rows.encode()) > 32768 or len(rows.splitlines()) > 300:
+    if len(rows.encode()) > MAX_IMPORT_BYTES or len(rows.splitlines()) > 300:
         raise ValueError('Import up to 300 rows and 32 KiB at once.')
     offers, review = parse_text(rows)
     return (source, start.isoformat(), end.isoformat()), rows, offers, review

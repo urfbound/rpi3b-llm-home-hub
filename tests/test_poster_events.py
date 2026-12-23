@@ -194,6 +194,118 @@ def test_wizard_classifies_only_auto_then_extracts_events(app, hint, expected_ca
     assert b'input tokens' not in review
 
 
+@pytest.mark.parametrize('route, count, field', [
+    ('recipe', 10, 'recipes'), ('flyer', 50, 'offers'), ('calendar', 50, 'events'),
+])
+@pytest.mark.parametrize('compact', [True, False])
+def test_wizard_combines_bounded_batches_in_one_private_review(app, route, count, field, compact):
+    app.config['POSTER_EVENTS_ENABLED'] = True
+    items = {}
+    blocks = []
+    for number in range(1, count + 1):
+        title = f'Item {number:02d}'
+        padding = '' if compact else 'Local community notice. ' * 8
+        if route == 'recipe':
+            ingredient = {'quantity': '1', 'unit': 'cup', 'name': 'milk', 'note': ''}
+            items[title] = {'title': title, 'ingredients': [ingredient], 'steps': ['Mix well.']}
+            blocks.append(f'{number:02d}. {title}\n{padding * 4}\n- 1 cup milk\nMix well.')
+        elif route == 'flyer':
+            qualifier = f'Limit 2 per household; {padding}'
+            items[title] = {'title': title, 'price': '$2.99/lb', 'qualifier': qualifier.strip()}
+            blocks.append(f'{title} $2.99/lb {qualifier}')
+        else:
+            evidence = f'{title} on March 15, 2027 at 6 PM'
+            items[title] = candidate(title=title, evidence=evidence)
+            blocks.append(f'{evidence}\n{padding}')
+    calls = []
+
+    def complete(model, messages):
+        source = json.loads(messages[-1]['content'])['poster_text']
+        calls.append(source)
+        selected = [item for title, item in items.items() if title in source]
+        return json.dumps({'kind': route, field: selected})
+
+    app.config['CHAT_COMPLETION'] = complete
+    alice = sign_in(app, 'alice', 'alice chat password')
+    bob = sign_in(app, 'bob', 'bob chat password')
+    result = alice.post('/wizard/upload', data={
+        '_csrf': csrf(alice), 'wizard': 'wizard', 'temporary': '1', 'route_hint': route,
+        'pasted_text': '\n\n'.join(blocks),
+    })
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    assert len(calls) > 1
+    assert all(len(text.encode()) <= (7200 if route == 'recipe' else 2400) for text in calls)
+    review = alice.get(result.location)
+    assert all(title.encode() in review.data for title in items)
+    assert bob.get(result.location).status_code == HTTPStatus.NOT_FOUND
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        (raw,) = db.execute('SELECT proposals FROM temporary_intake').fetchone()
+        proposals = json.loads(raw)
+    if route == 'flyer':
+        (proposal,) = proposals
+        assert len(proposal['draft'].splitlines()) == count
+    else:
+        assert len(proposals) == count
+    if route == 'recipe':
+        assert [proposal['draft']['title'] for proposal in proposals] == list(items)
+        assert all(not draft['review']['ingredients'] and not draft['review']['steps']
+                   for draft in (proposal['draft'] for proposal in proposals))
+
+
+def test_wizard_keeps_verified_events_when_a_later_batch_fails(app):
+    app.config['POSTER_EVENTS_ENABLED'] = True
+    calls = []
+
+    def complete(model, messages):
+        calls.append(messages)
+        if len(calls) > 1:
+            raise ChatProviderError('No response')
+        return json.dumps({'kind': 'calendar', 'events': [candidate()]})
+
+    app.config['CHAT_COMPLETION'] = complete
+    alice = sign_in(app, 'alice', 'alice chat password')
+    result = alice.post('/wizard/upload', data={
+        '_csrf': csrf(alice), 'wizard': 'wizard', 'temporary': '1', 'route_hint': 'calendar',
+        'pasted_text': f'{POSTER}\n\n' + 'Community news.\n' * 180,
+    })
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    review = alice.get(result.location).data
+    assert len(calls) == 2 and b'Science Fair' in review
+    assert b'Batch 2' in review and b'not analyzed' in review
+
+
+def test_wizard_date_and_time_checks_see_across_batch_boundaries(app):
+    app.config['POSTER_EVENTS_ENABLED'] = True
+    yearless = 'Craft Fair on March 15'
+    end_time = '8 PM: Music on March 16, 2027'
+    second = '\n2027\n' + 'More newsletter text.\n' * 107
+    second += 'x' * (2394 - len(second.encode())) + ' 6 –'
+    source = 'Earlier newsletter text.\n' * 95 + yearless + second + '\n' + end_time
+    calls = []
+
+    def complete(model, messages):
+        excerpt = json.loads(messages[-1]['content'])['poster_text']
+        calls.append(excerpt)
+        rows = []
+        if yearless in excerpt:
+            rows.append(candidate(title='Craft Fair', date='03-15', start_time='', evidence=yearless))
+        if end_time in excerpt:
+            rows.append(candidate(title='Music', date='2027-03-16', start_time='20:00', evidence=end_time))
+        return json.dumps({'kind': 'calendar', 'events': rows})
+
+    app.config['CHAT_COMPLETION'] = complete
+    alice = sign_in(app, 'alice', 'alice chat password')
+    alice.post('/wizard/upload', data={
+        '_csrf': csrf(alice), 'wizard': 'wizard', 'temporary': '1', 'route_hint': 'calendar',
+        'pasted_text': source,
+    })
+    assert app.extensions['homehub_chat_queue'].wait_idle(5)
+    assert calls[0].endswith(yearless) and calls[1].lstrip().startswith('2027')
+    assert calls[1].endswith('6 –') and calls[2].lstrip().startswith(end_time)
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT proposals FROM temporary_intake').fetchone() == ('[]',)
+
+
 @pytest.mark.usefixtures('wizard_diagnostics')
 def test_wizard_shows_provider_token_totals_for_both_auto_passes(app, monkeypatch):
     app.config['POSTER_EVENTS_ENABLED'] = True

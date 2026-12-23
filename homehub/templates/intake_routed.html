@@ -29,7 +29,7 @@
   {% set form_error = retry.form_error if retry else none %}
   {% if multiple %}
   <details{% if retry or (not recipe_retry and loop.first) %} open{% endif %}>
-    <summary>Recipe {{ draft.source_number|default(candidate_index + 1) }}{% if draft.title %}: {{ draft.title }}{% endif %}</summary>
+    <summary>{% if draft.batch_number is defined %}Batch {{ draft.batch_number }} · {% endif %}Recipe {{ draft.source_number|default(1 if draft.batch_number is defined else candidate_index + 1) }}{% if draft.title %}: {{ draft.title }}{% endif %}</summary>
   {% endif %}
   {% set recipe_review = draft.review|default({'title': false, 'ingredients': [], 'steps': []}) %}
   {% set recipe_rows_suffix = '-' ~ candidate_index %}
