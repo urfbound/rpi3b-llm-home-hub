@@ -41,6 +41,12 @@ CREATE TABLE IF NOT EXISTS flyer_offers (
     UNIQUE(store_id,source,valid_from,valid_to,title,advertised_price,qualifier)
 );
 CREATE INDEX IF NOT EXISTS flyer_offers_lookup ON flyer_offers(store_id,title_key,valid_to);
+CREATE TABLE IF NOT EXISTS flyer_product_ingredients (
+    store_id INTEGER NOT NULL REFERENCES flyer_stores(id) ON DELETE CASCADE,
+    title_key TEXT NOT NULL,
+    ingredient_name TEXT NOT NULL CHECK(length(ingredient_name) BETWEEN 1 AND 128),
+    PRIMARY KEY (store_id,title_key)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS flyer_price_history (
     store_id INTEGER NOT NULL REFERENCES flyer_stores(id) ON DELETE CASCADE,
     title TEXT NOT NULL,
@@ -264,8 +270,9 @@ def comparison(db, user_id, title, today, *, keywords=False):
 def tracked_editions(db, user_id, today):
     editions, products = {}, {}
     for row in db.execute(
-        'SELECT o.* '
+        'SELECT o.*, n.ingredient_name '
         'FROM flyer_offers o JOIN flyer_stores s ON s.id=o.store_id '
+        'LEFT JOIN flyer_product_ingredients n ON n.store_id=o.store_id AND n.title_key=o.title_key '
         "WHERE (s.owner_id=? OR o.visibility='shared') AND o.valid_to>=? "
         'ORDER BY o.valid_from,o.valid_to,o.source,o.title_key,o.id',
         (user_id, today),

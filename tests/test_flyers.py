@@ -1,6 +1,7 @@
 import re
 import sqlite3
 from datetime import date
+from pathlib import Path
 
 from test_chat_requests import app, csrf, sign_in
 
@@ -323,3 +324,99 @@ def test_recipe_deals_keep_recipe_and_offer_package_sizes_separate(app, monkeypa
     details = section.split('Recipes with flyer deals', 1)[1]
     assert 'Yogurt dip' in details and 'Oil marinade' in details
     assert details.count('No compatible price unit') == 2
+
+
+def test_recipe_deal_discovery_prefers_food_identity_over_shared_words(app, monkeypatch):
+    monkeypatch.setattr('homehub.app.household_today', lambda db: date(2026, 12, 16))
+    alice = sign_in(app, 'alice', 'alice chat password')
+    assert post(alice, '/flyers/stores', name='Market').status_code == 302
+    import_edition(
+        alice, 1, '2026-12-16', '2026-12-22',
+        'Example Large Eggs\t$4 / ea\nExample Egg Nog\t$2 / ea\n'
+        'Green Onions\t$1 / kg\nYellow Onions 2 lb bag\t$1 / ea\n'
+        'Carrots 2 lb bag\t$2 / ea\nWhole White Mushrooms 227 g\t$2 / ea',
+    )
+    add_priced_recipe(app, 'A cake', [('egg', '2', ''), ('flour', '200', 'g')])
+    add_priced_recipe(app, 'Z stew', [
+        ('chopped onion', '100', 'g'), ('grated raw carrots', '1', 'lb'),
+        ('mushrooms, finely sliced', '227', 'g'), ('stock', '1', 'cup'),
+    ])
+    section = recipe_section(alice)
+    assert section.index('Z stew') < section.index('A cake')
+    assert '3 confirmed' in section and '3 of 4 ingredients priced' in section
+    assert 'Example Large Eggs' in section and 'Example Egg Nog' not in section
+    assert 'Yellow Onions 2 lb bag' in section and 'Green Onions' not in section
+    assert 'Whole White Mushrooms 227 g' in section and 'No current offer' in section
+    assert section.index('Recipes with flyer deals') < section.index('Complete per-serving estimates')
+    assert 'No recipes have a complete comparable estimate' in section
+
+
+def test_flyer_owner_can_confirm_product_but_missing_carton_size_is_not_guessed(app, monkeypatch):
+    today = date(2026, 12, 16)
+    monkeypatch.setattr('homehub.app.household_today', lambda db: today)
+    alice = sign_in(app, 'alice', 'alice chat password')
+    bob = sign_in(app, 'bob', 'bob chat password')
+    assert post(alice, '/flyers/stores', name='Market').status_code == 302
+    import_edition(alice, 1, '2026-12-16', '2026-12-22', 'Example Large Eggs\t$4 / ea')
+    add_priced_recipe(app, 'Boiled eggs', [('eggs', '2', '')])
+    url = '/flyers/offers/1/ingredient'
+    product = dict(store_id='1', title_key='example large eggs')
+    assert 'Confirm ingredient for Example Large Eggs' in recipe_section(alice)
+    assert alice.post(url, data={'ingredient': 'eggs'}).status_code == 400
+    assert post(alice, url, ingredient='!!!').status_code == 400
+    assert post(alice, url, ingredient='x' * 129).status_code == 400
+    assert post(bob, url, ingredient='eggs', **product).status_code == 404
+    assert post(alice, url, ingredient='eggs', **product).status_code == 302
+    section = recipe_section(alice)
+    assert '1 confirmed' in section and 'Carton count not given' in section
+    assert 'Boiled eggs · $' not in section
+    assert 'Example Large Eggs' not in recipe_section(bob)
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.execute("UPDATE flyer_offers SET visibility='shared'")
+    assert 'Carton count not given' in recipe_section(bob)
+    assert 'Confirm ingredient for Example Large Eggs' not in recipe_section(bob)
+    assert post(bob, url, ingredient='eggs', **product).status_code == 404
+    import_edition(alice, 1, '2026-12-23', '2026-12-29', 'Example Large Eggs\t$5 / ea')
+    today = date(2026, 12, 23)
+    assert 'Carton count not given' in recipe_section(alice)
+    assert post(alice, url, ingredient='', **product).status_code == 404
+    assert post(alice, '/flyers/offers/2/ingredient', ingredient='', **product).status_code == 302
+    assert 'Possible match' in recipe_section(alice)
+
+
+def test_flyer_ingredient_confirmation_upgrades_existing_offers(app, monkeypatch):
+    from homehub.app import initialize_database
+    from homehub.constants import LATEST_SCHEMA_VERSION
+
+    monkeypatch.setattr('homehub.app.household_today', lambda db: date(2026, 12, 16))
+    alice = sign_in(app, 'alice', 'alice chat password')
+    assert post(alice, '/flyers/stores', name='Market').status_code == 302
+    import_edition(alice, 1, '2026-12-16', '2026-12-22', 'Example Butter 454 g\t$4.54 / ea')
+    add_priced_recipe(app, 'Butter tasting', [('butter', '200', 'g')])
+    path = app.config['DATABASE']
+    with sqlite3.connect(path) as db:
+        db.execute('DROP TABLE IF EXISTS flyer_product_ingredients')
+        db.execute('PRAGMA user_version=41')
+    initialize_database(Path(path))
+    assert 'Possible match' in recipe_section(alice)
+    assert post(alice, '/flyers/offers/1/ingredient', ingredient='butter',
+                store_id='1', title_key='example butter 454 g').status_code == 302
+    assert 'Butter tasting · $1.00 per serving' in recipe_section(alice)
+    with sqlite3.connect(path) as db:
+        assert db.execute('PRAGMA user_version').fetchone() == (LATEST_SCHEMA_VERSION,)
+        assert db.execute('SELECT title,advertised_price FROM flyer_offers').fetchone() == (
+            'Example Butter 454 g', '$4.54 / ea',
+        )
+
+
+def test_flyer_confirmation_does_not_label_a_replaced_product(app, monkeypatch):
+    monkeypatch.setattr('homehub.app.household_today', lambda db: date(2026, 12, 16))
+    alice = sign_in(app, 'alice', 'alice chat password')
+    assert post(alice, '/flyers/stores', name='Market').status_code == 302
+    import_edition(alice, 1, '2026-12-16', '2026-12-22', 'Example Butter 454 g\t$4.54 / ea')
+    import_edition(alice, 1, '2026-12-16', '2026-12-22', 'Example Cheddar 454 g\t$4.54 / ea')
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        assert db.execute('SELECT id,title FROM flyer_offers').fetchall() == [(1, 'Example Cheddar 454 g')]
+    stale = post(alice, '/flyers/offers/1/ingredient',
+                 ingredient='butter', store_id='1', title_key='example butter 454 g')
+    assert stale.status_code == 409
