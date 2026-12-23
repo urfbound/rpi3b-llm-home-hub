@@ -4,6 +4,7 @@ from base64 import b64encode
 from io import BytesIO
 import json
 import re
+from textwrap import wrap
 
 from . import constants as limits, poster_events
 from .chat import ChatProviderError
@@ -143,7 +144,11 @@ TEXT_INSTRUCTIONS = {
     'recipe': (
         'Return {"kind":"recipe","recipes":[{"title":"…","ingredients":[...],"steps":["…"]}]}. '
         f'Copy up to {MAX_RECIPE_DRAFTS} separate recipes in source order. Do not combine recipes. '
-        'Copy each title and its own steps verbatim. Split each printed ingredient into quantity, unit, name, '
+        'Copy each title and its own steps verbatim. Split method paragraphs into one action per step, '
+        f'in source order, with at most {limits.RECIPE_STEP_TEXT_MAXIMUM} characters per step. '
+        'Do not paraphrase or add instructions. Leave historical commentary out of the method, '
+        'but keep qualifications such as suggested temperatures and times. '
+        'Split each printed ingredient into quantity, unit, name, '
         'and note strings, using empty strings for missing fields. Keep a printed amount before the '
         'ingredient name in quantity, even if it is not a number. Keep printed fractions and words '
         'like "of"; do not convert quantities or rewrite any words. '
@@ -340,6 +345,19 @@ def draft_text(value):
     return normalized(value)
 
 
+def split_method(text, limit):
+    parts = [
+        part
+        for sentence in re.split(r'(?<=[.!?;])\s+', text)
+        for part in wrap(sentence, limit, break_long_words=False, break_on_hyphens=False)
+    ]
+    return parts if all(len(part) <= limit for part in parts) else []
+
+
+def recipe_heading(text):
+    return re.sub(r'^\d+[.)] ', '', normalized(text)).casefold()
+
+
 def recipe_draft(recipe, source, issues):
     if recipe == {'title': '', 'ingredients': [], 'steps': []}:
         return None
@@ -348,6 +366,7 @@ def recipe_draft(recipe, source, issues):
         return None
     source = '\n'.join(normalized(line) for line in source.splitlines())
     evidence = normalized(source)
+    ingredient_source = re.sub(r'^[-*•] ', '', source, flags=re.MULTILINE)
 
     def check_text(label, value, limit):
         value = draft_text(value)
@@ -368,10 +387,20 @@ def recipe_draft(recipe, source, issues):
     title, title_supported = check_text('Recipe title', recipe.get('title'), limits.RECIPE_TITLE_MAXIMUM)
     review = {'title': not title_supported, 'steps': [], 'ingredients': []}
     steps = []
-    for index, step in enumerate(entries('steps', 'method steps', limits.RECIPE_STEPS_MAXIMUM), 1):
-        text, supported = check_text(f'Step {index}', step, limits.RECIPE_STEP_TEXT_MAXIMUM)
+    method = entries('steps', 'method steps', limits.RECIPE_STEPS_MAXIMUM)
+    step_limit = limits.RECIPE_STEP_TEXT_MAXIMUM
+    for index, step in enumerate(method):
+        text = draft_text(step)
+        if text and len(text) > step_limit and source_phrase(text, evidence):
+            parts = split_method(text, step_limit)
+            remaining = len(method) - index - 1
+            if parts and len(steps) + len(parts) + remaining <= limits.RECIPE_STEPS_MAXIMUM:
+                steps.extend(parts)
+                continue
+        number = len(steps) + 1
+        text, supported = check_text(f'Step {number}', step, step_limit)
         if not supported:
-            review['steps'].append(index)
+            review['steps'].append(number)
         steps.append(text)
 
     ingredients = []
@@ -383,7 +412,7 @@ def recipe_draft(recipe, source, issues):
         if raw.keys() != INGREDIENT_FIELDS.keys() or None in item.values() or not item['name']:
             issues.append(f'{label}: Expected a name and text fields for quantity, unit and note.')
         else:
-            item, supported = reconcile_ingredient(item, source)
+            item, supported = reconcile_ingredient(item, ingredient_source)
             if not supported:
                 issues.append(f'{label}: Not found in the source with the same quantity, unit and note.')
         for field, limit in INGREDIENT_FIELDS.items():
@@ -413,15 +442,15 @@ def recipe_drafts(recipes, source, issues):
         draft = recipe_draft(recipes[0], source, issues)
         return [draft] if draft else []
 
-    # Only a unique stand-alone title can establish a recipe boundary.
+    # Only a unique stand-alone title, optionally numbered, establishes a boundary.
     lines = source.splitlines()
     headings = {}
     for index, line in enumerate(lines):
-        headings.setdefault(normalized(line).casefold(), []).append(index)
+        headings.setdefault(recipe_heading(line), []).append(index)
     starts = []
     for recipe in recipes:
         title = draft_text(recipe.get('title')) if isinstance(recipe, dict) else None
-        matches = headings.get(title.casefold(), []) if title else []
+        matches = headings.get(recipe_heading(title), []) if title else []
         starts.append(matches[0] if len(matches) == 1 else None)
     ordered = sorted({start for start in starts if start is not None})
     scoped = len(ordered) == len(starts)

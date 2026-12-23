@@ -835,6 +835,58 @@ def test_wizard_keeps_partial_recipe_editable_and_private_until_explicit_save(ap
         assert db.execute('SELECT quantity FROM recipe_ingredients WHERE name=?', ('sugar',)).fetchall() == [('2',)]
 
 
+@pytest.mark.parametrize('grounded', [True, False])
+def test_wizard_recovers_long_method_without_rewriting_it(grounded):
+    first = 'Stir the sauce gently as it thickens. ' * 4
+    second = 'Leave it covered to rest before serving. ' * 4
+    method = (first + second).strip()
+    response = json.dumps({'kind': 'recipe', 'recipes': [{
+        'title': 'Sauce',
+        'ingredients': [{'quantity': '1', 'unit': 'cup', 'name': 'milk', 'note': ''}],
+        'steps': [method, 'Serve warm.'],
+    }]})
+    source = f'Sauce\n1 cup milk\n{method if grounded else "Mix well."}\nServe warm.'
+    issues = []
+    kind, (draft,) = intake_routing.decode(response, source, issues=issues)
+    assert kind == 'recipe'
+    if grounded:
+        assert len(draft['steps']) > 2
+        assert all(0 < len(step) <= 256 for step in draft['steps'])
+        assert ' '.join(draft['steps'][:-1]) == method
+        assert draft['review']['steps'] == [] and not issues
+    else:
+        assert draft['steps'] == ['', 'Serve warm.']
+        assert draft['review']['steps'] == [1] and issues
+
+
+@pytest.mark.parametrize('ambiguous', [False, True])
+def test_wizard_checks_numbered_recipe_boundaries_and_bullets(ambiguous):
+    source = ('01. Soup\nIngredients:\n- Salt\nMethod:\nSimmer well.\n\n'
+              '02. Toast\nIngredients:\n* 1 slice bread\nMethod:\nToast the bread.')
+    if ambiguous:
+        source += '\n03. Soup\nDifferent recipe.'
+    response = json.dumps({'kind': 'recipe', 'recipes': [
+        {'title': 'Soup', 'ingredients': [{'quantity': '', 'unit': '', 'name': 'Salt', 'note': ''}],
+         'steps': ['Simmer well.']},
+        {'title': 'Toast', 'ingredients': [{'quantity': '1', 'unit': 'slice', 'name': 'bread', 'note': ''}],
+         'steps': ['Simmer well.']},
+    ]})
+    issues = []
+    kind, (soup, toast) = intake_routing.decode(response, source, issues=issues)
+    assert kind == 'recipe'
+    assert soup['title'] == 'Soup' and soup['review']['title'] is ambiguous
+    assert soup['review']['ingredients'] == ([1] if ambiguous else [])
+    assert toast['review']['steps'] == [1]  # Soup cannot provide evidence for Toast.
+    assert any('Could not separate' in issue for issue in issues) is ambiguous
+
+
+def test_wizard_recipe_prompt_describes_the_editable_method():
+    prompt = intake_routing.messages('Pudding', 'recipe')[0]['content']
+    assert '256 characters' in prompt
+    assert 'one action' in prompt
+    assert 'historical commentary' in prompt
+
+
 def test_wizard_keeps_recipe_fields_when_model_omits_the_method():
     response = json.dumps({'kind': 'recipe', 'recipe': {'title': 'Pudding', 'ingredients': [
         {'quantity': '1', 'unit': 'cup', 'name': 'milk', 'note': ''},
