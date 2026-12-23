@@ -320,6 +320,12 @@ CREATE TABLE IF NOT EXISTS recipe_access (
  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(recipe_id,user_id)
 );
+CREATE TABLE IF NOT EXISTS recipe_favourites (
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ recipe_id INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+ PRIMARY KEY(user_id,recipe_id)
+);
+CREATE INDEX IF NOT EXISTS recipe_favourites_recipe ON recipe_favourites(recipe_id);
 CREATE TABLE IF NOT EXISTS recipe_tags (
  recipe_id INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
  tag_key TEXT NOT NULL,
@@ -840,6 +846,15 @@ def visible_list(db, user, list_id):
         abort(HTTPStatus.NOT_FOUND)
     return row
 
+def recipe_star_totals(db, user_id, recipe_id=None):
+    query = 'SELECT recipe_id, count(*) AS total, max(user_id=?) AS starred FROM recipe_favourites'
+    params = (user_id,)
+    if recipe_id is not None:
+        query += ' WHERE recipe_id=?'
+        params += (recipe_id,)
+    return {row['recipe_id']: row for row in db.execute(query + ' GROUP BY recipe_id', params)}
+
+
 def visible_recipe_query(user, scope='all', *, category='', tag=''):
     visible = '''
         SELECT r.* FROM recipes r
@@ -849,7 +864,14 @@ def visible_recipe_query(user, scope='all', *, category='', tag=''):
                        OR (?='mine' AND r.created_by=?))
     '''
     user_id = user['id']
+    favourites = scope == 'favourites'
+    if favourites:
+        scope = 'all'
     params = (user['role'] == 'admin', user_id, user_id, scope, scope, scope, user_id)
+    if favourites:
+        visible += (' AND EXISTS (SELECT 1 FROM recipe_favourites f '
+                    'WHERE f.recipe_id=r.id AND f.user_id=?)')
+        params += (user_id,)
     if category == 'uncategorized':
         visible += ' AND r.category IS NULL'
     elif category:
@@ -1597,6 +1619,12 @@ def apply_recipe_sharing(db, recipe_id, visibility, allowed_ids, losing_note_use
     if visibility == 'private':
         db.executemany('INSERT INTO recipe_access(recipe_id,user_id) VALUES(?,?)',
                        [(recipe_id, user_id) for user_id in allowed_ids])
+        db.execute('''DELETE FROM recipe_favourites AS f WHERE recipe_id=? AND NOT EXISTS (
+            SELECT 1 FROM users u JOIN recipes r ON r.id=f.recipe_id
+            WHERE u.id=f.user_id AND (u.role='admin' OR u.id=r.created_by OR EXISTS (
+                SELECT 1 FROM recipe_access a WHERE a.recipe_id=r.id AND a.user_id=u.id
+            ))
+        )''', (recipe_id,))
     db.executemany('DELETE FROM recipe_notes WHERE recipe_id=? AND user_id=?',
                    [(recipe_id, row['user_id']) for row in losing_note_users])
 
@@ -2829,8 +2857,10 @@ def create_app(test_config=None):
         if page_mode == 'recipes':
             recipe_query = request.args.get('q', '').strip()
             recipe_scope = request.args.get('scope', 'all')
-            if len(recipe_query) > 80 or recipe_scope not in ('all', 'shared', 'mine'):
+            if len(recipe_query) > 80 or recipe_scope not in ('all', 'shared', 'mine', 'favourites'):
                 abort(HTTPStatus.BAD_REQUEST, description='Choose a recipe filter and use up to 80 characters.')
+            if recipe_scope == 'favourites' and g.user['account_kind'] == 'house':
+                abort(HTTPStatus.FORBIDDEN)
             category = request.args.get('category', '')
             tag = ' '.join(request.args.get('tag', '').split())
             if (category not in ('', 'uncategorized', *limits.RECIPE_CATEGORIES)
@@ -2853,6 +2883,7 @@ def create_app(test_config=None):
                     preview_ingredients = [line for line in preview['ingredients'].splitlines() if line.strip()][:6]
             recipe_library = dict(
                 recipes=recipes, recipe_query=recipe_query, recipe_scope=recipe_scope,
+                recipe_stars=recipe_star_totals(db, g.user['id']),
                 recipe_category=category, recipe_tag=tag,
                 recipe_tags=visible_recipe_tags(db, g.user, recipe_scope, category),
                 has_uncategorized=db.execute(legacy + ' LIMIT 1', params).fetchone() is not None,
@@ -6110,6 +6141,7 @@ def create_app(test_config=None):
         ).fetchall()
         shopping_lists = visible_lists(db, g.user, 'shopping')
         return render_template('recipe.html', recipe=recipe, ingredients=ingredients,
+                               stars=recipe_star_totals(db, g.user['id'], recipe_id).get(recipe_id),
                                recipe_tags=recipe_tag_names(db, recipe_id),
                                selected_servings=selected_servings,
                                shopping_lists=shopping_lists,
@@ -6120,6 +6152,44 @@ def create_app(test_config=None):
                                can_edit=recipe['created_by'] == g.user['id'],
                                can_delete=(recipe['created_by'] == g.user['id']
                                            or g.user['role'] == 'admin'))
+
+    @app.post('/recipes/<int:recipe_id>/favorite')
+    @login_required
+    def favorite_recipe(recipe_id):
+        if g.user['account_kind'] == 'house':
+            abort(HTTPStatus.FORBIDDEN)
+        favorite = request.form.get('favorite')
+        if favorite not in ('0', '1'):
+            abort(HTTPStatus.BAD_REQUEST)
+        db = get_db()
+        user_id = g.user['id']
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            visible_recipe(db, g.user, recipe_id)
+            if favorite == '0':
+                db.execute('DELETE FROM recipe_favourites WHERE user_id=? AND recipe_id=?',
+                           (user_id, recipe_id))
+            else:
+                # A role change can remove access without editing the recipe.
+                visible, params = visible_recipe_query(g.user)
+                db.execute(f'DELETE FROM recipe_favourites WHERE user_id=? AND recipe_id NOT IN '
+                           f'(SELECT id FROM ({visible}))', (user_id, *params))
+                inserted = db.execute('''
+                    INSERT OR IGNORE INTO recipe_favourites(user_id, recipe_id)
+                    SELECT ?,? WHERE (SELECT count(*) FROM recipe_favourites WHERE user_id=?) < ?
+                ''', (user_id, recipe_id, user_id, limits.RECIPE_FAVOURITES_MAXIMUM))
+                if not inserted.rowcount and not db.execute(
+                        'SELECT 1 FROM recipe_favourites WHERE user_id=? AND recipe_id=?',
+                        (user_id, recipe_id)).fetchone():
+                    flash(f'You can star up to {limits.RECIPE_FAVOURITES_MAXIMUM} recipes. '
+                          'Remove a favourite before adding another.')
+        if request.args.get('view') == 'detail':
+            return redirect(url_for('recipe_detail', recipe_id=recipe_id,
+                                    servings=request.args.get('servings', type=int)))
+        filters = {key: request.args[key] for key in ('q', 'scope', 'category', 'tag', 'preview')
+                   if key in request.args}
+        fragment = '#recipe-preview' if filters.get('preview') else '#recipes'
+        return redirect('/recipes' + ('?' + urlencode(filters) if filters else '') + fragment)
 
     @app.post('/recipes/<int:recipe_id>/shopping')
     @login_required

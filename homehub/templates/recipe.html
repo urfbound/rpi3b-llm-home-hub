@@ -1,10 +1,14 @@
 {% extends 'base.html' %}
 {% from 'recipe_visibility.html' import visibility_icon, visibility_symbol %}
+{% from 'recipe_favourite.html' import recipe_star %}
 {% block page_title %}{{ visibility_symbol(recipe['visibility']) }} {{ recipe['title'] }} · {% endblock %}
 {% block content %}
 <section class="panel recipe-detail">
   <div class="recipe-detail-actions">
     <a href="/recipes"><span class="icon-arrow icon-arrow-left" aria-hidden="true"></span> Recipes</a>
+    {% set star_action = url_for('favorite_recipe', recipe_id=recipe['id'], view='detail', servings=selected_servings)
+                         if current_user['account_kind'] != 'house' else none %}
+    {{ recipe_star(star_action, recipe['title'], stars, csrf_token) }}
     {% if can_edit %}<a class="button" href="{{ url_for('edit_recipe', recipe_id=recipe['id']) }}">Edit recipe</a>{% endif %}
     {% if can_delete %}<button type="button" class="danger" onclick="document.getElementById('delete-recipe-dialog').showModal()">Delete recipe</button>{% endif %}
   </div>

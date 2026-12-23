@@ -97,7 +97,7 @@ def test_private_recipe_is_visible_only_to_owner_allowlist_and_admin(app):
     assert admin.get(f'/recipes/{recipe_id}').status_code == HTTPStatus.OK
 
 
-def test_recipe_visibility_is_shown_in_shared_and_private_titles(app):
+def test_recipe_visibility_is_in_card_footer_not_in_card_title(app):
     shared = seed_recipe(app)
     private = seed_recipe(app, visibility='private')
     alex = sign_in(app, 'alex')
@@ -107,6 +107,91 @@ def test_recipe_visibility_is_shown_in_shared_and_private_titles(app):
         library = alex.get(f'/recipes?preview={recipe_id}').data
         assert f'<title>{icon} House soup · Recipes · Home Hub</title>'.encode() in library
         assert library.count(f'title="{label}">{icon}</span>'.encode()) == 2
+        cards = re.findall(rb'<li>(.*?</li>)', library.split(b'<ul class="recipe-cards">', 1)[1], re.S)
+        card = next(card for card in cards if f'title="{label}"'.encode() in card)
+        assert re.search(rb'<a [^>]+>House soup</a>', card)
+        assert re.search(rb'<div class="recipe-card-footer">.*title="' + label.encode() + rb'"', card, re.S)
+
+
+def test_recipe_favourites_are_personal_and_follow_recipe_access(app):
+    recipe_id = seed_recipe(app)
+    other = seed_recipe(app, visibility='private')
+    bob = sign_in(app, 'bob')
+    carol = sign_in(app, 'carol')
+    alex = sign_in(app, 'alex')
+    house = sign_in(app, 'house')
+    url = f'/recipes/{recipe_id}/favorite'
+    assert b'Add House soup to favourites' in bob.get('/recipes').data
+    assert bob.post(url, data={'favorite': '1'}).status_code == HTTPStatus.BAD_REQUEST
+    assert bob.post(url, data={'favorite': '1', '_csrf': csrf(bob)}, follow_redirects=True).status_code == HTTPStatus.OK
+    assert b'Remove House soup from favourites' in bob.get(f'/recipes/{recipe_id}').data
+    assert b'House soup</a>' in bob.get('/recipes?scope=favourites&q=beans').data
+    assert b'House soup</a>' not in carol.get('/recipes?scope=favourites').data
+    assert house.post(url, data={'favorite': '1', '_csrf': csrf(house)}).status_code == HTTPStatus.FORBIDDEN
+    assert bob.post(f'/recipes/{other}/favorite', data={
+        'favorite': '1', '_csrf': csrf(bob),
+    }).status_code == HTTPStatus.NOT_FOUND
+    assert alex.post(f'/recipes/{recipe_id}/edit', data=recipe_edit_payload(alex)).status_code == HTTPStatus.FOUND
+    assert b'House soup</a>' not in bob.get('/recipes?scope=favourites').data
+    assert alex.post(f'/recipes/{recipe_id}/edit', data=recipe_edit_payload(
+        alex, visibility='shared',
+    )).status_code == HTTPStatus.FOUND
+    assert b'House soup</a>' not in bob.get('/recipes?scope=favourites').data
+
+
+def test_recipe_star_totals_update_on_cards_and_detail(app):
+    recipe_id = seed_recipe(app)
+    other_id = seed_recipe(app, visibility='private')
+    bob = sign_in(app, 'bob')
+    carol = sign_in(app, 'carol')
+    house = sign_in(app, 'house')
+    detail = f'/recipes/{recipe_id}'
+
+    def check_count(client, number):
+        count = f'class="recipe-star-count">{number}</span>'.encode()
+        assert count in client.get('/recipes').data
+        assert count in client.get(detail).data
+
+    check_count(bob, 0)
+    for user, number in ((bob, 1), (carol, 2)):
+        assert user.post(detail + '/favorite', data={
+            '_csrf': csrf(user), 'favorite': '1',
+        }).status_code == HTTPStatus.FOUND
+        check_count(bob, number)
+    check_count(house, 2)
+    assert b'name="favorite"' not in house.get(detail).data
+    assert b'from favourites' in bob.get(detail).data
+    assert bob.post(detail + '/favorite', data={
+        '_csrf': csrf(bob), 'favorite': '0',
+    }).status_code == HTTPStatus.FOUND
+    check_count(bob, 1)
+    assert b'to favourites' in bob.get(detail).data
+    assert bob.get(f'/recipes/{other_id}').status_code == HTTPStatus.NOT_FOUND
+
+
+def test_recipe_favourites_limit_and_removal_after_schema_upgrade(app):
+    with sqlite3.connect(app.config['DATABASE']) as db:
+        db.execute('DROP TABLE IF EXISTS recipe_favourites')
+        db.execute('PRAGMA user_version=41')
+        db.executemany("INSERT INTO recipes(title,created_by) VALUES(?,1)",
+                       [(f'Dish {n:02d}',) for n in range(1, 66)])
+    upgraded = create_app(dict(app.config))
+    bob = sign_in(upgraded, 'bob')
+    carol = sign_in(upgraded, 'carol')
+
+    def favourite(client, recipe_id, value='1'):
+        return client.post(f'/recipes/{recipe_id}/favorite?scope=favourites', data={
+            'favorite': value, '_csrf': csrf(client),
+        }, follow_redirects=True)
+
+    for recipe_id in range(1, 65):
+        assert favourite(bob, recipe_id).status_code == HTTPStatus.OK
+    assert b'up to 64' not in favourite(bob, 64).data
+    assert b'up to 64' in favourite(bob, 65).data
+    assert b'Dish 65</a>' in favourite(carol, 65).data
+    assert b'Dish 65</a>' not in bob.get('/recipes?scope=favourites').data
+    assert b'Dish 01</a>' not in favourite(bob, 1, value='0').data
+    assert b'Dish 65</a>' in favourite(bob, 65).data
 
 
 def test_recipe_tag_cloud_and_preview_follow_recipe_access(app):
@@ -120,7 +205,7 @@ def test_recipe_tag_cloud_and_preview_follow_recipe_access(app):
     assert bob.post('/recipes/1/edit', data=recipe_edit_payload(
         bob, category='Lunch', tags='New secret', allowed_user_ids=[],
     )).status_code == HTTPStatus.FOUND
-    assert b' House soup</a>' in bob.get('/recipes?category=Lunch&tag=new+secret').data
+    assert b'>House soup</a>' in bob.get('/recipes?category=Lunch&tag=new+secret').data
     assert b'Secret family tag' not in bob.get('/recipes').data
     page = carol.get('/recipes?preview=1').data
     assert b'House soup' not in page
